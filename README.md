@@ -942,11 +942,13 @@ same module imports that module, so if it imports Pydantic, give sibling functio
 an image with `pydantic` as well. A judge is generated
 at import time, so it cannot be deployed in strip mode.
 
-`cc.scorers.escalating_model_judge` applies the model cascade from
-[JEV-as-a-Judge](https://arxiv.org/abs/2609.26550). The primary model picks a
-label and gives a probability for each label. When the probability of its
-chosen label falls below `threshold`, `fallback_model` grades the row again
-and its grade stands.
+`cc.scorers.escalating_model_judge` uses the chat models you supply. The
+primary model picks a label and reports probabilities. When the probability
+of its chosen label falls below `threshold`, `fallback_model` grades the row
+again and its grade stands. Both stages use OpenAI-compatible chat completions
+and can use the same model. The threshold follows the confidence-routing idea
+from [JEV-as-a-Judge](https://arxiv.org/abs/2609.26550), whose experiments use
+TypeSafe JEV as the primary judge and a reasoning model as the fallback.
 
 ```python
 judge = cc.scorers.escalating_model_judge(

@@ -794,21 +794,19 @@ def escalating_model_judge(
     image: Image | None = None,
     **function_kwargs: Any,
 ) -> RemoteFunction | _NoOpFunction:
-    """Deploy a judge that hands the rows it is unsure of to a stronger model.
+    """Deploy a chat-model judge with a confidence threshold for escalation.
 
-    The cascade from JEV-as-a-Judge (arXiv 2609.26550): ``model`` picks one of
-    ``labels`` for each row and gives a probability for every label. A row
-    whose probability on the chosen label is below ``threshold`` is graded
-    again by ``fallback_model``, whose grade stands. ``labels`` maps each label
-    to its score, and ``rubric`` says what the labels mean. Both model arguments
-    can name the same model.
+    ``model`` picks one of ``labels`` for each row and reports a probability
+    for every label. If the chosen label's probability falls below
+    ``threshold``, ``fallback_model`` grades the row again and its grade stands.
+    Both stages use OpenAI-compatible chat completions and can use the same
+    model. ``labels`` maps each label to its score, and ``rubric`` defines the
+    labels.
 
     Metadata keeps the choice, the rationale, the label probabilities, and
     which model graded the row, so a run shows its own escalation rate.
-    Self-reported confidence is not calibrated everywhere (the paper finds it
-    overconfident on hard reasoning), so choose ``threshold`` on a small
-    labeled sample rather than trusting the default. The remaining keywords
-    are as for :func:`llm_judge`.
+    Choose ``threshold`` on a labeled sample because reported confidence varies
+    by model and task. The remaining keywords are as for :func:`llm_judge`.
     """
     _assert_deployable("cc.scorers.escalating_model_judge")
     scores = _validate_labels(labels)
@@ -985,8 +983,7 @@ def _jev_grade(
         "score": scores.get(choice, 0.0),
         "choice": reply.choice,
         "rationale": reply.rationale,
-        # The paper's max probability when the choice is the likeliest label,
-        # and lower when the model picked one it rated less likely.
+        # Confidence follows the chosen label, even when another has a higher probability.
         "confidence": distribution.get(choice, 0.0),
         "probabilities": distribution,
     }
