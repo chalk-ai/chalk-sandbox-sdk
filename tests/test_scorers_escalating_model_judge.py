@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 from types import FunctionType
+from typing import get_type_hints
 
 import pytest
 
@@ -204,6 +206,20 @@ def test_jev_preserves_legacy_deployment_names(replies, name_kwargs, expected) -
     assert func.__globals__["__name__"] == __name__
     assert func(output="x").score == 0.0
     assert asked == ["cheap"]
+
+
+def test_jev_exposes_its_original_signature_and_type_hints() -> None:
+    signature = inspect.signature(scorers.jev)
+    canonical_signature = inspect.signature(scorers.escalating_model_judge)
+    assert signature == canonical_signature.replace(
+        parameters=[
+            parameter.replace(default="jev") if parameter.name == "name" else parameter
+            for parameter in canonical_signature.parameters.values()
+        ]
+    )
+    assert get_type_hints(scorers.jev) == get_type_hints(scorers.escalating_model_judge)
+    assert getattr(scorers.jev, "__name__") == "jev"
+    assert inspect.getdoc(scorers.jev) == inspect.getdoc(scorers.escalating_model_judge)
 
 
 @pytest.mark.parametrize(

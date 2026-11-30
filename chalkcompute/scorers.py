@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import difflib
 import functools
+import inspect
 import json
 import keyword
 import math
@@ -799,7 +800,8 @@ def escalating_model_judge(
     ``labels`` for each row and gives a probability for every label. A row
     whose probability on the chosen label is below ``threshold`` is graded
     again by ``fallback_model``, whose grade stands. ``labels`` maps each label
-    to its score, and ``rubric`` says what the labels mean.
+    to its score, and ``rubric`` says what the labels mean. Both model arguments
+    can name the same model.
 
     Metadata keeps the choice, the rationale, the label probabilities, and
     which model graded the row, so a run shows its own escalation rate.
@@ -881,6 +883,10 @@ def escalating_model_judge(
 
 # Keep the legacy deployment name and the caller frame used to ship the module.
 jev = functools.partial(escalating_model_judge, name="jev")
+# Expose the legacy default in introspection while sharing the API documentation.
+setattr(jev, "__signature__", inspect.signature(jev))
+functools.update_wrapper(jev, escalating_model_judge)
+jev.__dict__.update(__name__="jev", __qualname__="jev")
 
 
 def _label(value: str) -> str:
