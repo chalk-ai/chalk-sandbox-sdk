@@ -533,9 +533,11 @@ root = cc.Sandbox(
 With `chalkcompute` installed inside the root, use its ambient working
 credential to create a child. The server derives the group from that credential.
 The child can request a subset of the parent's permissions and retain a subset
-of its workload claims with the same values. Use `wait=False` because the
-parent's credential can submit the request but cannot poll the child. An
-authorized operator can monitor the returned ID.
+of its workload claims with the same values. With `SANDBOX_READ`, a sandbox
+can read any sandbox in its group, and `client.list()` lists its group. The
+parent uses this permission to wait for the child to be ready. On servers
+without group reads, use `wait=False` and have an authorized operator monitor
+the returned ID.
 
 ```python
 import chalkcompute as cc
@@ -549,7 +551,6 @@ with cc.SandboxClient.from_env() as client:
         chalk_identity=cc.ChalkIdentity(
             mode="sandbox", permissions=[cc.Permission.SANDBOX_READ]
         ),
-        wait=False,
     )
     print(child.id)
 ```
