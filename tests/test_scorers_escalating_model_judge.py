@@ -1,12 +1,14 @@
-"""Tests for ``chalkcompute.scorers.jev``, the judge that escalates when unsure."""
+"""Tests for the judge that escalates when unsure."""
 
 from __future__ import annotations
 
 import json
+from types import FunctionType
 
 import pytest
 
 from chalkcompute import scorers
+from chalkcompute._function import RemoteFunction
 
 pytestmark = pytest.mark.usefixtures("no_deploy")
 
@@ -40,7 +42,7 @@ def replies(monkeypatch: pytest.MonkeyPatch):
     return asked, by_model
 
 
-def _jev(**overrides):
+def _judge(**overrides):
     kwargs: dict = dict(
         labels=_LABELS,
         rubric="Y. The answer is right.\nN. It is not.",
@@ -48,13 +50,13 @@ def _jev(**overrides):
         fallback_model="strong",
     )
     kwargs.update(overrides)
-    return scorers.jev(**kwargs)
+    return scorers.escalating_model_judge(**kwargs)
 
 
 def test_a_confident_grade_is_accepted_without_the_fallback(replies) -> None:
     asked, _ = replies
 
-    result = _jev()._func(output="x")
+    result = _judge()._func(output="x")
 
     assert asked == ["cheap"]
     assert result.score == 0.0
@@ -68,7 +70,7 @@ def test_an_unsure_grade_is_regraded_by_the_fallback(replies) -> None:
     asked, by_model = replies
     by_model["cheap"] = _reply("N", Y=0.4, N=0.6)
 
-    result = _jev()._func(output="x")
+    result = _judge()._func(output="x")
 
     # The fallback's grade stands, and the confidence that sent it there is kept.
     assert asked == ["cheap", "strong"]
@@ -83,7 +85,7 @@ def test_the_threshold_is_the_lowest_confidence_accepted(replies) -> None:
     asked, by_model = replies
     by_model["cheap"] = _reply("N", Y=0.1, N=0.9)
 
-    _jev(threshold=0.9)._func(output="x")
+    _judge(threshold=0.9)._func(output="x")
 
     assert asked == ["cheap"]
 
@@ -120,7 +122,7 @@ def test_a_reply_that_is_not_sure_of_its_choice_escalates(replies, reply) -> Non
     asked, by_model = replies
     by_model["cheap"] = reply
 
-    _jev()._func(output="x")
+    _judge()._func(output="x")
 
     assert asked == ["cheap", "strong"]
 
@@ -137,7 +139,7 @@ def test_confidence_is_the_normalized_share_on_the_choice(replies) -> None:
         ],
     }
 
-    result = _jev(threshold=0.5)._func(output="x")
+    result = _judge(threshold=0.5)._func(output="x")
 
     assert result.score == 0.0
     assert result.metadata["confidence"] == pytest.approx(0.75)
@@ -148,7 +150,7 @@ def test_labels_may_score_anywhere_in_the_range(replies) -> None:
     _, by_model = replies
     by_model["cheap"] = _reply("B", A=0.05, B=0.9, C=0.05)
 
-    result = _jev(labels={"A": 0.0, "B": 0.5, "C": 1.0})._func(output="x")
+    result = _judge(labels={"A": 0.0, "B": 0.5, "C": 1.0})._func(output="x")
 
     assert result.score == 0.5
 
@@ -164,7 +166,7 @@ def test_the_prompt_carries_the_rubric_labels_and_row(
 
     monkeypatch.setattr(scorers, "_complete", fake_complete)
 
-    _jev(inputs=("input", "output"))._func(input="2 + 2?", output="4")
+    _judge(inputs=("input", "output"))._func(input="2 + 2?", output="4")
 
     prompt = seen[0][-1]["content"]
     assert "Y. The answer is right." in prompt
@@ -174,12 +176,34 @@ def test_the_prompt_carries_the_rubric_labels_and_row(
 
 
 def test_declares_a_scorer_with_its_metadata_schema() -> None:
-    scorer = _jev(inputs=("input", "output", "expected"))
+    scorer = _judge(inputs=("input", "output", "expected"))
 
-    assert scorer._explicit_name == "jev"
+    assert scorer._explicit_name == "escalating-model-judge"
     assert scorer._func.__globals__["__name__"] == __name__
     schema = json.loads(scorer._func.__chalk_scorer_response_schema__)
     assert {"confidence", "escalated", "judge_model"} <= set(schema["properties"])
+
+
+@pytest.mark.parametrize(
+    ("name_kwargs", "expected"), [({}, "jev"), ({"name": "review"}, "review")]
+)
+def test_jev_preserves_legacy_deployment_names(replies, name_kwargs, expected) -> None:
+    asked, _ = replies
+    scorer = scorers.jev(
+        labels=_LABELS,
+        rubric="Y. The answer is right. N. It is not.",
+        model="cheap",
+        fallback_model="strong",
+        **name_kwargs,
+    )
+
+    assert isinstance(scorer, RemoteFunction)
+    func = scorer._func
+    assert isinstance(func, FunctionType)
+    assert scorer._explicit_name == expected
+    assert func.__globals__["__name__"] == __name__
+    assert func(output="x").score == 0.0
+    assert asked == ["cheap"]
 
 
 @pytest.mark.parametrize(
@@ -197,4 +221,4 @@ def test_declares_a_scorer_with_its_metadata_schema() -> None:
 )
 def test_rejects_a_bad_declaration(overrides: dict, message: str) -> None:
     with pytest.raises(ValueError, match=message):
-        _jev(**overrides)
+        _judge(**overrides)

@@ -942,14 +942,14 @@ same module imports that module, so if it imports Pydantic, give sibling functio
 an image with `pydantic` as well. A judge is generated
 at import time, so it cannot be deployed in strip mode.
 
-`cc.scorers.jev` is a judge that escalates when unsure, the cascade from
-[JEV-as-a-Judge](https://arxiv.org/abs/2609.26550). The cheap model picks a
-label and gives a probability for every label; a row whose probability on its
-choice is below `threshold` is graded again by `fallback_model`, whose grade
-stands.
+`cc.scorers.escalating_model_judge` applies the model cascade from
+[JEV-as-a-Judge](https://arxiv.org/abs/2609.26550). The primary model picks a
+label and gives a probability for each label. When the probability of its
+chosen label falls below `threshold`, `fallback_model` grades the row again
+and its grade stands.
 
 ```python
-judge = cc.scorers.jev(
+judge = cc.scorers.escalating_model_judge(
     labels={"Y": 1.0, "N": 0.0},
     rubric="Y. The answer meets the criteria.\nN. It does not.",
     model="gpt-4o-mini",
@@ -962,7 +962,9 @@ judge = cc.scorers.jev(
 Metadata records `confidence`, `escalated`, `judge_model`, and
 `primary_confidence`, so a run shows its own escalation rate. Self-reported
 confidence is not calibrated on every task, so choose `threshold` on a small
-labeled sample. `jev` reaches models the same way `llm_judge` does.
+labeled sample. The escalating judge reaches models the same way
+`llm_judge` does. It deploys as `escalating-model-judge` by default.
+`cc.scorers.jev` remains available with its original default name, `jev`.
 
 `cc.scorers.vlm_judge` is `llm_judge` shown pictures. `images` names the
 columns the model sees as images (default `("output",)`, the task's result) and

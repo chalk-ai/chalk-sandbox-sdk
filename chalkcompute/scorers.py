@@ -777,14 +777,14 @@ _JEV_METADATA_SCHEMA = {
 }
 
 
-def jev(
+def escalating_model_judge(
     *,
     labels: Mapping[str, float],
     rubric: str,
     model: str,
     fallback_model: str,
     threshold: float = 0.9,
-    name: str = "jev",
+    name: str = "escalating-model-judge",
     inputs: Sequence[str] = ("output",),
     instructions: str = _JEV_INSTRUCTIONS,
     base_url: str | None = None,
@@ -808,12 +808,14 @@ def jev(
     labeled sample rather than trusting the default. The remaining keywords
     are as for :func:`llm_judge`.
     """
-    _assert_deployable("cc.scorers.jev")
+    _assert_deployable("cc.scorers.escalating_model_judge")
     scores = _validate_labels(labels)
     if isinstance(threshold, bool) or not 0 < threshold <= 1:
-        raise ValueError(f"jev: threshold must be in (0, 1], not {threshold!r}")
+        raise ValueError(
+            f"escalating_model_judge: threshold must be in (0, 1], not {threshold!r}"
+        )
     if not rubric.strip():
-        raise ValueError("jev: rubric must say what the labels mean")
+        raise ValueError("escalating_model_judge: rubric must say what the labels mean")
     inputs = _validate_inputs(inputs)
     secrets: list[Secret] = []
     api_key_env = _DEFAULT_API_KEY_ENV
@@ -877,6 +879,10 @@ def jev(
     )
 
 
+# Keep the legacy deployment name and the caller frame used to ship the module.
+jev = functools.partial(escalating_model_judge, name="jev")
+
+
 def _label(value: str) -> str:
     """A label as the model wrote it, give or take case and a trailing period."""
     return value.strip().strip(".").strip().upper()
@@ -885,21 +891,27 @@ def _label(value: str) -> str:
 def _validate_labels(labels: Mapping[str, float]) -> dict[str, float]:
     """``labels`` keyed the way a reply is read back, each score in ``[0, 1]``."""
     if not isinstance(labels, Mapping) or len(labels) < 2:
-        raise ValueError("jev: labels must map at least two labels to their scores")
+        raise ValueError(
+            "escalating_model_judge: labels must map at least two labels to their scores"
+        )
     scores: dict[str, float] = {}
     for label, score in labels.items():
         key = _label(label) if isinstance(label, str) else ""
         if not key:
-            raise ValueError(f"jev: label {label!r} must be a non-empty string")
+            raise ValueError(
+                f"escalating_model_judge: label {label!r} must be a non-empty string"
+            )
         if key in scores:
-            raise ValueError(f"jev: labels repeat {label!r}, ignoring case")
+            raise ValueError(
+                f"escalating_model_judge: labels repeat {label!r}, ignoring case"
+            )
         if (
             isinstance(score, bool)
             or not isinstance(score, (int, float))
             or not 0 <= score <= 1
         ):
             raise ValueError(
-                f"jev: label {label!r} must score in [0, 1], not {score!r}"
+                f"escalating_model_judge: label {label!r} must score in [0, 1], not {score!r}"
             )
         scores[key] = float(score)
     return scores
