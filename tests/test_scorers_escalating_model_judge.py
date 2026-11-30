@@ -2,15 +2,11 @@
 
 from __future__ import annotations
 
-import inspect
 import json
-from types import FunctionType
-from typing import get_type_hints
 
 import pytest
 
 from chalkcompute import scorers
-from chalkcompute._function import RemoteFunction
 
 pytestmark = pytest.mark.usefixtures("no_deploy")
 
@@ -177,49 +173,17 @@ def test_the_prompt_carries_the_rubric_labels_and_row(
     assert "## input\n\n2 + 2?" in prompt and "## output\n\n4" in prompt
 
 
-def test_declares_a_scorer_with_its_metadata_schema() -> None:
-    scorer = _judge(inputs=("input", "output", "expected"))
+@pytest.mark.parametrize(
+    ("name_kwargs", "expected"),
+    [({}, "escalating-model-judge"), ({"name": "jev"}, "jev")],
+)
+def test_declares_a_scorer_with_its_metadata_schema(name_kwargs, expected) -> None:
+    scorer = _judge(inputs=("input", "output", "expected"), **name_kwargs)
 
-    assert scorer._explicit_name == "escalating-model-judge"
+    assert scorer._explicit_name == expected
     assert scorer._func.__globals__["__name__"] == __name__
     schema = json.loads(scorer._func.__chalk_scorer_response_schema__)
     assert {"confidence", "escalated", "judge_model"} <= set(schema["properties"])
-
-
-@pytest.mark.parametrize(
-    ("name_kwargs", "expected"), [({}, "jev"), ({"name": "review"}, "review")]
-)
-def test_jev_preserves_legacy_deployment_names(replies, name_kwargs, expected) -> None:
-    asked, _ = replies
-    scorer = scorers.jev(
-        labels=_LABELS,
-        rubric="Y. The answer is right. N. It is not.",
-        model="cheap",
-        fallback_model="strong",
-        **name_kwargs,
-    )
-
-    assert isinstance(scorer, RemoteFunction)
-    func = scorer._func
-    assert isinstance(func, FunctionType)
-    assert scorer._explicit_name == expected
-    assert func.__globals__["__name__"] == __name__
-    assert func(output="x").score == 0.0
-    assert asked == ["cheap"]
-
-
-def test_jev_exposes_its_original_signature_and_type_hints() -> None:
-    signature = inspect.signature(scorers.jev)
-    canonical_signature = inspect.signature(scorers.escalating_model_judge)
-    assert signature == canonical_signature.replace(
-        parameters=[
-            parameter.replace(default="jev") if parameter.name == "name" else parameter
-            for parameter in canonical_signature.parameters.values()
-        ]
-    )
-    assert get_type_hints(scorers.jev) == get_type_hints(scorers.escalating_model_judge)
-    assert getattr(scorers.jev, "__name__") == "jev"
-    assert inspect.getdoc(scorers.jev) == inspect.getdoc(scorers.escalating_model_judge)
 
 
 @pytest.mark.parametrize(

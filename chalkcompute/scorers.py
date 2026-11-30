@@ -5,7 +5,6 @@ from __future__ import annotations
 import base64
 import difflib
 import functools
-import inspect
 import json
 import keyword
 import math
@@ -877,14 +876,6 @@ def escalating_model_judge(
         stamp={"__chalk_scorer_response_schema__": json.dumps(_JEV_METADATA_SCHEMA)},
         extra_globals={"__chalk_spec__": spec},
     )
-
-
-# Keep the legacy deployment name and the caller frame used to ship the module.
-jev = functools.partial(escalating_model_judge, name="jev")
-# Expose the legacy default in introspection while sharing the API documentation.
-setattr(jev, "__signature__", inspect.signature(jev))
-functools.update_wrapper(jev, escalating_model_judge)
-jev.__dict__.update(__name__="jev", __qualname__="jev")
 
 
 def _label(value: str) -> str:

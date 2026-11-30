@@ -966,7 +966,8 @@ Metadata records `confidence`, `escalated`, `judge_model`, and
 confidence is not calibrated on every task, so choose `threshold` on a small
 labeled sample. The escalating judge reaches models the same way
 `llm_judge` does. It deploys as `escalating-model-judge` by default.
-`cc.scorers.jev` remains available with its original default name, `jev`.
+When upgrading from `cc.scorers.jev`, use `cc.scorers.escalating_model_judge`.
+Pass `name="jev"` to keep the original deployed function name.
 
 `cc.scorers.vlm_judge` is `llm_judge` shown pictures. `images` names the
 columns the model sees as images (default `("output",)`, the task's result) and
