@@ -225,6 +225,39 @@ img = Image.debian_slim()  # python:3.14-slim-trixie
 img = Image.from_dockerfile("Dockerfile").pip_install(["extra-dep"])
 ```
 
+### Published image names
+
+Build images explicitly and publish one reference at a time. A missing tag
+means `latest`; publishing a version does not also update `latest`.
+
+```python
+from chalkcompute import Image, Sandbox
+
+image = Image.debian_slim().pip_install(["pandas"]).build()
+image.publish("analytics")                  # analytics:latest
+image.publish("analytics", tag="v1")        # analytics:v1
+# image.publish("analytics:v1") is the equivalent inline form.
+
+sandbox = Sandbox(image=Image.from_name("analytics:v1")).run()
+Image.unpublish("analytics", tag="v1")      # keeps the image and running sandbox
+```
+
+Each name is unique within the active environment. Republishing moves only that
+reference; other references remain unchanged. Name lookup never builds images.
+Publishing requires a built image and never builds implicitly. Images carrying
+pinned volume mounts cannot be published as container image content; bake local
+files with `copy=True` and attach volumes when creating a workload instead.
+
+For notebook-compatible images, use the server-selected Chalk notebook base:
+
+```python
+image = Image.notebook().pip_install(["pandas", "numpy"]).build()
+image.publish("notebook-analytics")
+```
+
+The notebook image picker can then select the published image. Image construction
+and reference publishing stay in SDK code rather than the notebook settings form.
+
 ### Build steps
 
 ```python

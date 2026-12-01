@@ -42,7 +42,7 @@ from protobuf import Oneof
 
 import chalkcompute._proto_compat  # noqa: F401
 from chalkcompute._gen.chalk.sandbox.v1 import service_pb as pb
-from chalkcompute._naming import validate_env
+from chalkcompute._naming import normalize_image_name, validate_env
 
 logger = logging.getLogger(__name__)
 
@@ -104,6 +104,7 @@ class Image:
 
     def __init__(self, base_image: str) -> None:
         self._base_image = base_image
+        self._base_image_source: pb.CustomImageBaseImageSource | None = None
         self._steps: list[pb.BuildStep] = []
         self._entrypoint: list[str] = []
         self._cmd: list[str] = []
@@ -112,6 +113,108 @@ class Image:
         self._lazy_local_files: set[LazyLocalFile] = set()
         self._volume_mounts: tuple[VolumeMount, ...] = ()
         self._built = False
+
+    def publish(
+        self,
+        name: str,
+        *,
+        tag: str | None = None,
+        chalk_client: Any | None = None,
+    ) -> None:
+        """Publish this built image under one environment-local name.
+
+        ``name`` can include ``:tag``, or ``tag`` can be supplied separately.
+        An omitted tag defaults to ``latest``. Republishing moves only this
+        reference; other names and running workloads keep their images.
+        Call ``Image.build()`` first. This method never builds implicitly.
+
+        Volume mounts are workload configuration and cannot be published as
+        container image content. Bake local files with ``copy=True`` and
+        supply volumes when creating the workload instead.
+        """
+        name, version = normalize_image_name(name, tag)
+        if not self._built:
+            raise ValueError("Call Image.build() before publishing an image")
+        if self._volume_mounts:
+            raise ValueError(
+                "Publishing an image with pinned volume mounts would lose its files. "
+                "Use copy=True for local files and pass volumes to the workload instead."
+            )
+        from chalkcompute._connect import ConnectClient
+        from chalkcompute._gen.chalk.sandbox.v1 import service_connect
+
+        client = ConnectClient(chalk_client=chalk_client)
+        try:
+            stub = client.stub(service_connect.CustomImageServiceClientSync)
+            client.call(
+                stub.publish_custom_image,
+                pb.PublishCustomImageRequest(
+                    image=Oneof("image_ref", self._base_image),
+                    name=name,
+                    tag=version,
+                ),
+            )
+        finally:
+            client.close()
+
+    @classmethod
+    def from_name(
+        cls,
+        name: str,
+        *,
+        tag: str | None = None,
+        chalk_client: Any | None = None,
+    ) -> Image:
+        """Resolve a published name to a built image without rebuilding.
+
+        Accepts ``analytics:v1`` or ``analytics, tag="v1"``. An omitted tag
+        defaults to latest. The returned image pins the resolved artifact and
+        works with every ``image=`` parameter.
+        """
+        name, version = normalize_image_name(name, tag)
+        from chalkcompute._connect import ConnectClient, ConnectError
+        from chalkcompute._gen.chalk.sandbox.v1 import service_connect
+
+        client = ConnectClient(chalk_client=chalk_client)
+        try:
+            stub = client.stub(service_connect.CustomImageServiceClientSync)
+            response = client.call(
+                stub.get_custom_image_build,
+                pb.GetCustomImageBuildRequest(
+                    identifier=Oneof("name", name), tag=version
+                ),
+            )
+        finally:
+            client.close()
+        if response.build is None or not response.build.image_ref:
+            raise ConnectError("Named image response has no built image reference")
+        return cls._from_built(response.build.image_ref, ())
+
+    @staticmethod
+    def unpublish(
+        name: str,
+        *,
+        tag: str | None = None,
+        chalk_client: Any | None = None,
+    ) -> None:
+        """Delete one published name without deleting its underlying image.
+
+        Accepts an inline or separate tag; defaults to latest. Existing
+        workloads and other references to the same image are unchanged.
+        """
+        name, version = normalize_image_name(name, tag)
+        from chalkcompute._connect import ConnectClient
+        from chalkcompute._gen.chalk.sandbox.v1 import service_connect
+
+        client = ConnectClient(chalk_client=chalk_client)
+        try:
+            stub = client.stub(service_connect.CustomImageServiceClientSync)
+            client.call(
+                stub.unpublish_custom_image,
+                pb.UnpublishCustomImageRequest(name=name, tag=version),
+            )
+        finally:
+            client.close()
 
     @property
     def volumes(self) -> tuple[VolumeMount, ...]:
@@ -318,6 +421,18 @@ class Image:
         return cls(image)
 
     @classmethod
+    def notebook(cls) -> Image:
+        """Use the server's pinned Chalk notebook runtime as the image base.
+
+        Add packages and layers, then build and publish the image from the SDK.
+        The server selects the compatible notebook kernel runtime for the
+        current environment; callers do not need its registry reference.
+        """
+        image = cls("")
+        image._base_image_source = pb.CustomImageBaseImageSource.NOTEBOOK_RUNTIME
+        return image
+
+    @classmethod
     def debian_slim(cls, python_version: str = "3.14") -> Image:
         """Create an image based on ``python:<version>-slim-trixie``.
 
@@ -405,6 +520,7 @@ class Image:
     def _copy(self) -> Image:
         """Return a shallow copy so that chaining is immutable."""
         new = Image(self._base_image)
+        new._base_image_source = self._base_image_source
         new._steps = list(self._steps)
         new._entrypoint = list(self._entrypoint)
         new._cmd = list(self._cmd)
@@ -1394,7 +1510,8 @@ class Image:
         or image config, callers must keep sending the full image spec.
         """
         if (
-            self._steps
+            self._base_image_source is not None
+            or self._steps
             or self._entrypoint
             or self._cmd
             or self._workdir is not None

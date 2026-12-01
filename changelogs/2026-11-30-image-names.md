@@ -1,0 +1,2 @@
+- Add Image.publish(), Image.from_name(), and Image.unpublish() for individual environment-local image references with inline or separate version tags and a default latest tag.
+- Add Image.notebook() to build and publish images using the server-selected Chalk notebook runtime.

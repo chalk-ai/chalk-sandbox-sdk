@@ -114,6 +114,7 @@ def build_image_snapshot(
             recipe,
             poll_interval=poll_interval,
             timeout=timeout,
+            materialize=not image._built,
         )
         pinned = [pinned_volume_mount(driver, mount) for mount in mounts]
         if lazy:

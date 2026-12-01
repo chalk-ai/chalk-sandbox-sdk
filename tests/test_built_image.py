@@ -13,6 +13,7 @@ from chalkcompute._cls import RemoteClass, method
 from chalkcompute._container import Container
 from chalkcompute._function import RemoteFunction
 from chalkcompute._gen.chalk.container.v1 import service_pb as container_pb
+from chalkcompute._gen.chalk.sandbox.v1 import service_pb as image_pb
 from chalkcompute._gen.chalk.scalinggroup.v1 import service_pb as sg_pb
 from chalkcompute._sandbox import Sandbox
 from chalkcompute._scaling_group import ScalingGroup
@@ -196,6 +197,7 @@ def test_resolve_pins_ref_and_uploads(tmp_path, monkeypatch):
         image,
         poll_interval=0.5,
         timeout=600.0,
+        materialize=True,
     )
     driver._get_volume.assert_called_once_with(
         "models", version_id=None, ref_name="released"
@@ -510,3 +512,138 @@ def test_deploy_with_pinned_content(factory, monkeypatch, mount_path):
     assert uploaded and all(path.startswith(root + "/") for path in uploaded)
     for path, source in uploaded.items():
         compile(source, path, "exec")
+
+
+@pytest.fixture
+def image_client(monkeypatch):
+    client = MagicMock()
+    monkeypatch.setattr(_connect, "ConnectClient", MagicMock(return_value=client))
+    return client
+
+
+@pytest.mark.parametrize(
+    "name,tag,expected",
+    [
+        ("analytics", None, "latest"),
+        ("analytics:v1", None, "v1"),
+        ("analytics", "v1", "v1"),
+    ],
+)
+def test_publish_built_image(name, tag, expected, image_client):
+    image = built_image("registry/image:pinned")
+    assert image.publish(name, tag=tag) is None
+    method, request = image_client.call.call_args.args
+    assert method == image_client.stub.return_value.publish_custom_image
+    assert request.name == "analytics"
+    assert request.tag == expected
+    assert request.image.field == "image_ref"
+    assert request.image.value == "registry/image:pinned"
+    image_client.close.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "image",
+    [
+        Image.debian_slim(),
+        built_image("registry/image:pinned", (VolumeMount("assets", "/assets", 7),)),
+    ],
+)
+def test_publish_rejects_unbuilt_or_volume_backed_image_before_auth(image, monkeypatch):
+    factory = MagicMock()
+    monkeypatch.setattr(_connect, "ConnectClient", factory)
+    with pytest.raises(ValueError):
+        image.publish("analytics")
+    factory.assert_not_called()
+
+
+def test_from_name_returns_pinned_image(image_client):
+    image_client.call.return_value = image_pb.GetCustomImageBuildResponse(
+        build=image_pb.CustomImageBuildSummary(
+            content_hash="hash", image_ref="registry/image:pinned"
+        )
+    )
+    image = Image.from_name("analytics")
+    assert image._built
+    assert image.as_image_uri_if_possible() == "registry/image:pinned"
+    method, request = image_client.call.call_args.args
+    assert method == image_client.stub.return_value.get_custom_image_build
+    assert request.identifier.field == "name"
+    assert request.identifier.value == "analytics"
+    assert request.tag == "latest"
+    image_client.close.assert_called_once()
+
+
+def test_unpublish_deletes_only_name(image_client):
+    Image.unpublish("analytics", tag="v1")
+    method, request = image_client.call.call_args.args
+    assert method == image_client.stub.return_value.unpublish_custom_image
+    assert request.name == "analytics"
+    assert request.tag == "v1"
+    image_client.close.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        lambda: built_image("registry/image:pinned").publish("analytics:v1", tag="v2"),
+        lambda: Image.from_name("analytics:"),
+        lambda: Image.unpublish("analytics:v1", tag="v1"),
+    ],
+)
+def test_image_name_validation_happens_before_auth(operation, monkeypatch):
+    factory = MagicMock()
+    monkeypatch.setattr(_connect, "ConnectClient", factory)
+    with pytest.raises(ValueError):
+        operation()
+    factory.assert_not_called()
+
+
+def test_publish_closes_client_when_rpc_fails(image_client):
+    image_client.call.side_effect = _connect.ConnectError("build is not ready")
+    with pytest.raises(_connect.ConnectError, match="not ready"):
+        built_image("registry/image:pinned").publish("analytics")
+    image_client.close.assert_called_once()
+
+
+def test_explicit_build_materializes_plain_base_image():
+    client = MagicMock()
+    client.call.return_value = image_pb.GetOrBuildCustomImageResponse(
+        status="exists", image="registry/custom:built"
+    )
+    assert (
+        _connect.build_image(client, Image.base("python:3.12"), materialize=True)
+        == "registry/custom:built"
+    )
+    assert client.call.call_count == 1
+    method, request = client.call.call_args.args
+    assert method == client.stub.return_value.get_or_build_custom_image
+    assert request.image_spec.base_image == "python:3.12"
+
+
+def test_runtime_plain_image_keeps_direct_reference():
+    client = MagicMock()
+    assert _connect.build_image(client, Image.base("python:3.12")) == "python:3.12"
+    client.call.assert_not_called()
+
+
+def test_notebook_image_uses_server_selected_runtime_and_preserves_layers():
+    base = Image.notebook()
+    image = base.pip_install(["pandas"]).run_commands("echo notebook")
+    assert base.as_image_uri_if_possible() is None
+    assert image.as_image_uri_if_possible() is None
+    client = MagicMock()
+    client.call.return_value = image_pb.GetOrBuildCustomImageResponse(
+        status="exists", image="registry/custom:notebook"
+    )
+    assert (
+        _connect.build_image(client, image, materialize=True)
+        == "registry/custom:notebook"
+    )
+    request = client.call.call_args.args[1]
+    assert (
+        request.base_image_source
+        == image_pb.CustomImageBaseImageSource.NOTEBOOK_RUNTIME
+    )
+    assert request.image_spec.base_image == ""
+    assert len(request.image_spec.steps) == 2
+    assert len(base.to_proto().steps) == 0
