@@ -8,6 +8,7 @@ on:
 env:
   UV_VERSION: "0.11.14"
 
+# Cold installs of the locked Torch and CUDA wheels can take longer than 15 minutes.
 steps:
   - label: ":mag: Static checks"
     command: |
@@ -25,7 +26,7 @@ steps:
       uv run --with ty ty check chalkcompute/ tests/typing/ --exclude chalkcompute/_gen/
     agents:
       queue: compile-runner-s
-    timeout_in_minutes: 15
+    timeout_in_minutes: 40
 
   - label: ":pytest: Unit tests"
     command: |
@@ -39,4 +40,4 @@ steps:
       uv run python -m pytest tests/ -v --tb=short
     agents:
       queue: compile-runner-s
-    timeout_in_minutes: 15
+    timeout_in_minutes: 40
