@@ -1825,6 +1825,11 @@ def _make_base_image(
     """Create the base deploy image with SDK packages and optional local overlay."""
     from chalkcompute._image import Image
 
+    if user_image is not None and user_image._base_image_source is not None:
+        raise ValueError(
+            "Image.notebook() recipes cannot be used to deploy Functions or Classes. "
+            "Use Image.debian_slim() or another concrete base image instead."
+        )
     base = user_image if user_image is not None else Image.debian_slim()
     return typing.cast(
         "_Image",

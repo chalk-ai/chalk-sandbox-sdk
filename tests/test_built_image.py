@@ -741,3 +741,10 @@ def test_notebook_image_uses_server_selected_runtime_and_preserves_layers():
     assert request.image_spec.base_image == ""
     assert len(request.image_spec.steps) == 2
     assert len(base.to_proto().steps) == 0
+
+
+def test_function_and_class_images_reject_notebook_recipes():
+    from chalkcompute._function import _make_base_image
+
+    with pytest.raises(ValueError, match=r"Image.notebook\(\).*Functions or Classes"):
+        _make_base_image(Image.notebook().pip_install(["pandas"]))
