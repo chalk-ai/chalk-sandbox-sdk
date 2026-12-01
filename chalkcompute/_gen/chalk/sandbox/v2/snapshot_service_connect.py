@@ -52,6 +52,9 @@ class SandboxSnapshotServiceClientSync(ConnectClientSync):
         headers: Headers | Mapping[str, str] | None = None,
         timeout_ms: int | None = None,
     ) -> CreateSandboxSnapshotResponse:
+        """
+        Use StartSandboxSnapshot and poll GetSandboxSnapshot for completion.
+        """
         return self.execute_unary(
             request=request,
             method=MethodInfo(

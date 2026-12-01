@@ -86,6 +86,9 @@ class SandboxServiceClientSync(ConnectClientSync):
         headers: Headers | Mapping[str, str] | None = None,
         timeout_ms: int | None = None,
     ) -> SuspendSandboxResponse:
+        """
+        Use StartSandboxSnapshot with leave_running = false and poll GetSandboxSnapshot.
+        """
         return self.execute_unary(
             request=request,
             method=MethodInfo(
