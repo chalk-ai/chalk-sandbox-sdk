@@ -8,7 +8,12 @@ import pytest
 
 from chalkcompute import scorers
 
-pytestmark = pytest.mark.usefixtures("no_deploy")
+pytestmark = [
+    pytest.mark.usefixtures("no_deploy"),
+    pytest.mark.filterwarnings(
+        r"ignore:cc\.scorers\.jev is deprecated:DeprecationWarning"
+    ),
+]
 
 _LABELS = {"Y": 1.0, "N": 0.0}
 
@@ -180,6 +185,20 @@ def test_declares_a_scorer_with_its_metadata_schema() -> None:
     assert scorer._func.__globals__["__name__"] == __name__
     schema = json.loads(scorer._func.__chalk_scorer_response_schema__)
     assert {"confidence", "escalated", "judge_model"} <= set(schema["properties"])
+
+
+def test_warns_about_deprecation_at_the_call_site() -> None:
+    with pytest.warns(
+        DeprecationWarning, match=r"Use cc\.scorers\.llm_judge"
+    ) as caught:
+        scorers.jev(
+            labels=_LABELS,
+            rubric="Y. The answer is right. N. It is not.",
+            model="cheap",
+            fallback_model="strong",
+        )
+
+    assert caught[0].filename == __file__
 
 
 @pytest.mark.parametrize(

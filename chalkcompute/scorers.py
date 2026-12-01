@@ -12,6 +12,7 @@ import os
 import re
 import sys
 import time
+import warnings
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, is_dataclass, replace
 from pathlib import Path
@@ -793,21 +794,16 @@ def jev(
     image: Image | None = None,
     **function_kwargs: Any,
 ) -> RemoteFunction | _NoOpFunction:
-    """Deploy a judge that hands the rows it is unsure of to a stronger model.
+    """Deploy a confidence-based escalating judge.
 
-    The cascade from JEV-as-a-Judge (arXiv 2609.26550): ``model`` picks one of
-    ``labels`` for each row and gives a probability for every label. A row
-    whose probability on the chosen label is below ``threshold`` is graded
-    again by ``fallback_model``, whose grade stands. ``labels`` maps each label
-    to its score, and ``rubric`` says what the labels mean.
-
-    Metadata keeps the choice, the rationale, the label probabilities, and
-    which model graded the row, so a run shows its own escalation rate.
-    Self-reported confidence is not calibrated everywhere (the paper finds it
-    overconfident on hard reasoning), so choose ``threshold`` on a small
-    labeled sample rather than trusting the default. The remaining keywords
-    are as for :func:`llm_judge`.
+    Deprecated. Use :func:`llm_judge` for new scorers.
+    Both configured models use OpenAI-compatible chat completions.
     """
+    warnings.warn(
+        "cc.scorers.jev is deprecated. Use cc.scorers.llm_judge instead.",
+        DeprecationWarning,
+        stacklevel=2,
+    )
     _assert_deployable("cc.scorers.jev")
     scores = _validate_labels(labels)
     if isinstance(threshold, bool) or not 0 < threshold <= 1:
@@ -967,8 +963,7 @@ def _jev_grade(
         "score": scores.get(choice, 0.0),
         "choice": reply.choice,
         "rationale": reply.rationale,
-        # The paper's max probability when the choice is the likeliest label,
-        # and lower when the model picked one it rated less likely.
+        # Confidence follows the chosen label, even when another has a higher probability.
         "confidence": distribution.get(choice, 0.0),
         "probabilities": distribution,
     }
