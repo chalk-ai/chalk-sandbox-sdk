@@ -942,33 +942,6 @@ same module imports that module, so if it imports Pydantic, give sibling functio
 an image with `pydantic` as well. A judge is generated
 at import time, so it cannot be deployed in strip mode.
 
-`cc.scorers.escalating_model_judge` uses the chat models you supply. The
-primary model picks a label and reports probabilities. When the probability
-of its chosen label falls below `threshold`, `fallback_model` grades the row
-again and its grade stands. Both stages use OpenAI-compatible chat completions
-and can use the same model. The threshold follows the confidence-routing idea
-from [JEV-as-a-Judge](https://arxiv.org/abs/2609.26550), whose experiments use
-TypeSafe JEV as the primary judge and a reasoning model as the fallback.
-
-```python
-judge = cc.scorers.escalating_model_judge(
-    labels={"Y": 1.0, "N": 0.0},
-    rubric="Y. The answer meets the criteria.\nN. It does not.",
-    model="gpt-4o-mini",
-    fallback_model="gpt-4o",
-    threshold=0.9,
-    inputs=("input", "output", "criteria"),
-)
-```
-
-Metadata records `confidence`, `escalated`, `judge_model`, and
-`primary_confidence`, so a run shows its own escalation rate. Self-reported
-confidence is not calibrated on every task, so choose `threshold` on a small
-labeled sample. The escalating judge reaches models the same way
-`llm_judge` does. It deploys as `escalating-model-judge` by default.
-When upgrading from `cc.scorers.jev`, use `cc.scorers.escalating_model_judge`.
-Pass `name="jev"` to keep the original deployed function name.
-
 `cc.scorers.vlm_judge` is `llm_judge` shown pictures. `images` names the
 columns the model sees as images (default `("output",)`, the task's result) and
 `inputs` the columns it reads as text. An image column holds a URL (`https://`

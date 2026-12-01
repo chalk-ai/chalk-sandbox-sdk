@@ -1,4 +1,4 @@
-"""Tests for the judge that escalates when unsure."""
+"""Tests for ``chalkcompute.scorers.jev``, the judge that escalates when unsure."""
 
 from __future__ import annotations
 
@@ -8,7 +8,12 @@ import pytest
 
 from chalkcompute import scorers
 
-pytestmark = pytest.mark.usefixtures("no_deploy")
+pytestmark = [
+    pytest.mark.usefixtures("no_deploy"),
+    pytest.mark.filterwarnings(
+        r"ignore:cc\.scorers\.jev is deprecated:DeprecationWarning"
+    ),
+]
 
 _LABELS = {"Y": 1.0, "N": 0.0}
 
@@ -40,7 +45,7 @@ def replies(monkeypatch: pytest.MonkeyPatch):
     return asked, by_model
 
 
-def _judge(**overrides):
+def _jev(**overrides):
     kwargs: dict = dict(
         labels=_LABELS,
         rubric="Y. The answer is right.\nN. It is not.",
@@ -48,13 +53,13 @@ def _judge(**overrides):
         fallback_model="strong",
     )
     kwargs.update(overrides)
-    return scorers.escalating_model_judge(**kwargs)
+    return scorers.jev(**kwargs)
 
 
 def test_a_confident_grade_is_accepted_without_the_fallback(replies) -> None:
     asked, _ = replies
 
-    result = _judge()._func(output="x")
+    result = _jev()._func(output="x")
 
     assert asked == ["cheap"]
     assert result.score == 0.0
@@ -68,7 +73,7 @@ def test_an_unsure_grade_is_regraded_by_the_fallback(replies) -> None:
     asked, by_model = replies
     by_model["cheap"] = _reply("N", Y=0.4, N=0.6)
 
-    result = _judge()._func(output="x")
+    result = _jev()._func(output="x")
 
     # The fallback's grade stands, and the confidence that sent it there is kept.
     assert asked == ["cheap", "strong"]
@@ -83,7 +88,7 @@ def test_the_threshold_is_the_lowest_confidence_accepted(replies) -> None:
     asked, by_model = replies
     by_model["cheap"] = _reply("N", Y=0.1, N=0.9)
 
-    _judge(threshold=0.9)._func(output="x")
+    _jev(threshold=0.9)._func(output="x")
 
     assert asked == ["cheap"]
 
@@ -120,7 +125,7 @@ def test_a_reply_that_is_not_sure_of_its_choice_escalates(replies, reply) -> Non
     asked, by_model = replies
     by_model["cheap"] = reply
 
-    _judge()._func(output="x")
+    _jev()._func(output="x")
 
     assert asked == ["cheap", "strong"]
 
@@ -137,7 +142,7 @@ def test_confidence_is_the_normalized_share_on_the_choice(replies) -> None:
         ],
     }
 
-    result = _judge(threshold=0.5)._func(output="x")
+    result = _jev(threshold=0.5)._func(output="x")
 
     assert result.score == 0.0
     assert result.metadata["confidence"] == pytest.approx(0.75)
@@ -148,7 +153,7 @@ def test_labels_may_score_anywhere_in_the_range(replies) -> None:
     _, by_model = replies
     by_model["cheap"] = _reply("B", A=0.05, B=0.9, C=0.05)
 
-    result = _judge(labels={"A": 0.0, "B": 0.5, "C": 1.0})._func(output="x")
+    result = _jev(labels={"A": 0.0, "B": 0.5, "C": 1.0})._func(output="x")
 
     assert result.score == 0.5
 
@@ -164,7 +169,7 @@ def test_the_prompt_carries_the_rubric_labels_and_row(
 
     monkeypatch.setattr(scorers, "_complete", fake_complete)
 
-    _judge(inputs=("input", "output"))._func(input="2 + 2?", output="4")
+    _jev(inputs=("input", "output"))._func(input="2 + 2?", output="4")
 
     prompt = seen[0][-1]["content"]
     assert "Y. The answer is right." in prompt
@@ -173,17 +178,27 @@ def test_the_prompt_carries_the_rubric_labels_and_row(
     assert "## input\n\n2 + 2?" in prompt and "## output\n\n4" in prompt
 
 
-@pytest.mark.parametrize(
-    ("name_kwargs", "expected"),
-    [({}, "escalating-model-judge"), ({"name": "jev"}, "jev")],
-)
-def test_declares_a_scorer_with_its_metadata_schema(name_kwargs, expected) -> None:
-    scorer = _judge(inputs=("input", "output", "expected"), **name_kwargs)
+def test_declares_a_scorer_with_its_metadata_schema() -> None:
+    scorer = _jev(inputs=("input", "output", "expected"))
 
-    assert scorer._explicit_name == expected
+    assert scorer._explicit_name == "jev"
     assert scorer._func.__globals__["__name__"] == __name__
     schema = json.loads(scorer._func.__chalk_scorer_response_schema__)
     assert {"confidence", "escalated", "judge_model"} <= set(schema["properties"])
+
+
+def test_warns_about_deprecation_at_the_call_site() -> None:
+    with pytest.warns(
+        DeprecationWarning, match=r"Use cc\.scorers\.llm_judge"
+    ) as caught:
+        scorers.jev(
+            labels=_LABELS,
+            rubric="Y. The answer is right. N. It is not.",
+            model="cheap",
+            fallback_model="strong",
+        )
+
+    assert caught[0].filename == __file__
 
 
 @pytest.mark.parametrize(
@@ -201,4 +216,4 @@ def test_declares_a_scorer_with_its_metadata_schema(name_kwargs, expected) -> No
 )
 def test_rejects_a_bad_declaration(overrides: dict, message: str) -> None:
     with pytest.raises(ValueError, match=message):
-        _judge(**overrides)
+        _jev(**overrides)

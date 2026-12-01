@@ -12,6 +12,7 @@ import os
 import re
 import sys
 import time
+import warnings
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, is_dataclass, replace
 from pathlib import Path
@@ -777,14 +778,14 @@ _JEV_METADATA_SCHEMA = {
 }
 
 
-def escalating_model_judge(
+def jev(
     *,
     labels: Mapping[str, float],
     rubric: str,
     model: str,
     fallback_model: str,
     threshold: float = 0.9,
-    name: str = "escalating-model-judge",
+    name: str = "jev",
     inputs: Sequence[str] = ("output",),
     instructions: str = _JEV_INSTRUCTIONS,
     base_url: str | None = None,
@@ -793,28 +794,22 @@ def escalating_model_judge(
     image: Image | None = None,
     **function_kwargs: Any,
 ) -> RemoteFunction | _NoOpFunction:
-    """Deploy a chat-model judge with a confidence threshold for escalation.
+    """Deploy a confidence-based escalating judge.
 
-    ``model`` picks one of ``labels`` for each row and reports a probability
-    for every label. If the chosen label's probability falls below
-    ``threshold``, ``fallback_model`` grades the row again and its grade stands.
-    Both stages use OpenAI-compatible chat completions and can use the same
-    model. ``labels`` maps each label to its score, and ``rubric`` defines the
-    labels.
-
-    Metadata keeps the choice, the rationale, the label probabilities, and
-    which model graded the row, so a run shows its own escalation rate.
-    Choose ``threshold`` on a labeled sample because reported confidence varies
-    by model and task. The remaining keywords are as for :func:`llm_judge`.
+    Deprecated. Use :func:`llm_judge` for new scorers.
+    Both configured models use OpenAI-compatible chat completions.
     """
-    _assert_deployable("cc.scorers.escalating_model_judge")
+    warnings.warn(
+        "cc.scorers.jev is deprecated. Use cc.scorers.llm_judge instead.",
+        DeprecationWarning,
+        stacklevel=2,
+    )
+    _assert_deployable("cc.scorers.jev")
     scores = _validate_labels(labels)
     if isinstance(threshold, bool) or not 0 < threshold <= 1:
-        raise ValueError(
-            f"escalating_model_judge: threshold must be in (0, 1], not {threshold!r}"
-        )
+        raise ValueError(f"jev: threshold must be in (0, 1], not {threshold!r}")
     if not rubric.strip():
-        raise ValueError("escalating_model_judge: rubric must say what the labels mean")
+        raise ValueError("jev: rubric must say what the labels mean")
     inputs = _validate_inputs(inputs)
     secrets: list[Secret] = []
     api_key_env = _DEFAULT_API_KEY_ENV
@@ -886,27 +881,21 @@ def _label(value: str) -> str:
 def _validate_labels(labels: Mapping[str, float]) -> dict[str, float]:
     """``labels`` keyed the way a reply is read back, each score in ``[0, 1]``."""
     if not isinstance(labels, Mapping) or len(labels) < 2:
-        raise ValueError(
-            "escalating_model_judge: labels must map at least two labels to their scores"
-        )
+        raise ValueError("jev: labels must map at least two labels to their scores")
     scores: dict[str, float] = {}
     for label, score in labels.items():
         key = _label(label) if isinstance(label, str) else ""
         if not key:
-            raise ValueError(
-                f"escalating_model_judge: label {label!r} must be a non-empty string"
-            )
+            raise ValueError(f"jev: label {label!r} must be a non-empty string")
         if key in scores:
-            raise ValueError(
-                f"escalating_model_judge: labels repeat {label!r}, ignoring case"
-            )
+            raise ValueError(f"jev: labels repeat {label!r}, ignoring case")
         if (
             isinstance(score, bool)
             or not isinstance(score, (int, float))
             or not 0 <= score <= 1
         ):
             raise ValueError(
-                f"escalating_model_judge: label {label!r} must score in [0, 1], not {score!r}"
+                f"jev: label {label!r} must score in [0, 1], not {score!r}"
             )
         scores[key] = float(score)
     return scores
