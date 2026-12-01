@@ -6,7 +6,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from chalkcompute import Image, VolumeMount
+from chalkcompute import Image, VolumeMount, VolumeMountType
 from chalkcompute import _connect
 from chalkcompute import _image_build
 from chalkcompute._cls import RemoteClass, method
@@ -20,7 +20,8 @@ from chalkcompute._scaling_group import ScalingGroup
 
 
 @pytest.mark.parametrize("inspection_fails", [False, True])
-def test_scaling_group_delete_cleans_up_lazy_volumes(inspection_fails):
+@pytest.mark.parametrize("volume_type", ["", VolumeMountType.CHALKFS.value])
+def test_scaling_group_delete_cleans_up_lazy_volumes(inspection_fails, volume_type):
     current = VolumeMount("chalkcompute-sg-files-current", "/app", 7)
     historical = "chalkcompute-sg-files-old"
     revisions = sg_pb.ListScalingGroupRevisionsResponse(
@@ -30,10 +31,23 @@ def test_scaling_group_delete_cleans_up_lazy_volumes(inspection_fails):
                     container_spec=container_pb.ChalkContainerSpec(
                         volumes=[
                             container_pb.VolumeMount(
-                                name=historical, mount_path="/app", version_id=7
+                                name=historical,
+                                mount_path="/app",
+                                version_id=7,
+                                type=volume_type,
                             ),
                             container_pb.VolumeMount(
                                 name="user-data", mount_path="/data"
+                            ),
+                            container_pb.VolumeMount(
+                                name="chalkcompute-sg-files-scratch",
+                                mount_path="/tmp",
+                                type="empty_dir",
+                            ),
+                            container_pb.VolumeMount(
+                                name="chalkcompute-sg-files-other",
+                                mount_path="/other",
+                                type="unknown",
                             ),
                         ]
                     )
@@ -96,8 +110,17 @@ class Worker:
         return value
 
 
-def test_round_trip_without_services():
-    spec = built_image("engine:1", (VolumeMount("assets", "/assets", 7),))
+@pytest.mark.parametrize("size_limit", [None, "64Mi"])
+@pytest.mark.parametrize(
+    "volume_type", [VolumeMountType.EMPTY_DIR, VolumeMountType.SHARED_MEMORY]
+)
+def test_round_trip_without_services(size_limit, volume_type):
+    legacy = built_image("engine:1", (VolumeMount("assets", "/assets", 7),))
+    assert json.loads(legacy.to_json())["volumes"] == [
+        {"name": "assets", "mount_path": "/assets", "version_id": 7}
+    ]
+    scratch = VolumeMount("scratch", "/tmp", type=volume_type, size_limit=size_limit)
+    spec = Image._from_built("engine:1", [*legacy.volumes, scratch])
     assert Image.from_json(spec.to_json()).to_json() == spec.to_json()
     assert Sandbox(image=Image.from_json(spec.to_json()))._referenced_volumes == list(
         spec.volumes
@@ -110,9 +133,31 @@ def test_round_trip_without_services():
         {"schema_version": 2},
         {"image_uri": ""},
         {"volumes": {}},
+        {"volumes": [None]},
+        {"volumes": [{"name": "scratch", "mount_path": "/tmp", "type": "unknown"}]},
+        {
+            "volumes": [
+                {
+                    "name": "scratch",
+                    "mount_path": "/tmp",
+                    "type": "empty_dir",
+                    "version_id": 7,
+                }
+            ]
+        },
         {"volumes": [{"name": "assets", "mount_path": "/assets", "version_id": None}]},
         {"volumes": [{"name": "assets", "mount_path": "/assets", "version_id": -1}]},
         {"volumes": [{"name": "assets", "mount_path": "assets", "version_id": 7}]},
+        {
+            "volumes": [
+                {
+                    "name": "shm",
+                    "mount_path": "/dev/shm",
+                    "type": "shared_memory",
+                    "version_id": 7,
+                }
+            ]
+        },
     ],
 )
 def test_invalid_serialized_spec(change):
@@ -135,9 +180,16 @@ def test_invalid_serialized_spec(change):
 def test_image_build_across_surfaces(factory):
     asset = VolumeMount("assets", "/assets", 7)
     spec = built_image("engine:1", (asset,))
-    resource = factory(image=spec, volumes=[asset, ("saves", "/saves")])
+    scratch = VolumeMount(
+        "scratch", "/tmp", type=VolumeMountType.EMPTY_DIR, size_limit="64Mi"
+    )
+    resource = factory(image=spec, volumes=[asset, ("saves", "/saves"), scratch])
     assert resource._image.as_image_uri_if_possible() == "engine:1"
-    assert resource._referenced_volumes == [asset, VolumeMount("saves", "/saves")]
+    assert resource._referenced_volumes == [
+        asset,
+        VolumeMount("saves", "/saves"),
+        scratch,
+    ]
     with pytest.raises(ValueError, match="Conflicting"):
         factory(image=spec, volumes=[("other", "/assets")])
 
@@ -185,10 +237,18 @@ def test_resolve_pins_ref_and_uploads(tmp_path, monkeypatch):
     monkeypatch.setattr(_image_build, "build_image", build_image)
     spec = image.build(
         name="bridge",
-        volumes=[VolumeMount("models", "/models", ref_name="released")],
+        volumes=[
+            VolumeMount("models", "/models", ref_name="released"),
+            VolumeMount(
+                "scratch", "/tmp", type=VolumeMountType.EMPTY_DIR, size_limit="64Mi"
+            ),
+        ],
     )
     assert spec.volumes == (
         VolumeMount("models", "/models", 9),
+        VolumeMount(
+            "scratch", "/tmp", type=VolumeMountType.EMPTY_DIR, size_limit="64Mi"
+        ),
         VolumeMount("bridge-assets", "/assets", 11),
     )
     from_env.assert_called_once_with(chalk_client=None)
@@ -474,44 +534,78 @@ def test_build_extended_image_preserves_existing_and_nested_content(
 @pytest.mark.parametrize("mount_path", ["/app", "/assets", "/app/data", "/app/tests"])
 def test_deploy_with_pinned_content(factory, monkeypatch, mount_path):
     from pathlib import Path
+    from protobuf import Oneof
     from chalkcompute import _function_deployment as deployment
+    from chalkcompute._gen.chalk.externalfunctioncatalog.v1 import service_pb as pb
+    from chalkcompute._gen.chalk.volume.v2 import volume_pb as volume_pb
     from tests.test_function_deployment import Client, complete
 
     monkeypatch.setenv("CHALK_FUNCTION_STRIP_SOURCE", "0")
     image = built_image("engine:1", (VolumeMount("content", mount_path, 7),))
     resource = factory(image=image, env={"PYTHONPATH": "/custom"})
-    client = Client([complete()])
+    target = volume_pb.VolumeRef(name="server-owned", volume_id="env/immutable")
+
+    def responses():
+        yield pb.EnsureExternalFunctionResponse(
+            result=Oneof(
+                "missing_inputs",
+                pb.MissingFunctionDeploymentInputs(
+                    tree_digests=[
+                        s.tree_digest for s in client.requests[-1].spec.sources
+                    ],
+                    upload_volume=target,
+                ),
+            )
+        )
+        yield complete()
+
+    client = Client(responses())
     client._env_id = None
     resource._client = client
-    uploaded = {}
+    sources = {}
+    source_mount_paths = set()
+    prepare = deployment._source_trees
 
-    def upload(image, **kwargs):
-        uploaded.update(
-            {file.dest: Path(file.src).read_text() for file in image.lazy_local_files}
+    def prepare_sources(image):
+        source_mount_paths.update(image.lazy_local_files_grouped_for_volume_mounts())
+        sources.update(
+            {file.dest: Path(file.src).read_bytes() for file in image.lazy_local_files}
         )
-        return [
-            VolumeMount("generated", path, 9)
-            for path in image.lazy_local_files_grouped_for_volume_mounts()
-        ]
+        return prepare(image)
 
     driver = MagicMock()
-    driver._resolve_lazy_files.side_effect = upload
+    monkeypatch.setattr(deployment, "_source_trees", prepare_sources)
     monkeypatch.setattr(deployment.VolumeClient, "from_connect", lambda client: driver)
     resource.deploy()
-    container = client.requests[0].spec.version_spec.spec.container_spec
+    request = client.requests[0]
+    container = request.spec.version_spec.spec.container_spec
     mounts = {m.mount_path: (m.name, m.version_id) for m in container.volumes}
     relocated = mount_path == "/app" or (
         mount_path == "/app/tests" and isinstance(resource, RemoteFunction)
     )
     root = "/__chalk_source" if relocated else "/app"
-    assert mounts[mount_path] == ("content", 7)
-    assert mounts[root] == ("generated", 9)
+    assert mounts == {mount_path: ("content", 7)}
+    assert {s.mount_path for s in request.spec.sources} == source_mount_paths
+    assert root in source_mount_paths
+    assert all(
+        path == root or path.startswith(root + "/") for path in source_mount_paths
+    )
+    resolved = {
+        call.args[1].commit_id for call in driver._resolve_prepared.call_args_list
+    }
+    assert resolved == {s.tree_digest for s in request.spec.sources}
+    assert all(
+        call.args[0] == target.name for call in driver._resolve_prepared.call_args_list
+    )
+    assert not client.requests[1].supplied_inputs
+    driver._resolve_lazy_files.assert_not_called()
     assert container.env_vars["PYTHONPATH"] == (
         "/__chalk_source:/app:/custom" if relocated else "/custom"
     )
-    assert uploaded and all(path.startswith(root + "/") for path in uploaded)
-    for path, source in uploaded.items():
-        compile(source, path, "exec")
+    assert sources and all(path.startswith(root + "/") for path in sources)
+    for path, source in sources.items():
+        if path.endswith(".py"):
+            compile(source, path, "exec")
 
 
 @pytest.fixture

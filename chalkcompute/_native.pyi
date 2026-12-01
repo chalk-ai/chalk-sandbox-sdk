@@ -10,7 +10,7 @@ class RemoteCallClient:
         metadata: Sequence[tuple[str, str]] | None = None,
         use_tls: bool | None = None,
         initial_poll_delay_ms: int = 50,
-        max_poll_delay_ms: int = 5000,
+        max_poll_delay_ms: int = 1000,
         poll_backoff_multiplier: float = 1.7,
         max_message_size: int | None = None,
         auth_endpoint: str | None = None,
@@ -18,19 +18,35 @@ class RemoteCallClient:
         requested_permissions: Sequence[int] | None = None,
         auth_rpc_timeout_ms: int | None = None,
         auth_retry_interval_ms: int | None = None,
+        api_mode: bool = False,
     ) -> None: ...
     def call_ipc(
         self,
         name: str,
         input_ipc: bytes,
         metadata: Sequence[tuple[str, str]] | None = None,
+        retry_policy: dict[str, object] | None = None,
+        timeout: float | None = None,
+    ) -> list[bytes]: ...
+    def call_external_ipc(
+        self,
+        name: str,
+        version: int | None,
+        input_ipc: bytes,
+        metadata: Sequence[tuple[str, str]] | None = None,
+        retry_policy: dict[str, object] | None = None,
+        timeout: float | None = None,
     ) -> list[bytes]: ...
     def enqueue(
         self,
         name: str,
         input_ipc: bytes,
         metadata: Sequence[tuple[str, str]] | None = None,
+        max_retries: int | None = None,
     ) -> str: ...
+    def cancel(
+        self, call_id: str, terminate_containers: bool = False
+    ) -> dict[str, Any]: ...
     def poll_next(
         self,
         call_id: str,
@@ -41,6 +57,7 @@ class RemoteCallClient:
     def purge_function(self, function_name: str) -> int: ...
     def purge_all(self) -> dict[str, int]: ...
 
+class RemoteCallCancelledError(RuntimeError): ...
 class RemoteCallUnavailableError(RuntimeError): ...
 class RemoteCallTransportError(RuntimeError): ...
 class VolumeRpcError(RuntimeError): ...
@@ -50,7 +67,11 @@ class StagedFiles:
     def extend(self, other: StagedFiles) -> None: ...
     def __len__(self) -> int: ...
 
+def prepare_files(source: Any, ref_name: str | None) -> PreparedFiles: ...
+
 class PreparedFiles:
+    def source_manifest(self) -> dict[str, Any]: ...
+    def select_by_digest(self, digests: list[str]) -> PreparedFiles: ...
     @property
     def commit_id(self) -> str: ...
     @property

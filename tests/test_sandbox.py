@@ -1,19 +1,39 @@
 from __future__ import annotations
 
+import queue
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from unittest.mock import ANY, MagicMock, patch
 
 import pytest
-from chalkcompute import Image, NetworkPolicy, ResourceDetector, Sandbox, Secret
+from chalkcompute import (
+    Image,
+    NetworkPolicy,
+    ResourceDetector,
+    Sandbox,
+    SandboxSnapshot,
+    Secret,
+)
+from connectrpc.client import ConnectClientSync
 from connectrpc.code import Code
+from connectrpc.codec import proto_binary_codec
 from connectrpc.errors import ConnectError as ConnectRpcError
 from protobuf import Oneof
-from protobuf.wkt import Timestamp
+from protobuf.wkt import Duration, Timestamp
 from chalkcompute._containerspec import ContainerSpec
 from chalkcompute._gen.chalk.sandbox.v2 import process_service_pb as process_pb
 from chalkcompute._gen.chalk.sandbox.v2 import service_pb as pb
 from chalkcompute._gen.chalk.container.v1 import service_pb as container_pb
-from chalkcompute._sandbox import SandboxClient, SandboxCreationError, SandboxError
-from chalkcompute._volume import VolumeMount
+from chalkcompute._gen.chalk.sandbox.v2 import snapshot_service_pb as snapshot_pb
+from chalkcompute._sandbox import (
+    SandboxClient,
+    SandboxCreationError,
+    SandboxError,
+    SandboxNotFoundError,
+    SandboxTerminatedError,
+)
+from chalkcompute._volume import VolumeMount, VolumeMountType
 
 
 @pytest.mark.parametrize("next_cursor", [None, ""])
@@ -343,6 +363,177 @@ def test_sandbox_client_create_sends_image_uri_not_image_spec() -> None:
     build.assert_called_once()
 
 
+def test_sandbox_snapshot_wait_restore_and_fork() -> None:
+    client = SandboxClient()
+    sandbox_stub = MagicMock()
+    sandbox_stub.create_sandbox.side_effect = [
+        pb.CreateSandboxResponse(
+            sandbox=pb.SandboxInfo(
+                id="restored-sandbox",
+                status=pb.SandboxStatus.RUNNING,
+                created_at=Timestamp(seconds=2),
+            )
+        ),
+        pb.CreateSandboxResponse(
+            sandbox=pb.SandboxInfo(
+                id="forked-sandbox",
+                status=pb.SandboxStatus.RUNNING,
+                created_at=Timestamp(seconds=3),
+            )
+        ),
+    ]
+    client._stub = sandbox_stub  # type: ignore[assignment]
+
+    snapshot_stub = MagicMock()
+    in_progress = snapshot_pb.SandboxSnapshot(
+        id="snapshot-123",
+        sandbox_id="sandbox-123",
+        status=snapshot_pb.SandboxSnapshotStatus.IN_PROGRESS,
+        created_at=Timestamp(seconds=1),
+    )
+    completed = snapshot_pb.SandboxSnapshot(
+        id="snapshot-123",
+        sandbox_id="sandbox-123",
+        status=snapshot_pb.SandboxSnapshotStatus.COMPLETED,
+        created_at=Timestamp(seconds=1),
+        completed_at=Timestamp(seconds=2),
+    )
+    snapshot_stub.start_sandbox_snapshot.return_value = (
+        snapshot_pb.StartSandboxSnapshotResponse(snapshot=in_progress)
+    )
+    snapshot_stub.get_sandbox_snapshot.side_effect = [
+        snapshot_pb.GetSandboxSnapshotResponse(snapshot=completed)
+    ]
+    client._snapshot_stub = snapshot_stub  # type: ignore[assignment]
+
+    snapshot = client.get("sandbox-123").snapshot()
+    restored = snapshot.restore()
+    fork = snapshot.restore()
+
+    assert snapshot.status == "completed"
+    assert restored.id == "restored-sandbox"
+    assert fork.id == "forked-sandbox"
+    assert restored.id != fork.id
+    assert (
+        snapshot_stub.start_sandbox_snapshot.call_args.args[0].sandbox_id
+        == "sandbox-123"
+    )
+    assert snapshot_stub.get_sandbox_snapshot.call_count == 1
+    assert sandbox_stub.create_sandbox.call_count == 2
+    for call in sandbox_stub.create_sandbox.call_args_list:
+        request = call.args[0]
+        assert request.source.field == "snapshot_id"
+        assert request.source.value == "snapshot-123"
+
+
+def test_sandbox_snapshot_from_id_and_list_snapshots() -> None:
+    client = SandboxClient()
+    snapshot_stub = MagicMock()
+    first = snapshot_pb.SandboxSnapshot(
+        id="snapshot-1",
+        sandbox_id="sandbox-123",
+        status=snapshot_pb.SandboxSnapshotStatus.COMPLETED,
+    )
+    second = snapshot_pb.SandboxSnapshot(
+        id="snapshot-2",
+        sandbox_id="sandbox-123",
+        status=snapshot_pb.SandboxSnapshotStatus.COMPLETED,
+    )
+    snapshot_stub.get_sandbox_snapshot.return_value = (
+        snapshot_pb.GetSandboxSnapshotResponse(snapshot=first)
+    )
+    snapshot_stub.list_sandbox_snapshots.side_effect = [
+        snapshot_pb.ListSandboxSnapshotsResponse(
+            snapshots=[first], next_cursor="page-2"
+        ),
+        snapshot_pb.ListSandboxSnapshotsResponse(snapshots=[second]),
+    ]
+    client._snapshot_stub = snapshot_stub  # type: ignore[assignment]
+
+    hydrated = SandboxSnapshot.from_id("snapshot-1", client=client)
+    snapshots = client.list_snapshots("sandbox-123")
+
+    assert hydrated.id == "snapshot-1"
+    assert [snapshot.id for snapshot in snapshots] == ["snapshot-1", "snapshot-2"]
+    assert snapshot_stub.list_sandbox_snapshots.call_count == 2
+    assert (
+        snapshot_stub.list_sandbox_snapshots.call_args_list[1].args[0].cursor
+        == "page-2"
+    )
+    assert snapshot_stub.list_sandbox_snapshots.call_args_list[0].args[
+        0
+    ].filters.sandbox_ids == ["sandbox-123"]
+    hydrated.delete()
+    assert (
+        snapshot_stub.delete_sandbox_snapshot.call_args.args[0].snapshot_id
+        == "snapshot-1"
+    )
+
+
+def test_sandbox_suspend_and_restore_refresh_info() -> None:
+    client = SandboxClient()
+    stub = MagicMock()
+    stub.get_sandbox.side_effect = [
+        pb.GetSandboxResponse(
+            sandbox=pb.SandboxInfo(
+                id="sandbox-123",
+                status=pb.SandboxStatus.SUSPENDED,
+                created_at=Timestamp(seconds=1),
+            )
+        ),
+        pb.GetSandboxResponse(
+            sandbox=pb.SandboxInfo(
+                id="sandbox-123",
+                status=pb.SandboxStatus.RUNNING,
+                created_at=Timestamp(seconds=1),
+            )
+        ),
+    ]
+    client._stub = stub  # type: ignore[assignment]
+    sandbox = client.get("sandbox-123")
+
+    sandbox.suspend()
+    assert sandbox.info is not None and sandbox.info.status == "suspended"
+    sandbox.restore()
+
+    assert sandbox.info is not None and sandbox.info.status == "running"
+    stub.suspend_sandbox.assert_called_once_with(
+        pb.SuspendSandboxRequest(id="sandbox-123"), headers=client._headers
+    )
+    stub.resume_sandbox.assert_called_once_with(
+        pb.ResumeSandboxRequest(id="sandbox-123"), headers=client._headers
+    )
+
+
+def test_sandbox_restore_retries_conflict_while_suspended_resource_deletes() -> None:
+    client = SandboxClient()
+    stub = MagicMock()
+    stub.resume_sandbox.side_effect = [
+        ConnectRpcError(
+            Code.UNKNOWN,
+            "creating ChalkContainer CR: the server reported a conflict "
+            "(post chalkcontainers.meta.k8s.io)",
+        ),
+        pb.ResumeSandboxResponse(),
+    ]
+    stub.get_sandbox.return_value = pb.GetSandboxResponse(
+        sandbox=pb.SandboxInfo(
+            id="sandbox-123",
+            status=pb.SandboxStatus.RUNNING,
+            created_at=Timestamp(seconds=1),
+        )
+    )
+    client._stub = stub  # type: ignore[assignment]
+    sandbox = client.get("sandbox-123")
+
+    with patch("chalkcompute._sandbox.time.sleep") as sleep:
+        sandbox.restore()
+
+    assert stub.resume_sandbox.call_count == 2
+    sleep.assert_called_once_with(0.25)
+    assert sandbox.info is not None and sandbox.info.status == "running"
+
+
 @pytest.mark.parametrize("use_client_create", [False, True])
 def test_sandbox_mixed_env_serializes_secret_references(use_client_create) -> None:
     client = SandboxClient()
@@ -396,6 +587,29 @@ def test_sandbox_host_pool_placement(
         assert placement is not None
         assert placement.field == "host_placement"
         assert placement.value.host_pool_id == host_pool_id
+
+
+@pytest.mark.parametrize("use_client_create", [False, True])
+@pytest.mark.parametrize("trace_syscalls", [None, ["openat", "connect"]])
+def test_trace_syscalls(
+    use_client_create: bool, trace_syscalls: list[str] | None
+) -> None:
+    client = SandboxClient()
+    stub = _Stub()
+    client._stub = stub  # type: ignore[assignment]
+    options = {} if trace_syscalls is None else {"trace_syscalls": trace_syscalls}
+    try:
+        if use_client_create:
+            client.create("ubuntu:latest", wait=False, **options)
+        else:
+            Sandbox(image="ubuntu:latest", sandbox_client=client, **options).run(
+                wait=False
+            )
+    finally:
+        client.close()
+
+    assert stub.request is not None
+    assert list(stub.request.source.value.trace_syscalls) == (trace_syscalls or [])
 
 
 def test_sandbox_add_credentials_configures_env_and_network_policy(monkeypatch) -> None:
@@ -1007,6 +1221,262 @@ def test_sandbox_terminate_reuses_run_client_after_readiness_failure() -> None:
         fake_client.close()
 
 
+@pytest.mark.parametrize(
+    "volume_type", [VolumeMountType.EMPTY_DIR, VolumeMountType.SHARED_MEMORY]
+)
+def test_sandbox_terminate_ephemeral_mount_does_not_create_volume_client(
+    volume_type,
+) -> None:
+    with SandboxClient() as client:
+        stub = MagicMock(wraps=_Stub())
+        stub.terminate_sandbox = MagicMock(return_value=pb.TerminateSandboxResponse())
+        stub.refresh_sandbox_credentials = MagicMock()
+        stub.get_sandbox_credential_refresh_status = MagicMock()
+        client._stub = stub
+        sandbox = Sandbox(
+            image="ubuntu:latest",
+            sandbox_client=client,
+            volumes=[VolumeMount("scratch", "/tmp", type=volume_type)],
+        )
+        sandbox.run()
+
+        with patch("chalkcompute._sandbox.VolumeClient.from_connect") as from_connect:
+            sandbox.terminate()
+
+        from_connect.assert_not_called()
+        stub.terminate_sandbox.assert_called_once_with(
+            pb.TerminateSandboxRequest(id="sandbox-123"), headers=client._headers
+        )
+
+
+@pytest.fixture(params=[False, True], ids=["created", "attached"])
+def lifecycle_sandbox(
+    request: pytest.FixtureRequest,
+) -> Iterator[tuple[Sandbox, MagicMock]]:
+    with SandboxClient() as client:
+        stub = MagicMock(wraps=_Stub())
+        stub.terminate_sandbox = MagicMock(return_value=pb.TerminateSandboxResponse())
+        stub.refresh_sandbox_credentials = MagicMock()
+        stub.get_sandbox_credential_refresh_status = MagicMock()
+        client._stub = stub
+        sandbox = (
+            client.get("sandbox-123")
+            if request.param
+            else Sandbox(image="ubuntu:latest", sandbox_client=client).run()
+        )
+        yield sandbox, stub
+
+
+@pytest.mark.parametrize("cached", [False, True])
+@pytest.mark.parametrize(
+    "status, message",
+    [
+        (pb.SandboxStatus.TERMINATED, "Termination requested"),
+        (pb.SandboxStatus.SUCCEEDED, "Process completed"),
+    ],
+)
+def test_sandbox_info_after_terminate_reads_server_metadata(
+    lifecycle_sandbox: tuple[Sandbox, MagicMock],
+    cached: bool,
+    status: pb.SandboxStatus,
+    message: str,
+) -> None:
+    sandbox, stub = lifecycle_sandbox
+    if cached:
+        sandbox.refresh()
+    stub.get_sandbox.reset_mock()
+    stub.get_sandbox.return_value = pb.GetSandboxResponse(
+        sandbox=pb.SandboxInfo(
+            id="sandbox-123",
+            status=status,
+            created_at=Timestamp(seconds=1),
+            name="retained-sandbox",
+            status_message=message,
+        )
+    )
+
+    sandbox.terminate(grace_period_seconds=30)
+    sandbox.terminate()
+    stub.get_sandbox.assert_not_called()
+    stub.terminate_sandbox.assert_called_once_with(
+        pb.TerminateSandboxRequest(id="sandbox-123", grace_period=Duration(seconds=30)),
+        headers=sandbox._client._headers,
+    )
+
+    info = sandbox.info
+    assert info is not None
+    assert info.id == "sandbox-123"
+    assert info.status == status.name.lower()
+    assert info.status_message == message
+    assert info.name == "retained-sandbox"
+    assert info.created_at == "1970-01-01T00:00:01+00:00"
+    assert sandbox.info is info
+    stub.get_sandbox.assert_called_once_with(
+        pb.GetSandboxRequest(id="sandbox-123"), headers=sandbox._client._headers
+    )
+
+    refreshed = sandbox.refresh()
+    assert refreshed == info
+    assert refreshed is not info
+    assert stub.get_sandbox.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "code, error, message",
+    [
+        (Code.PERMISSION_DENIED, SandboxError, "deploy.read required"),
+        (Code.NOT_FOUND, SandboxNotFoundError, "Sandbox sandbox-123 not found"),
+    ],
+)
+def test_sandbox_metadata_errors_after_terminate(
+    lifecycle_sandbox: tuple[Sandbox, MagicMock],
+    code: Code,
+    error: type[Exception],
+    message: str,
+) -> None:
+    sandbox, stub = lifecycle_sandbox
+    stub.get_sandbox.side_effect = ConnectRpcError(code, "deploy.read required")
+
+    sandbox.terminate()
+    stub.get_sandbox.assert_not_called()
+    with pytest.raises(error, match=message):
+        _ = sandbox.info
+    with pytest.raises(error, match=message):
+        sandbox.refresh()
+    assert all(
+        call.args[0].id == "sandbox-123" for call in stub.get_sandbox.call_args_list
+    )
+
+
+@pytest.mark.parametrize(
+    "operation", ["exec", "fs", "snapshot", "suspend", "restore", "refresh_credentials"]
+)
+def test_sandbox_running_operations_after_terminate_report_termination(
+    lifecycle_sandbox: tuple[Sandbox, MagicMock], operation: str
+) -> None:
+    sandbox, stub = lifecycle_sandbox
+    sandbox.terminate()
+
+    with pytest.raises(SandboxTerminatedError, match="sandbox-123 has terminated"):
+        if operation == "exec":
+            sandbox.exec("echo", "hello")
+        elif operation == "fs":
+            sandbox.fs.read_bytes("/tmp/example")
+        else:
+            getattr(sandbox, operation)()
+    stub.get_sandbox.assert_not_called()
+
+
+def test_sandbox_failed_termination_preserves_running_handle(
+    lifecycle_sandbox: tuple[Sandbox, MagicMock],
+) -> None:
+    sandbox, stub = lifecycle_sandbox
+    previous_info = sandbox.refresh()
+    stub.terminate_sandbox.side_effect = ConnectRpcError(
+        Code.UNAVAILABLE, "retry later"
+    )
+
+    with pytest.raises(ConnectRpcError, match="retry later"):
+        sandbox.terminate()
+    assert sandbox.id == "sandbox-123"
+    assert sandbox.info is previous_info
+
+    stub.terminate_sandbox.side_effect = None
+    sandbox.terminate()
+    assert stub.terminate_sandbox.call_count == 2
+
+
+def test_sandbox_metadata_survives_volume_cleanup_failure(
+    lifecycle_sandbox: tuple[Sandbox, MagicMock],
+) -> None:
+    sandbox, stub = lifecycle_sandbox
+    sandbox._volumes = [VolumeMount("owned", "/data", type=VolumeMountType.CHALKFS)]
+    sandbox._volume_client = MagicMock()
+    stub.get_sandbox.return_value = pb.GetSandboxResponse(
+        sandbox=pb.SandboxInfo(id="sandbox-123", status=pb.SandboxStatus.TERMINATED)
+    )
+
+    with patch(
+        "chalkcompute._sandbox.cleanup_owned_volumes",
+        side_effect=RuntimeError("cleanup failed"),
+    ):
+        with pytest.raises(RuntimeError, match="cleanup failed"):
+            sandbox.terminate()
+
+    assert sandbox.info is not None and sandbox.info.status == "terminated"
+    sandbox.terminate()
+    stub.terminate_sandbox.assert_called_once()
+
+
+@pytest.mark.parametrize("failure_stage", [None, "build", "create", "readiness"])
+def test_sandbox_rerun_clears_terminated_metadata(failure_stage: str | None) -> None:
+    with SandboxClient() as client:
+        stub = MagicMock(wraps=_Stub())
+        stub.terminate_sandbox = MagicMock(return_value=pb.TerminateSandboxResponse())
+        stub.refresh_sandbox_credentials = MagicMock()
+        stub.get_sandbox_credential_refresh_status = MagicMock()
+        client._stub = stub
+        sandbox = Sandbox(image="ubuntu:latest", sandbox_client=client).run()
+        sandbox.terminate()
+        stub.get_sandbox.return_value = pb.GetSandboxResponse(
+            sandbox=pb.SandboxInfo(id="sandbox-123", status=pb.SandboxStatus.TERMINATED)
+        )
+        assert sandbox.info is not None and sandbox.info.status == "terminated"
+        stub.get_sandbox.reset_mock()
+
+        if failure_stage == "build":
+            sandbox._image = Image.debian_slim()
+            with patch.object(
+                sandbox, "_build_image", side_effect=RuntimeError("build failed")
+            ):
+                with pytest.raises(RuntimeError, match="build failed"):
+                    sandbox.run()
+        else:
+            stub.create_sandbox.return_value = pb.CreateSandboxResponse(
+                sandbox=pb.SandboxInfo(
+                    id="sandbox-456",
+                    status=pb.SandboxStatus.PENDING
+                    if failure_stage == "readiness"
+                    else pb.SandboxStatus.RUNNING,
+                )
+            )
+            stub.get_sandbox.return_value = pb.GetSandboxResponse(
+                sandbox=pb.SandboxInfo(
+                    id="sandbox-456", status=pb.SandboxStatus.RUNNING
+                )
+            )
+            if failure_stage == "create":
+                stub.create_sandbox.side_effect = ConnectRpcError(
+                    Code.UNAVAILABLE, "retry later"
+                )
+                with pytest.raises(ConnectRpcError, match="retry later"):
+                    sandbox.run()
+            elif failure_stage == "readiness":
+                stub.get_sandbox.side_effect = ConnectRpcError(
+                    Code.PERMISSION_DENIED, "deploy.read required"
+                )
+                with pytest.raises(SandboxError, match="still running"):
+                    sandbox.run()
+                stub.get_sandbox.side_effect = None
+            else:
+                sandbox.run()
+
+        if failure_stage in {"build", "create"}:
+            assert sandbox.id is None
+            assert sandbox.info is None
+            stub.get_sandbox.assert_not_called()
+        else:
+            assert sandbox.id == "sandbox-456"
+            assert sandbox.info is not None and sandbox.info.id == "sandbox-456"
+            assert sandbox.info.status == "running"
+            assert all(
+                call.args[0].id == "sandbox-456"
+                for call in stub.get_sandbox.call_args_list
+            )
+            sandbox.terminate()
+            assert stub.terminate_sandbox.call_args.args[0].id == "sandbox-456"
+
+
 class _RerunPermissionDeniedStub:
     def __init__(self) -> None:
         self.create_calls = 0
@@ -1166,6 +1636,353 @@ def test_sandbox_reattach() -> None:
     assert result.session_id == "session-123"
     assert result.stdout == b"hello"
     assert result.exit_code == 0
+
+
+_H2_RESET = object()
+_H2_STREAM_END = object()
+_H2_RESET_MESSAGE = (
+    "client error (SendRequest): http2 error: stream error sent by user: "
+    "unexpected internal error encountered"
+)
+
+
+class _H2Transport:
+    """Stands in for ``ConnectClientSync._send_request_bidi_stream`` over
+    pyqwest/hyper: drains requests on a thread, encodes them, and turns any
+    request-side exception into the opaque h2 reset on the response side."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def send(self, requests, ctx):
+        self.calls.append(ctx.method.name)
+        events: queue.Queue[object] = queue.Queue()
+
+        def drain() -> None:
+            codec = proto_binary_codec()
+            try:
+                for request in requests:
+                    codec.encode(request)
+                    events.put(request)
+                    if (
+                        isinstance(request, process_pb.OpenSessionRequest)
+                        and request.command.field == "stdin_eof"
+                    ):
+                        return
+            except Exception:
+                events.put(_H2_RESET)
+                return
+            events.put(_H2_STREAM_END)
+
+        threading.Thread(target=drain, daemon=True).start()
+        return self._responses(events)
+
+    @staticmethod
+    def _responses(events: queue.Queue[object]):
+        while True:
+            item = events.get(timeout=5)
+            if item is _H2_RESET:
+                raise ConnectRpcError(Code.UNAVAILABLE, _H2_RESET_MESSAGE)
+            if item is _H2_STREAM_END:
+                return
+            if not isinstance(item, process_pb.OpenSessionRequest):
+                continue
+            match item.command.field:
+                case "new_process" | "attach_session":
+                    yield process_pb.OpenSessionResponse(
+                        event=Oneof(
+                            "session_attached",
+                            process_pb.SessionAttached(session_id="session-123"),
+                        )
+                    )
+                case "stdin_eof":
+                    yield process_pb.OpenSessionResponse(
+                        event=Oneof(
+                            "output_data",
+                            process_pb.OutputData(
+                                stream=process_pb.OutputData.Stream.STDOUT,
+                                data=b"hello\n",
+                            ),
+                        )
+                    )
+                    yield process_pb.OpenSessionResponse(
+                        event=Oneof(
+                            "process_exited", process_pb.ProcessExited(exit_code=0)
+                        )
+                    )
+                    return
+
+
+@contextmanager
+def _h2_transport() -> Iterator[_H2Transport]:
+    """Patch the transport under every generated stub. Stubs built inside the
+    block keep their production ``rpc_interceptors()`` chain; the patch must
+    stay active for their calls too, since the chain binds it at construction.
+    Retry backoff sleeps are skipped."""
+    transport = _H2Transport()
+
+    def send(_client: object, requests, ctx):
+        return transport.send(requests, ctx)
+
+    with (
+        patch.object(ConnectClientSync, "_send_request_bidi_stream", send),
+        patch("chalkcompute._rpc.time.sleep"),
+    ):
+        yield transport
+
+
+def _h2_sandbox() -> tuple[SandboxClient, Sandbox]:
+    client = SandboxClient()
+    client._stub = _Stub()  # type: ignore[assignment]
+    return client, Sandbox(client=client, sandbox_id="sandbox-123")
+
+
+def _list_command_new_process() -> process_pb.OpenSessionRequest:
+    return process_pb.OpenSessionRequest(
+        command=Oneof(
+            "new_process",
+            process_pb.NewProcess(sandbox_id="sandbox-123", command=["echo"]),  # type: ignore[arg-type]
+        )
+    )
+
+
+def test_sandbox_exec_list_command_raises_type_error_without_rpc() -> None:
+    with _h2_transport() as transport:
+        client, sandbox = _h2_sandbox()
+        try:
+            with pytest.raises(TypeError, match=r'exec\("echo", "hello"\)'):
+                sandbox.exec(["echo", "hello"])  # type: ignore[arg-type]
+            with pytest.raises(TypeError, match="args must be str"):
+                sandbox.exec_start("echo", 1)  # type: ignore[arg-type]
+        finally:
+            client.close()
+    assert transport.calls == []
+
+
+def test_open_session_surfaces_request_encode_error() -> None:
+    with _h2_transport() as transport:
+        client, _sandbox = _h2_sandbox()
+        try:
+            responses = client._process_stub.open_session(
+                iter([_list_command_new_process()])
+            )
+            with pytest.raises(TypeError, match="expected string") as exc_info:
+                list(responses)
+        finally:
+            client.close()
+    assert isinstance(exc_info.value.__cause__, ConnectRpcError)
+    assert exc_info.value.__cause__.code == Code.UNAVAILABLE
+    assert transport.calls == ["OpenSession"]
+
+
+def test_sandbox_exec_request_error_after_attach_does_not_reattach() -> None:
+    with _h2_transport() as transport:
+        client, sandbox = _h2_sandbox()
+        try:
+            process = sandbox.exec_start("cat")
+            first = next(process.output())
+            assert first.session_id == "session-123"
+            # write_stdin rejects 123 up front, so enqueue a request that
+            # only fails at encode time to exercise the mid-stream path.
+            process._request_queue.put(
+                process_pb.OpenSessionRequest(
+                    command=Oneof("stdin_data", process_pb.StdinData(data=123))  # type: ignore[arg-type]
+                )
+            )
+            process.close_stdin()
+            with patch("chalkcompute._sandbox.time.sleep"):
+                with pytest.raises(TypeError, match="expected bytes") as exc_info:
+                    process.wait()
+        finally:
+            client.close()
+    assert isinstance(exc_info.value.__cause__, ConnectRpcError)
+    assert transport.calls == ["OpenSession"]
+
+
+def test_sandbox_exec_over_h2_transport_happy_path() -> None:
+    with _h2_transport() as transport:
+        client, sandbox = _h2_sandbox()
+        try:
+            result = sandbox.exec("echo", "hello")
+        finally:
+            client.close()
+    assert result.stdout == b"hello\n"
+    assert result.exit_code == 0
+    assert transport.calls == ["OpenSession"]
+
+
+def test_successful_bidi_stream_encodes_each_message_once() -> None:
+    codec_type = type(proto_binary_codec())
+    real_encode = codec_type.encode
+    encoded: list[object] = []
+
+    def counting_encode(self, message):
+        encoded.append(message)
+        return real_encode(self, message)
+
+    with _h2_transport(), patch.object(codec_type, "encode", counting_encode):
+        client, sandbox = _h2_sandbox()
+        try:
+            result = sandbox.exec("echo", "hello")
+        finally:
+            client.close()
+    assert result.exit_code == 0
+    # new_process + stdin_eof, each encoded only by the transport.
+    assert [m.command.field for m in encoded] == ["new_process", "stdin_eof"]
+
+
+def test_upload_request_iterator_error_surfaces_as_itself() -> None:
+    with _h2_transport() as transport:
+        client, sandbox = _h2_sandbox()
+        try:
+            with pytest.raises(TypeError, match="upload chunks must be bytes") as exc:
+                sandbox.fs._upload(
+                    iter([b"ok", "not-bytes"]),  # type: ignore[list-item]
+                    "/tmp/x",
+                    mode=None,
+                    timeout_secs=None,
+                )
+        finally:
+            client.close()
+    assert isinstance(exc.value.__cause__, ConnectRpcError)
+    assert transport.calls == ["UploadFile"]
+
+
+def _h2_container():
+    from chalkcompute._container import Container, ContainerSessionClient
+
+    container = Container(image="ubuntu:latest")
+    container._container_id = "container-123"
+    container._session_client = ContainerSessionClient(
+        "localhost:1", credentials=None, metadata=[]
+    )
+    return container, container._session_client
+
+
+def test_container_exec_list_command_raises_hint_without_rpc() -> None:
+    with _h2_transport() as transport:
+        container, session_client = _h2_container()
+        try:
+            with pytest.raises(
+                TypeError,
+                match=r'Container\.exec\(\) .*exec\("echo", "hello"\), not exec\(\["echo", "hello"\]\)',
+            ):
+                container.exec(["echo", "hello"])  # type: ignore[arg-type]
+            with pytest.raises(TypeError, match=r"Container\.new_session\(\)"):
+                container.new_session(["echo", "hello"])  # type: ignore[arg-type]
+        finally:
+            session_client.close()
+    assert transport.calls == []
+
+
+def test_container_unary_request_encode_error_after_one_attempt() -> None:
+    with _h2_transport() as transport:
+        _container, session_client = _h2_container()
+        try:
+            with pytest.raises(TypeError, match="expected string") as exc_info:
+                session_client.exec_command("container-123", ["echo"])  # type: ignore[arg-type]
+        finally:
+            session_client.close()
+    assert isinstance(exc_info.value.__cause__, ConnectRpcError)
+    assert transport.calls == ["ExecCommand"]
+
+
+def test_sandbox_exec_stream_list_command_names_exec_stream() -> None:
+    with _h2_transport() as transport:
+        client, sandbox = _h2_sandbox()
+        try:
+            with pytest.raises(
+                TypeError, match=r"^Sandbox\.exec_stream\(\) .*exec_stream\("
+            ):
+                sandbox.exec_stream(["echo", "hello"])  # type: ignore[arg-type]
+        finally:
+            client.close()
+    assert transport.calls == []
+
+
+def test_sandbox_exec_stream_k8s_raises_at_call() -> None:
+    from chalkcompute import ComputeClass
+
+    with _h2_transport() as transport:
+        client, sandbox = _h2_sandbox()
+        sandbox._compute_class = ComputeClass.K8S
+        try:
+            with pytest.raises(SandboxError, match="require a HOST compute class"):
+                sandbox.exec_stream("ls")
+        finally:
+            client.close()
+    assert transport.calls == []
+
+
+def test_write_stdin_rejects_non_bytes_at_call() -> None:
+    with _h2_transport():
+        client, sandbox = _h2_sandbox()
+        try:
+            process = sandbox.exec_start("cat")
+            pending = process._request_queue.qsize()
+            with pytest.raises(
+                TypeError, match="write_stdin\\(\\) data must be str or bytes, got int"
+            ):
+                process.write_stdin(123)  # type: ignore[arg-type]
+            assert process._request_queue.qsize() == pending
+            process.close_stdin()
+            process.wait()
+        finally:
+            client.close()
+
+
+def test_container_session_write_rejects_non_bytes_at_call() -> None:
+    from chalkcompute._container import ContainerSession
+
+    request_queue: queue.Queue = queue.Queue()
+    session = ContainerSession(
+        _client=None,  # type: ignore[arg-type]
+        _container_id="container-123",
+        _request_queue=request_queue,
+        _response_iterator=iter([]),
+    )
+    with pytest.raises(
+        TypeError, match=r"write\(\) data must be str or bytes, got int"
+    ):
+        session.write(123)  # type: ignore[arg-type]
+    assert request_queue.empty()
+
+
+def test_rpc_span_records_masked_request_error(monkeypatch) -> None:
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
+        InMemorySpanExporter,
+    )
+
+    from chalkcompute import _rpc
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(_rpc, "get_tracer", lambda: provider.get_tracer("test"))
+
+    with _h2_transport():
+        client, _sandbox = _h2_sandbox()
+        try:
+            with pytest.raises(TypeError):
+                list(
+                    client._process_stub.open_session(
+                        iter([_list_command_new_process()])
+                    )
+                )
+        finally:
+            client.close()
+
+    (span,) = exporter.get_finished_spans()
+    assert span.attributes is not None
+    assert span.attributes["rpc.response.status_code"] == "UNKNOWN"
+    exception_types = [
+        event.attributes["exception.type"]
+        for event in span.events
+        if event.name == "exception" and event.attributes is not None
+    ]
+    assert exception_types == ["TypeError"]
 
 
 class _TerminatedStub:
@@ -1467,3 +2284,132 @@ def test_sandbox_client_create_forwards_execution_target(target) -> None:
     assert spec.has_field("execution_target") == (target is not None)
     if target is not None:
         assert spec.execution_target.backend == container_pb.ExecutionBackend[target]
+
+
+def test_sandbox_client_create_forwards_runtime() -> None:
+    from chalkcompute import Runtime
+    from chalkcompute._gen.chalk.container.v1 import service_pb as container_pb
+
+    client = SandboxClient()
+    stub = _Stub()
+    client._stub = stub  # type: ignore[assignment]
+    try:
+        client.create("python:3.14-slim", runtime=Runtime.RUNC, wait=False)
+    finally:
+        client.close()
+
+    assert stub.request is not None
+    assert stub.request.source.value.runtime == container_pb.Runtime.RUNC
+
+
+def test_refresh_credentials_polls_same_revision_until_active(
+    lifecycle_sandbox: tuple[Sandbox, MagicMock],
+) -> None:
+    sandbox, stub = lifecycle_sandbox
+    stub.refresh_sandbox_credentials.return_value = (
+        pb.RefreshSandboxCredentialsResponse(revision="revision-1")
+    )
+    stub.get_sandbox_credential_refresh_status.side_effect = [
+        pb.GetSandboxCredentialRefreshStatusResponse(
+            state=pb.CredentialRefreshState.PENDING
+        ),
+        ConnectRpcError(Code.UNAVAILABLE, "temporarily unavailable"),
+        TimeoutError("status read timed out"),
+        ConnectionError("connection failed"),
+        pb.GetSandboxCredentialRefreshStatusResponse(
+            state=pb.CredentialRefreshState.ACTIVE
+        ),
+    ]
+    with patch("chalkcompute._sandbox.time.sleep") as sleep:
+        assert sandbox.refresh_credentials() is None
+    stub.refresh_sandbox_credentials.assert_called_once()
+    assert stub.refresh_sandbox_credentials.call_args.args[
+        0
+    ] == pb.RefreshSandboxCredentialsRequest(id="sandbox-123")
+    assert stub.get_sandbox_credential_refresh_status.call_count == 5
+    for call in stub.get_sandbox_credential_refresh_status.call_args_list:
+        assert call.args[0] == pb.GetSandboxCredentialRefreshStatusRequest(
+            id="sandbox-123", revision="revision-1"
+        )
+        assert (
+            call.kwargs["headers"]
+            == stub.refresh_sandbox_credentials.call_args.kwargs["headers"]
+        )
+        assert 0 < call.kwargs["timeout_ms"] <= 10_000
+    assert sleep.call_count == 4
+    assert all(call.args[0] == 0.5 for call in sleep.call_args_list)
+
+
+@pytest.mark.parametrize(
+    "state, detail, message",
+    [
+        (
+            pb.CredentialRefreshState.FAILED,
+            "listener rejected",
+            "failed: listener rejected",
+        ),
+        (pb.CredentialRefreshState.SUPERSEDED, "", "superseded"),
+        (pb.CredentialRefreshState.UNSPECIFIED, "", "unspecified"),
+    ],
+)
+def test_refresh_credentials_reports_terminal_failure(
+    lifecycle_sandbox: tuple[Sandbox, MagicMock],
+    state: pb.CredentialRefreshState,
+    detail: str,
+    message: str,
+) -> None:
+    sandbox, stub = lifecycle_sandbox
+    stub.refresh_sandbox_credentials.return_value = (
+        pb.RefreshSandboxCredentialsResponse(revision="revision-1")
+    )
+    stub.get_sandbox_credential_refresh_status.return_value = (
+        pb.GetSandboxCredentialRefreshStatusResponse(state=state, error_message=detail)
+    )
+    with pytest.raises(SandboxError, match=message):
+        sandbox.refresh_credentials()
+    stub.refresh_sandbox_credentials.assert_called_once()
+    stub.get_sandbox_credential_refresh_status.assert_called_once()
+
+
+def test_refresh_credentials_bounds_polling_by_overall_timeout(
+    lifecycle_sandbox: tuple[Sandbox, MagicMock],
+) -> None:
+    sandbox, stub = lifecycle_sandbox
+    stub.refresh_sandbox_credentials.return_value = (
+        pb.RefreshSandboxCredentialsResponse(revision="revision-1")
+    )
+    stub.get_sandbox_credential_refresh_status.return_value = (
+        pb.GetSandboxCredentialRefreshStatusResponse(
+            state=pb.CredentialRefreshState.PENDING
+        )
+    )
+    with (
+        patch("chalkcompute._sandbox.time.monotonic", side_effect=[0.0, 0.5, 0.9, 1.0]),
+        patch("chalkcompute._sandbox.time.sleep") as sleep,
+    ):
+        with pytest.raises(TimeoutError, match="revision-1"):
+            sandbox.refresh_credentials(timeout=1.0)
+    assert (
+        stub.get_sandbox_credential_refresh_status.call_args.kwargs["timeout_ms"] == 500
+    )
+    assert sleep.call_args.args[0] == pytest.approx(0.1)
+    stub.refresh_sandbox_credentials.assert_called_once()
+
+
+@pytest.mark.parametrize("timeout", [0, -1, float("nan"), float("inf")])
+def test_refresh_credentials_rejects_invalid_timeout(timeout: float) -> None:
+    with pytest.raises(ValueError, match="finite positive"):
+        Sandbox().refresh_credentials(timeout=timeout)
+
+
+def test_refresh_credentials_maps_rpc_errors_without_resubmitting(
+    lifecycle_sandbox: tuple[Sandbox, MagicMock],
+) -> None:
+    sandbox, stub = lifecycle_sandbox
+    stub.refresh_sandbox_credentials.side_effect = ConnectRpcError(
+        Code.NOT_FOUND, "not found"
+    )
+    with pytest.raises(SandboxNotFoundError):
+        sandbox.refresh_credentials()
+    stub.refresh_sandbox_credentials.assert_called_once()
+    stub.get_sandbox_credential_refresh_status.assert_not_called()

@@ -210,6 +210,96 @@ def test_metadata_to_proto() -> None:
     assert result["version"].kind.value == pytest.approx(2.0)
 
 
+# --- reward functions ---
+
+
+def _lcs_ratio(output: str, expected: str) -> float:
+    """Longest common subsequence
+    with the target.
+
+    Longer explanation that stays out of the summary.
+    """
+    return 1.0
+
+
+def _format_ok(output: str) -> float:
+    return 1.0
+
+
+def test_reward_metadata_mapping_records_weight_summary_and_source() -> None:
+    @training(data="ds", reward_metadata={_lcs_ratio: 1, _format_ok: 0.2})
+    def train(df: Any, config: Any) -> str:
+        return "ok"
+
+    assert isinstance(train, TrainingFunction)
+    lcs, fmt = train._metadata["reward_functions"]
+    assert lcs["name"] == "_lcs_ratio"
+    assert lcs["weight"] == 1.0
+    assert lcs["description"] == "Longest common subsequence with the target."
+    assert lcs["source"].startswith("def _lcs_ratio(output: str, expected: str)")
+    assert fmt == {
+        "name": "_format_ok",
+        "weight": 0.2,
+        "source": "def _format_ok(output: str) -> float:\n    return 1.0\n",
+    }
+    # The entry must survive the proto conversion run_training performs.
+    _metadata_to_proto(train._metadata)
+
+
+def test_reward_metadata_list_has_no_weights() -> None:
+    @training(data="ds", metadata={"team": "ml"}, reward_metadata=[_format_ok])
+    def train(df: Any, config: Any) -> str:
+        return "ok"
+
+    assert isinstance(train, TrainingFunction)
+    assert train._metadata["team"] == "ml"
+    assert "weight" not in train._metadata["reward_functions"][0]
+
+
+def test_reward_metadata_rejects_metadata_conflict() -> None:
+    with pytest.raises(ValueError, match="not both"):
+        training(
+            data="ds",
+            metadata={"reward_functions": {"a": 1}},
+            reward_metadata=[_format_ok],
+        )(lambda df, config: None)
+
+
+def test_reward_metadata_rejects_lambda_and_duplicate_names() -> None:
+    with pytest.raises(ValueError, match="named function"):
+        training(data="ds", reward_metadata=[lambda output: 1.0])(
+            lambda df, config: None
+        )
+
+    def _format_ok(output: str) -> float:  # same name as the module-level one
+        return 0.0
+
+    with pytest.raises(ValueError, match="duplicate"):
+        training(data="ds", reward_metadata=[globals()["_format_ok"], _format_ok])(
+            lambda df, config: None
+        )
+
+
+def test_reward_metadata_omits_oversized_source() -> None:
+    from chalkcompute import _training
+
+    with patch.object(_training, "_MAX_REWARD_FUNCTION_SOURCE_BYTES", 10):
+        entries = _training._reward_functions_metadata([_format_ok])
+    assert entries == [{"name": "_format_ok"}]
+
+
+def test_reward_metadata_caps_total_source() -> None:
+    from chalkcompute import _training
+
+    format_ok_bytes = len(_training._reward_function_source(_format_ok).encode())
+    # Room for the small function only: the large one, listed first, is the one dropped.
+    with patch.object(_training, "_MAX_REWARD_METADATA_SOURCE_BYTES", format_ok_bytes):
+        lcs, fmt = _training._reward_functions_metadata([_lcs_ratio, _format_ok])
+    assert "source" not in lcs
+    assert lcs["description"] == "Longest common subsequence with the target."
+    assert "source" in fmt
+
+
 # --- data source proto ---
 
 
@@ -702,3 +792,35 @@ def test_run_training_forwards_placement(compute_class, execution_target) -> Non
 def test_training_validates_compute_options(field, value, message) -> None:
     with pytest.raises(TypeError, match=message):
         TrainingFunction(lambda: None, data="ds", **{field: value})
+
+
+def test_training_mounts_user_volume_alongside_source_files() -> None:
+    from chalkcompute._gen.chalk.server.v1 import training_runs_pb as tr_pb
+    from chalkcompute._volume import VolumeMount
+
+    mount = VolumeMount("policy-weights", "/chalk/weights", ref_name="main")
+    tf = TrainingFunction(lambda df, config: None, data="ds", volumes=[mount])
+    client = MagicMock()
+    client.call.return_value = tr_pb.CreateTrainingRunResponse(
+        training_run=tr_pb.TrainingRun(id="run-volumes")
+    )
+    with (
+        patch.object(
+            TrainingFunction, "_build_deploy_image", return_value=_mock_deploy_image()
+        ),
+        patch("chalkcompute._training.build_image", return_value="img:latest"),
+        patch(
+            "chalkcompute._training.referenced_volume_mount", return_value=mount
+        ) as resolve,
+    ):
+        tf.run_training(client=client)
+    resolve.assert_called_once_with(client, mount)
+    request = client.call.call_args.args[1]
+    assert [
+        (m.name, m.mount_path, m.ref_name, m.type) for m in request.volume_mounts
+    ] == [("policy-weights", "/chalk/weights", "main", "versioned_chalkfs")]
+
+
+def test_training_rejects_malformed_volume_reference() -> None:
+    with pytest.raises(ValueError, match="Each volumes entry"):
+        TrainingFunction(lambda: None, data="ds", volumes=[123])

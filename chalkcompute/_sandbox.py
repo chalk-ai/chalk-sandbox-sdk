@@ -25,6 +25,7 @@ Usage:
 from __future__ import annotations
 
 import copy
+import math
 import os
 import queue
 import signal
@@ -40,6 +41,11 @@ from connectrpc.protocol import ProtocolType
 from protobuf import Oneof
 from protobuf.wkt import Duration
 
+from chalkcompute._exec import (
+    ExecProcessClient,
+    ExecStreamError,
+    start_final_status_timeout,
+)
 from chalkcompute._artifact import ArtifactClient, _artifact_from_proto
 from chalkcompute._connect import (
     ConnectError,
@@ -52,6 +58,7 @@ from chalkcompute._connect import (
 )
 from chalkcompute._containerspec import (
     ComputeClass,
+    Runtime,
     ContainerSpec,
     NetworkPolicy,
     ResourceDetector,
@@ -64,23 +71,26 @@ from chalkcompute._gen.chalk.sandbox.v1 import (
     runtime_service_connect as runtime_connect,
 )
 from chalkcompute._gen.chalk.sandbox.v2 import process_service_pb as process_pb
-from chalkcompute._gen.chalk.sandbox.v2 import (
-    process_service_connect as process_connect,
-)
 from chalkcompute._image_build import normalize_image_volumes
 from chalkcompute._gen.chalk.sandbox.v2 import service_pb as pb
 from chalkcompute._gen.chalk.sandbox.v2 import service_connect as pb_connect
+from chalkcompute._gen.chalk.sandbox.v2 import snapshot_service_pb as snapshot_pb
+from chalkcompute._gen.chalk.sandbox.v2 import (
+    snapshot_service_connect as snapshot_connect,
+)
 from chalkcompute._gen.chalk.sandbox.v2 import (
     filesystem_service_connect as filesystem_connect,
 )
-from chalkcompute._http import SYNC_HTTP_CLIENT
+from chalkcompute._http import HTTP_TRANSPORT_ERRORS, SYNC_HTTP_CLIENT
 from chalkcompute._image import Image
 from chalkcompute._chalk_identity import (
     ChalkIdentity,
     OIDCTokenFile,
+    SandboxGroupLimits,
     split_oidc_token_files,
 )
-from chalkcompute._naming import validate_env
+from chalkcompute._naming import stdin_bytes, validate_env, validate_exec_command
+from chalkcompute._quota_error import QuotaExceededError, _translate_quota_error
 from chalkcompute._remote_function_tracing import (
     TracingPolicy,
     TracingPolicyConfig,
@@ -98,6 +108,7 @@ from chalkcompute._tracing import (
 )
 from chalkcompute._volume import (
     VolumeClient,
+    VolumeMountType,
     cleanup_owned_volumes,
     normalize_volume_refs,
     referenced_volume_mount,
@@ -106,6 +117,13 @@ from chalkcompute._volume import (
 _DEFAULT_READINESS_POLL_INTERVAL = 0.025
 _MAX_READINESS_POLL_INTERVAL = 0.250
 _DEFAULT_IMAGE_BUILD_POLL_INTERVAL = 0.5
+_RESUME_CONFLICT_RETRY_TIMEOUT_SECONDS = 30.0
+_RESUME_CONFLICT_RETRY_INITIAL_DELAY_SECONDS = 0.25
+_RESUME_CONFLICT_RETRY_MAX_DELAY_SECONDS = 2.0
+_SNAPSHOT_RPC_TIMEOUT_SECONDS = 10.0
+_SNAPSHOT_POLL_INTERVAL_SECONDS = 0.5
+_CREDENTIAL_REFRESH_POLL_INTERVAL_SECONDS = 0.5
+_CREDENTIAL_REFRESH_RPC_TIMEOUT_SECONDS = 10.0
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping
@@ -138,6 +156,10 @@ class SandboxError(Exception):
     """Base exception for sandbox errors."""
 
     pass
+
+
+class _SandboxQuotaExceededError(QuotaExceededError, SandboxError):
+    """A quota rejection from a sandbox launch or restore."""
 
 
 class SandboxNotFoundError(SandboxError):
@@ -177,6 +199,33 @@ class SandboxBuildError(SandboxStatusError):
 
 class SandboxCreationError(SandboxStatusError):
     """Raised when sandbox creation or startup fails."""
+
+
+class SandboxSnapshotError(SandboxError):
+    """Raised when creating or restoring a sandbox snapshot fails."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        snapshot_id: str | None = None,
+        status: str | None = None,
+        status_message: str | None = None,
+        code: Code | None = None,
+    ) -> None:
+        self.code = code
+        self.snapshot_id = snapshot_id
+        self.status = status
+        self.status_message = status_message
+        super().__init__(message)
+
+
+class SandboxSnapshotTimeoutError(TimeoutError):
+    """Snapshot restoration timed out while waiting for a saved capture."""
+
+    def __init__(self, message: str, *, snapshot_id: str | None = None) -> None:
+        self.snapshot_id = snapshot_id
+        super().__init__(message)
 
 
 class ExecError(SandboxError):
@@ -219,6 +268,140 @@ class SandboxInfo:
 
     compute_class: ComputeClass | None = None
     """Backend compute class reported by the sandbox specification."""
+
+
+@dataclass
+class SandboxSnapshot:
+    """A point-in-time snapshot of a sandbox's container state.
+
+    Restoring the same snapshot more than once creates independent sandboxes
+    from the same saved state.
+    """
+
+    id: str
+    """Opaque snapshot identifier."""
+
+    source_sandbox_id: str
+    """ID of the sandbox from which this snapshot was captured."""
+
+    status: str
+    """Snapshot status: ``pending``, ``in_progress``, ``completed``, or ``failed``."""
+
+    created_at: str
+    """Timestamp when the snapshot was created."""
+
+    _client: SandboxClient = field(repr=False, compare=False, kw_only=True)
+    status_message: str | None = None
+    """Backend-provided snapshot status details."""
+
+    completed_at: str | None = None
+    """Timestamp when snapshot creation completed, if available."""
+
+    created_by: str | None = None
+    """ID of the user or service that created the snapshot, if available."""
+
+    phase: str | None = None
+    """Capture stage, for example ``checkpointing``, ``uploading``, or ``publishing``."""
+
+    bytes_completed: int = 0
+    """Bytes processed by the upload pipeline; may be buffered or in flight.
+
+    Zero if unavailable. Only ``status == "completed"`` proves durable upload.
+    """
+
+    bytes_total: int = 0
+    """Total bytes in the reported stage; zero if unavailable."""
+
+    progress_updated_at: str | None = None
+    """Timestamp of the last backend progress update, if available."""
+
+    @classmethod
+    def from_id(
+        cls,
+        snapshot_id: str,
+        *,
+        client: SandboxClient | None = None,
+    ) -> SandboxSnapshot:
+        """Load an existing snapshot by ID."""
+        if client is None:
+            client = SandboxClient.from_env()
+        return client.get_snapshot(snapshot_id)
+
+    def _refresh(
+        self, *, timeout: float = _SNAPSHOT_RPC_TIMEOUT_SECONDS
+    ) -> SandboxSnapshot:
+        """Refresh status through a bounded read; this never starts another capture."""
+        updated = self._client.get_snapshot(self.id, timeout=timeout)
+        self.status = updated.status
+        self.status_message = updated.status_message
+        self.created_at = updated.created_at
+        self.completed_at = updated.completed_at
+        self.created_by = updated.created_by
+        self.phase = updated.phase
+        self.bytes_completed = updated.bytes_completed
+        self.bytes_total = updated.bytes_total
+        self.progress_updated_at = updated.progress_updated_at
+        return self
+
+    def _wait(self, *, deadline: float | None = None) -> SandboxSnapshot:
+        """Wait for capture completion, optionally within a restore deadline."""
+        while True:
+            if self.status == "completed":
+                return self
+            if self.status == "failed" or self.phase == "recovery_required":
+                detail = f": {self.status_message}" if self.status_message else ""
+                raise SandboxSnapshotError(
+                    f"Snapshot {self.id} {self.phase or self.status}{detail}",
+                    snapshot_id=self.id,
+                    status=self.status,
+                    status_message=self.status_message,
+                )
+            remaining = None if deadline is None else deadline - time.monotonic()
+            if remaining is not None and remaining <= 0:
+                raise SandboxSnapshotTimeoutError(
+                    f"Timed out waiting to restore snapshot {self.id}; "
+                    "capture continues. Restore this snapshot ID later",
+                    snapshot_id=self.id,
+                )
+            try:
+                self._refresh(
+                    timeout=_SNAPSHOT_RPC_TIMEOUT_SECONDS
+                    if remaining is None
+                    else min(_SNAPSHOT_RPC_TIMEOUT_SECONDS, remaining)
+                )
+            except SandboxSnapshotError as exc:
+                if exc.code not in (Code.UNAVAILABLE, Code.DEADLINE_EXCEEDED):
+                    raise
+            if (
+                self.status == "completed"
+                or self.status == "failed"
+                or self.phase == "recovery_required"
+            ):
+                continue
+            delay = _SNAPSHOT_POLL_INTERVAL_SECONDS
+            if deadline is not None:
+                delay = min(delay, max(0.0, deadline - time.monotonic()))
+            time.sleep(delay)
+
+    def restore(
+        self,
+        *,
+        timeout: float = 600.0,
+    ) -> Sandbox:
+        """Create a new sandbox from this snapshot.
+
+        Calling ``restore`` repeatedly creates independent sandboxes from the
+        same point-in-time state.
+        """
+        if not math.isfinite(timeout) or timeout < 0:
+            raise ValueError("timeout must be finite and non-negative")
+        deadline = time.monotonic() + timeout
+        self._wait(deadline=deadline)
+        return self._client._restore_snapshot(self.id, deadline=deadline)
+
+    def delete(self) -> None:
+        """Delete this saved snapshot."""
+        self._client.delete_snapshot(self.id)
 
 
 @dataclass
@@ -388,8 +571,7 @@ class ExecProcess:
         data
             Bytes or string to write to stdin. Strings are UTF-8 encoded.
         """
-        if isinstance(data, str):
-            data = data.encode("utf-8")
+        data = stdin_bytes("write_stdin", data)
         self._request_queue.put(
             process_pb.OpenSessionRequest(
                 command=Oneof("stdin_data", process_pb.StdinData(data=data))
@@ -430,15 +612,39 @@ class ExecProcess:
             Events describing process start, stdout/stderr chunks,
             process exit, or errors.
         """
-        for response in self._response_iterator:
-            if response.seq:
-                self._last_seq = max(self._last_seq, response.seq)
-            event = _response_to_event(response)
-            if event.session_id is not None:
-                self.session_id = event.session_id
-            yield event
-            if event.is_exited or event.is_error:
-                return
+        result = ExecResult(
+            stdout=b"", stderr=b"", exit_code=None, session_id=self.session_id
+        )
+        terminal: ExecEvent | None = None
+        try:
+            for response in self._response_iterator:
+                if response.seq:
+                    self._last_seq = max(self._last_seq, response.seq)
+                event = _response_to_event(response)
+                if event.session_id is not None:
+                    self.session_id = result.session_id = event.session_id
+                if event.is_exited or event.is_error:
+                    if event.exit_code is not None:
+                        result.exit_code = event.exit_code
+                    if event.exit_signal is not None:
+                        result.signal = event.exit_signal
+                    result.error = event.error_message or result.error
+                    self._request_queue.put(None)
+                    terminal = event
+                    start_final_status_timeout(self._response_iterator)
+                    continue
+                yield event
+        except ConnectRpcError as exc:
+            result.error = result.error or exc.message
+            raise ExecStreamError(exc, result) from exc
+        if terminal is None:
+            raise ExecStreamError(
+                ConnectRpcError(
+                    Code.UNKNOWN, "Exec stream ended before the process completed"
+                ),
+                result,
+            )
+        yield terminal
 
     def wait(self, *, auto_reattach: bool = True) -> ExecResult:
         """Consume all output and return the final result.
@@ -466,7 +672,6 @@ class ExecProcess:
             Code.ABORTED,
             Code.INTERNAL,
             Code.UNAVAILABLE,
-            Code.DATA_LOSS,
         }
 
         while not completed:
@@ -505,14 +710,26 @@ class ExecProcess:
                             error = f"{event.code}: {event.message}"
                             completed = True
                     if completed:
-                        break
+                        self._request_queue.put(None)
+                        start_final_status_timeout(self._response_iterator)
             except ConnectRpcError as exc:
                 if (
-                    not auto_reattach
+                    completed
+                    or not auto_reattach
                     or self.session_id is None
                     or exc.code not in transient_codes
                 ):
-                    raise
+                    raise ExecStreamError(
+                        exc,
+                        ExecResult(
+                            stdout=b"".join(stdout_parts),
+                            stderr=b"".join(stderr_parts),
+                            exit_code=exit_code,
+                            signal=exit_signal,
+                            error=error or exc.message,
+                            session_id=self.session_id,
+                        ),
+                    ) from exc
 
             if completed:
                 self._request_queue.put(None)
@@ -657,14 +874,17 @@ class Sandbox:
         security_policy: ContainerSecurityPolicy | None = None,
         network_policy: NetworkPolicy | None = None,
         compute_class: ComputeClass | None = None,
+        runtime: Runtime | None = None,
         execution_target: ExecutionBackend | None = None,
         resource_detectors: Sequence[ResourceDetector] | None = None,
         host_pool_id: str | None = None,
         tags: dict[str, str] | None = None,
         restart_policy: RestartPolicy | None = None,
         chalk_identity: bool | ChalkIdentity | None = None,
+        group_limits: SandboxGroupLimits | None = None,
         managed_ssh: Mapping[str, SSHDest] | Sequence[SSHDest] | None = None,
         tracing: TracingPolicyConfig | None = None,
+        trace_syscalls: Sequence[str] = (),
         chalk_client: Any | None = None,
         sandbox_client: SandboxClient | None = None,
         client: Any | None = None,
@@ -713,6 +933,8 @@ class Sandbox:
             :class:`NetworkPolicy` type accepted by :class:`Container`.
         compute_class
             Optional :class:`ComputeClass` (``K8S`` or ``HOST``).
+        runtime
+            Runtime for host sandboxes. Not supported for Kubernetes workloads.
         execution_target
             Optional :class:`ExecutionBackend`; defaults to the environment cluster.
         resource_detectors
@@ -738,6 +960,9 @@ class Sandbox:
             identity or ``False`` to disable managed Chalk identity. Pass
             ``ChalkIdentity(mode="sandbox")`` for credentials that identify
             the sandbox itself, which :class:`OIDCTokenFile` requires.
+        group_limits
+            Root sandbox group limits. Requires
+            ``ChalkIdentity(mode="sandbox")``.
         managed_ssh
             Optional SSH destinations: a list of :class:`SSHDest`, each
             reachable by its ``alias`` (default: its ``host``), or a mapping
@@ -747,6 +972,9 @@ class Sandbox:
             Trace sampling for processes inside the sandbox. ``True`` traces
             every request; a :class:`~chalkcompute.TracingPolicy` sets the
             root sample rate; ``False`` turns tracing off.
+        trace_syscalls
+            Exact names of Linux syscalls to trace. An empty sequence disables
+            syscall tracing.
 
         sandbox_id
             Existing sandbox ID. With no client, authentication is resolved lazily
@@ -838,6 +1066,7 @@ class Sandbox:
         self._id: str | None = None
         self._info: SandboxInfo | None = None
         self._terminated = False
+        self._terminated_id: str | None = None
         # Files added with fs.add_file before run(); uploaded once ready.
         self._pending_files: list[FileUpload] = []
 
@@ -860,15 +1089,18 @@ class Sandbox:
         self._security_policy: ContainerSecurityPolicy | None = None
         self._network_policy: NetworkPolicy | None = None
         self._compute_class: ComputeClass | None = None
+        self._runtime: Runtime | None = None
         self._execution_target: ExecutionBackend | None = None
         self._resource_detectors: tuple[ResourceDetector, ...] = ()
         self._host_pool_id: str | None = None
         self._tags: dict[str, str] = {}
         self._restart_policy: RestartPolicy | None = None
         self._chalk_identity: bool | ChalkIdentity = False
+        self._group_limits: SandboxGroupLimits | None = None
         self._oidc_token_files: dict[str, OIDCTokenFile] = {}
         self._managed_ssh: dict[str, SSHDest] = {}
         self._tracing: TracingPolicy | _RemoteFunctionTracingPolicy | None = None
+        self._trace_syscalls: tuple[str, ...] = ()
         self._chalk_client: Any | None = None
         self._built_image_uri: str | None = None
 
@@ -888,13 +1120,17 @@ class Sandbox:
                 or security_policy is not None
                 or network_policy is not None
                 or compute_class is not None
+                or runtime is not None
                 or execution_target is not None
                 or resource_detectors is not None
                 or host_pool_id is not None
                 or tags is not None
                 or restart_policy is not None
+                or chalk_identity is not None
+                or group_limits is not None
                 or managed_ssh is not None
                 or tracing is not None
+                or trace_syscalls
                 or chalk_client is not None
                 or sandbox_client is not None
             ):
@@ -933,11 +1169,13 @@ class Sandbox:
             security_policy=security_policy,
             network_policy=network_policy,
             compute_class=compute_class,
+            runtime=runtime,
             execution_target=execution_target,
             resource_detectors=resource_detectors,
             tags=tags,
             restart_policy=restart_policy,
             chalk_identity=chalk_identity,
+            group_limits=group_limits,
             oidc_token_files=oidc_token_files,
             allow_sandbox_identity=True,
             managed_ssh=managed_ssh,
@@ -958,15 +1196,18 @@ class Sandbox:
         self._security_policy = security_policy
         self._network_policy = network_policy
         self._compute_class = compute_class
+        self._runtime = runtime
         self._execution_target = execution_target
         self._resource_detectors = tuple(resource_detectors or ())
         self._host_pool_id = host_pool_id
         self._tags = dict(tags or {})
         self._restart_policy = restart_policy
         self._chalk_identity = chalk_identity
+        self._group_limits = group_limits
         self._oidc_token_files = oidc_token_files
         self._managed_ssh = normalize_managed_ssh(managed_ssh)
         self._tracing = tracing_policy
+        self._trace_syscalls = tuple(trace_syscalls)
         self._chalk_client = chalk_client
         if isinstance(tracing_policy, TracingPolicy):
             # The sandbox joins the caller's trace only if the caller has one.
@@ -1019,8 +1260,14 @@ class Sandbox:
         :meth:`run` created the sandbox but failed before a snapshot was
         fetched (for example, a readiness check that errored), this fetches
         one now and raises if that fetch itself fails.
+
+        After :meth:`terminate`, the next access fetches the stopped sandbox's
+        metadata from the server. Subsequent accesses use that cached snapshot;
+        call :meth:`refresh` to fetch it again.
         """
-        if self._info is None and self._id is not None:
+        if self._info is None and (
+            self._id is not None or self._terminated_id is not None
+        ):
             self._info = self._fetch_info()
         return self._info
 
@@ -1035,13 +1282,15 @@ class Sandbox:
         return self._built_image_uri
 
     def refresh(self) -> SandboxInfo:
-        """Force-refresh sandbox info from the server."""
+        """Force-refresh sandbox info from the server, including after termination."""
         self._info = self._fetch_info()
         return self._info
 
     def _fetch_info(self) -> SandboxInfo:
         client = self._require_client()
-        sandbox_id = self._require_started()
+        sandbox_id = self._id or self._terminated_id
+        if sandbox_id is None:
+            sandbox_id = self._require_started()
         try:
             resp = client._stub.get_sandbox(
                 pb.GetSandboxRequest(id=sandbox_id),
@@ -1280,6 +1529,10 @@ class Sandbox:
                 "ready; call .run() with wait=True."
             )
 
+        # A new run must never expose metadata from the previous sandbox.
+        self._info = None
+        self._terminated_id = None
+        self._terminated = False
         client = self._client
         if client is None:
             client = SandboxClient.from_env(chalk_client=self._chalk_client)
@@ -1374,11 +1627,8 @@ class Sandbox:
                                 secret_name = resolved._secret_name
                                 resolved_credentials.append((secret, secret_name))
                             transform.headers_secrets[placeholder] = secret_name
-        # Bind the client and clear _terminated before instantiating so a
-        # handle still behaves like a fresh run (not a no-op .terminate()) if
-        # readiness polling fails mid-_instantiate.
+        # Bind the client before polling so a readiness failure can be cleaned up.
         self._client = client
-        self._terminated = False
         client._instantiate(
             self,
             image,
@@ -1409,12 +1659,19 @@ class Sandbox:
 
     def _require_client(self) -> Any:
         if self._client is None:
-            self._require_started()
+            if self._terminated_id is None:
+                self._require_started()
             # Deserialized handles bind to the receiver, never the creator's token.
             self._client = SandboxClient.from_env()
         return self._client
 
     def _require_started(self) -> str:
+        if self._terminated:
+            raise SandboxTerminatedError(
+                f"Sandbox {self._terminated_id} has terminated",
+                sandbox_id=self._terminated_id,
+                status="terminated",
+            )
         if self._id is None:
             raise SandboxError("Sandbox is not running. Call .run() first.")
         return self._id
@@ -1494,6 +1751,7 @@ class Sandbox:
         ExecResult
             Result with stdout/stderr and exit code.
         """
+        validate_exec_command("Sandbox.exec", command, args)
         _set_sandbox_span_id(self._id)
         sandbox_id = self._require_started()
         validate_env(env)
@@ -1561,16 +1819,21 @@ class Sandbox:
             Events for process start, stdout/stderr output, process exit,
             and errors.
         """
-        self._require_started()
-        process = self.exec_start(
-            command,
-            *args,
-            timeout_secs=timeout_secs,
-            workdir=workdir,
-            env=env,
-        )
-        process.close_stdin()
-        yield from process.output()
+        validate_exec_command("Sandbox.exec_stream", command, args)
+        self._require_session()
+
+        def events() -> Iterator[ExecEvent]:
+            process = self.exec_start(
+                command,
+                *args,
+                timeout_secs=timeout_secs,
+                workdir=workdir,
+                env=env,
+            )
+            process.close_stdin()
+            yield from process.output()
+
+        return events()
 
     def exec_start(
         self,
@@ -1602,6 +1865,7 @@ class Sandbox:
         ExecProcess
             Handle for interacting with the running process.
         """
+        validate_exec_command("Sandbox.exec_start", command, args)
         sandbox_id = self._require_session()
         client = self._require_client()
         init = process_pb.NewProcess(
@@ -1767,9 +2031,106 @@ class Sandbox:
             skipped_artifacts=skipped,
         )
 
+    @_instrumented("chalkcompute.sandbox.snapshot")
+    def snapshot(self) -> SandboxSnapshot:
+        """Capture sandbox state and return a snapshot ready to restore.
+
+        Wait until capture and durable publication complete. Individual requests
+        use short deadlines and retry transient failures internally.
+        """
+        client = self._require_client()
+        sandbox_id = self._require_started()
+        return client._snapshot(sandbox_id)._wait()
+
+    @_instrumented("chalkcompute.sandbox.refresh_credentials")
+    def refresh_credentials(self, *, timeout: float = 60.0) -> None:
+        """Refresh proxy credentials from the current scoped secret values.
+
+        Poll until Envoy activates the update. Raise :class:`SandboxError` if
+        the update fails or is superseded, or :class:`TimeoutError` if ``timeout``
+        seconds elapse. A timeout does not cancel the submitted refresh.
+        Already-open connections may continue using the previous credentials.
+        """
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError("timeout must be a finite positive number")
+        client = self._require_client()
+        sandbox_id = self._require_started()
+        deadline = time.monotonic() + timeout
+        try:
+            response = client._stub.refresh_sandbox_credentials(
+                pb.RefreshSandboxCredentialsRequest(id=sandbox_id),
+                headers=client._headers,
+                timeout_ms=max(
+                    1,
+                    math.ceil(
+                        min(timeout, _CREDENTIAL_REFRESH_RPC_TIMEOUT_SECONDS) * 1000
+                    ),
+                ),
+            )
+        except ConnectRpcError as exc:
+            _handle_rpc_error(exc, sandbox_id)
+            raise
+        revision = response.revision
+        if not revision:
+            raise SandboxError(
+                f"Credential refresh returned no revision for sandbox {sandbox_id}"
+            )
+        client._wait_for_credential_refresh(sandbox_id, revision, deadline=deadline)
+
+    @_instrumented("chalkcompute.sandbox.suspend")
+    def suspend(self) -> None:
+        """Suspend this sandbox while preserving its identity for later restore."""
+        client = self._require_client()
+        sandbox_id = self._require_started()
+        try:
+            client._stub.suspend_sandbox(
+                pb.SuspendSandboxRequest(id=sandbox_id),
+                headers=client._headers,
+            )
+        except ConnectRpcError as e:
+            _handle_rpc_error(e, sandbox_id)
+            raise
+        self.refresh()
+
+    @_instrumented("chalkcompute.sandbox.restore")
+    def restore(self) -> None:
+        """Restore this suspended sandbox in place, preserving its identity."""
+        client = self._require_client()
+        sandbox_id = self._require_started()
+        deadline = time.monotonic() + _RESUME_CONFLICT_RETRY_TIMEOUT_SECONDS
+        retry_delay = _RESUME_CONFLICT_RETRY_INITIAL_DELAY_SECONDS
+        while True:
+            try:
+                with _translate_quota_error(_SandboxQuotaExceededError):
+                    client._stub.resume_sandbox(
+                        pb.ResumeSandboxRequest(id=sandbox_id),
+                        headers=client._headers,
+                    )
+                break
+            except QuotaExceededError:
+                raise
+            except ConnectRpcError as e:
+                if not _is_retryable_resume_conflict(e):
+                    _handle_rpc_error(e, sandbox_id)
+                    raise
+
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    _handle_rpc_error(e, sandbox_id)
+                    raise
+                time.sleep(min(retry_delay, remaining))
+                retry_delay = min(
+                    retry_delay * 2,
+                    _RESUME_CONFLICT_RETRY_MAX_DELAY_SECONDS,
+                )
+        self.refresh()
+
     @_instrumented("chalkcompute.sandbox.terminate")
     def terminate(self, grace_period_seconds: int | None = None) -> None:
         """Terminate this sandbox.
+
+        Metadata remains available through :attr:`info` and :meth:`refresh`.
+        Termination does not fetch metadata or require read permission.
 
         Parameters
         ----------
@@ -1793,7 +2154,11 @@ class Sandbox:
             _handle_rpc_error(e, sandbox_id)
             raise
         self._terminated = True
-        if self._volumes:
+        self._terminated_id = sandbox_id
+        self._info = None
+        if self._image is not None:
+            self._id = None
+        if any(mount.type == VolumeMountType.CHALKFS for mount in self._volumes):
             volume_client = self._volume_client or VolumeClient.from_connect(
                 self._connect_client(client)
             )
@@ -1802,9 +2167,6 @@ class Sandbox:
             )
         self._volumes = []
         self._volume_client = None
-        if self._image is not None:
-            self._id = None
-            self._info = None
 
     def _connect_client(self, client: SandboxClient) -> ConnectClient:
         """Return the authenticated Connect client backing ``client``."""
@@ -1839,6 +2201,7 @@ class Sandbox:
 
 
 _SandboxInfoList = list[SandboxInfo]
+_SandboxSnapshotList = list[SandboxSnapshot]
 # Defined before SandboxClient, which has a ``.list()`` method that would
 # otherwise shadow the builtin ``list`` in class-scope name resolution.
 _StrList = list[str]
@@ -1893,7 +2256,14 @@ class SandboxClient:
             http_client=SYNC_HTTP_CLIENT,
             read_max_bytes=RPC_READ_MAX_BYTES,
         )
-        self._process_stub = process_connect.SandboxProcessServiceClientSync(
+        self._snapshot_stub = snapshot_connect.SandboxSnapshotServiceClientSync(
+            self._address,
+            protocol=ProtocolType.GRPC,
+            interceptors=interceptors,
+            http_client=SYNC_HTTP_CLIENT,
+            read_max_bytes=RPC_READ_MAX_BYTES,
+        )
+        self._process_stub = ExecProcessClient(
             self._address,
             protocol=ProtocolType.GRPC,
             interceptors=interceptors,
@@ -1963,6 +2333,7 @@ class SandboxClient:
         """Close the underlying HTTP clients."""
         for stub in (
             self._stub,
+            self._snapshot_stub,
             self._process_stub,
             self._runtime_stub,
             self._filesystem_stub,
@@ -1988,14 +2359,17 @@ class SandboxClient:
         security_policy: ContainerSecurityPolicy | None = None,
         network_policy: NetworkPolicy | None = None,
         compute_class: ComputeClass | None = None,
+        runtime: Runtime | None = None,
         execution_target: ExecutionBackend | None = None,
         resource_detectors: Sequence[ResourceDetector] | None = None,
         host_pool_id: str | None = None,
         tags: dict[str, str] | None = None,
         restart_policy: RestartPolicy | None = None,
         chalk_identity: bool | ChalkIdentity | None = None,
+        group_limits: SandboxGroupLimits | None = None,
         managed_ssh: Mapping[str, SSHDest] | Sequence[SSHDest] | None = None,
         tracing: TracingPolicyConfig | None = None,
+        trace_syscalls: Sequence[str] = (),
         wait: bool = True,
         poll_interval: float | None = None,
         timeout: float = 600.0,
@@ -2052,6 +2426,9 @@ class SandboxClient:
             identity or ``False`` to disable managed Chalk identity. Pass
             ``ChalkIdentity(mode="sandbox")`` for credentials that identify
             the sandbox itself, which :class:`OIDCTokenFile` requires.
+        group_limits
+            Root sandbox group limits. Requires
+            ``ChalkIdentity(mode="sandbox")``.
         managed_ssh
             Optional SSH destinations, as a list of :class:`SSHDest` or a
             mapping of aliases to them. See :class:`Sandbox`.
@@ -2059,6 +2436,9 @@ class SandboxClient:
             ``True`` traces every request inside the sandbox, a
             :class:`~chalkcompute.TracingPolicy` sets the root sample rate,
             ``False`` turns tracing off. See :class:`Sandbox`.
+        trace_syscalls
+            Exact names of Linux syscalls to trace. An empty sequence disables
+            syscall tracing.
         wait
             If ``True``, poll until the sandbox is ready (default ``True``).
         poll_interval
@@ -2089,14 +2469,17 @@ class SandboxClient:
                 security_policy=security_policy,
                 network_policy=network_policy,
                 compute_class=compute_class,
+                runtime=runtime,
                 execution_target=execution_target,
                 resource_detectors=resource_detectors,
                 host_pool_id=host_pool_id,
                 tags=tags,
                 restart_policy=restart_policy,
                 chalk_identity=chalk_identity,
+                group_limits=group_limits,
                 managed_ssh=managed_ssh,
                 tracing=tracing,
+                trace_syscalls=trace_syscalls,
             ),
             wait=wait,
             poll_interval=poll_interval,
@@ -2168,21 +2551,25 @@ class SandboxClient:
             security_policy=sandbox._security_policy,
             network_policy=network_policy,
             compute_class=sandbox._compute_class,
+            runtime=sandbox._runtime,
             execution_target=sandbox._execution_target,
             resource_detectors=sandbox._resource_detectors,
             host_pool_id=sandbox._host_pool_id,
             tags=sandbox._tags,
             restart_policy=sandbox._restart_policy,
             chalk_identity=sandbox._chalk_identity,
+            group_limits=sandbox._group_limits,
             oidc_token_files=sandbox._oidc_token_files,
             allow_sandbox_identity=True,
             managed_ssh=sandbox._managed_ssh,
+            trace_syscalls=sandbox._trace_syscalls,
         ).to_proto()
 
-        resp = self._stub.create_sandbox(
-            pb.CreateSandboxRequest(source=Oneof("spec", spec)),
-            headers=self._headers,
-        )
+        with _translate_quota_error(_SandboxQuotaExceededError):
+            resp = self._stub.create_sandbox(
+                pb.CreateSandboxRequest(source=Oneof("spec", spec)),
+                headers=self._headers,
+            )
         if resp.sandbox is None:
             raise SandboxCreationError("CreateSandbox returned no sandbox")
         # Bind the id before polling so a failed poll still leaves the caller a
@@ -2340,6 +2727,245 @@ class SandboxClient:
             seen_cursors.add(cursor)
         return sandboxes
 
+    def _wait_for_credential_refresh(
+        self, sandbox_id: str, revision: str, *, deadline: float
+    ) -> None:
+        """Poll the submitted revision through bounded, retryable status reads."""
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(
+                    f"Timed out refreshing credentials for sandbox {sandbox_id} (revision {revision}); refresh may still complete"
+                )
+            try:
+                status = self._stub.get_sandbox_credential_refresh_status(
+                    pb.GetSandboxCredentialRefreshStatusRequest(
+                        id=sandbox_id, revision=revision
+                    ),
+                    headers=self._headers,
+                    timeout_ms=max(
+                        1,
+                        math.ceil(
+                            min(remaining, _CREDENTIAL_REFRESH_RPC_TIMEOUT_SECONDS)
+                            * 1000
+                        ),
+                    ),
+                )
+            except ConnectRpcError as exc:
+                if exc.code not in (Code.UNAVAILABLE, Code.DEADLINE_EXCEEDED):
+                    _handle_rpc_error(exc, sandbox_id)
+                    raise
+            except (TimeoutError, *HTTP_TRANSPORT_ERRORS):
+                pass
+            else:
+                if status.state == pb.CredentialRefreshState.ACTIVE:
+                    return
+                if status.state != pb.CredentialRefreshState.PENDING:
+                    detail = f": {status.error_message}" if status.error_message else ""
+                    state = status.state.name.lower().removeprefix(
+                        "credential_refresh_state_"
+                    )
+                    raise SandboxError(
+                        f"Credential refresh {revision} for sandbox {sandbox_id} is {state}{detail}"
+                    )
+            time.sleep(
+                min(
+                    _CREDENTIAL_REFRESH_POLL_INTERVAL_SECONDS,
+                    max(0.0, deadline - time.monotonic()),
+                )
+            )
+
+    def _snapshot(self, sandbox_id: str) -> SandboxSnapshot:
+        # Build once: transport retries reuse this exact key and request. A lost
+        # acknowledgement must never turn into a distinct GPU checkpoint.
+        request = snapshot_pb.StartSandboxSnapshotRequest(
+            sandbox_id=sandbox_id, idempotency_key=str(uuid.uuid4())
+        )
+        while True:
+            try:
+                response = self._snapshot_stub.start_sandbox_snapshot(
+                    request,
+                    headers=self._headers,
+                    timeout_ms=math.ceil(_SNAPSHOT_RPC_TIMEOUT_SECONDS * 1000),
+                )
+                break
+            except ConnectRpcError as exc:
+                if exc.code not in (Code.UNAVAILABLE, Code.DEADLINE_EXCEEDED):
+                    raise SandboxSnapshotError(
+                        f"Snapshot submission failed for sandbox {sandbox_id}: {exc.message}",
+                        code=exc.code,
+                    ) from exc
+            except (TimeoutError, *HTTP_TRANSPORT_ERRORS):
+                pass
+            time.sleep(_SNAPSHOT_POLL_INTERVAL_SECONDS)
+        if response.snapshot is None:
+            raise SandboxSnapshotError(
+                f"Snapshot submission returned no snapshot for sandbox {sandbox_id}",
+            )
+        return _pb_to_sandbox_snapshot(response.snapshot, client=self)
+
+    @_instrumented("chalkcompute.sandbox.get_snapshot")
+    def get_snapshot(
+        self, snapshot_id: str, *, timeout: float = _SNAPSHOT_RPC_TIMEOUT_SECONDS
+    ) -> SandboxSnapshot:
+        """Get a snapshot handle by ID through a bounded status request."""
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError("timeout must be finite and greater than zero")
+        try:
+            response = self._snapshot_stub.get_sandbox_snapshot(
+                snapshot_pb.GetSandboxSnapshotRequest(snapshot_id=snapshot_id),
+                headers=self._headers,
+                timeout_ms=max(1, math.ceil(timeout * 1000)),
+            )
+        except ConnectRpcError as exc:
+            if exc.code not in (Code.UNAVAILABLE, Code.DEADLINE_EXCEEDED):
+                _handle_rpc_error(exc, snapshot_id)
+            raise SandboxSnapshotError(
+                exc.message, snapshot_id=snapshot_id, code=exc.code
+            ) from exc
+        except (TimeoutError, *HTTP_TRANSPORT_ERRORS) as exc:
+            raise SandboxSnapshotError(
+                "Snapshot status request failed",
+                snapshot_id=snapshot_id,
+                code=Code.UNAVAILABLE,
+            ) from exc
+        if response.snapshot is None:
+            raise SandboxSnapshotError(
+                f"GetSandboxSnapshot returned no snapshot for ID {snapshot_id}"
+            )
+        return _pb_to_sandbox_snapshot(response.snapshot, client=self)
+
+    @_instrumented("chalkcompute.sandbox.list_snapshots")
+    def list_snapshots(self, sandbox_id: str) -> _SandboxSnapshotList:
+        """List every snapshot captured from ``sandbox_id``."""
+        if not sandbox_id:
+            raise ValueError("sandbox_id must be a non-empty string")
+
+        snapshots: list[SandboxSnapshot] = []
+        cursor: str | None = None
+        seen_cursors: set[str] = set()
+        while True:
+            try:
+                response = self._snapshot_stub.list_sandbox_snapshots(
+                    snapshot_pb.ListSandboxSnapshotsRequest(
+                        filters=snapshot_pb.ListSandboxSnapshotsFilters(
+                            sandbox_ids=[sandbox_id]
+                        ),
+                        cursor=cursor,
+                        limit=100,
+                    ),
+                    headers=self._headers,
+                )
+            except ConnectRpcError as e:
+                _handle_rpc_error(e, sandbox_id)
+                raise
+
+            snapshots.extend(
+                _pb_to_sandbox_snapshot(snapshot, client=self)
+                for snapshot in response.snapshots
+            )
+            next_cursor = response.next_cursor
+            if not next_cursor:
+                return snapshots
+            if next_cursor in seen_cursors:
+                raise SandboxError(
+                    f"ListSandboxSnapshots repeated cursor {next_cursor!r}"
+                )
+            seen_cursors.add(next_cursor)
+            cursor = next_cursor
+
+    @_instrumented("chalkcompute.sandbox.delete_snapshot")
+    def delete_snapshot(self, snapshot_id: str) -> None:
+        """Delete a saved snapshot by ID."""
+        if not snapshot_id:
+            raise ValueError("snapshot_id must be a non-empty string")
+        try:
+            self._snapshot_stub.delete_sandbox_snapshot(
+                snapshot_pb.DeleteSandboxSnapshotRequest(snapshot_id=snapshot_id),
+                headers=self._headers,
+            )
+        except ConnectRpcError as e:
+            _handle_rpc_error(e, snapshot_id)
+            raise
+
+    def _restore_snapshot(
+        self,
+        snapshot_id: str,
+        *,
+        deadline: float,
+    ) -> Sandbox:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise SandboxSnapshotTimeoutError(
+                f"Timed out before restoring snapshot {snapshot_id}",
+                snapshot_id=snapshot_id,
+            )
+        sandbox = Sandbox(sandbox_client=self)
+        try:
+            with _translate_quota_error(_SandboxQuotaExceededError):
+                response = self._stub.create_sandbox(
+                    pb.CreateSandboxRequest(source=Oneof("snapshot_id", snapshot_id)),
+                    headers=self._headers,
+                    timeout_ms=max(
+                        1,
+                        math.ceil(min(_SNAPSHOT_RPC_TIMEOUT_SECONDS, remaining) * 1000),
+                    ),
+                )
+        except ConnectRpcError as e:
+            _handle_rpc_error(e, snapshot_id)
+            raise
+        if response.sandbox is None:
+            raise SandboxCreationError(
+                f"CreateSandbox returned no sandbox for snapshot {snapshot_id}"
+            )
+
+        info = _pb_to_sandbox_info(response.sandbox)
+        while info.status not in ("running", "succeeded"):
+            if info.status in ("failed", "error", "unknown", "terminated"):
+                raise _sandbox_creation_error(info)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise SandboxCreationError(
+                    f"Sandbox {info.id} was created from snapshot {snapshot_id}, but "
+                    "its readiness check timed out. Reconnect to that sandbox ID"
+                )
+            try:
+                status = self._stub.get_sandbox(
+                    pb.GetSandboxRequest(id=info.id),
+                    headers=self._headers,
+                    timeout_ms=max(
+                        1,
+                        math.ceil(min(_SNAPSHOT_RPC_TIMEOUT_SECONDS, remaining) * 1000),
+                    ),
+                )
+            except ConnectRpcError as exc:
+                if exc.code not in (Code.UNAVAILABLE, Code.DEADLINE_EXCEEDED):
+                    _handle_rpc_error(exc, info.id)
+                    raise
+            else:
+                if status.sandbox is None:
+                    raise SandboxCreationError("GetSandbox returned no sandbox")
+                info = _pb_to_sandbox_info(status.sandbox)
+                if info.status in (
+                    "running",
+                    "succeeded",
+                    "failed",
+                    "error",
+                    "unknown",
+                    "terminated",
+                ):
+                    continue
+            time.sleep(
+                min(
+                    _SNAPSHOT_POLL_INTERVAL_SECONDS,
+                    max(0.0, deadline - time.monotonic()),
+                )
+            )
+
+        sandbox._id = info.id
+        sandbox._info = info
+        return sandbox
+
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -2366,6 +2992,51 @@ def _pb_to_sandbox_info(info: pb.SandboxInfo) -> SandboxInfo:
         status_details=(
             info.status_details if info.has_field("status_details") else None
         ),
+    )
+
+
+def _pb_to_sandbox_snapshot(
+    snapshot: snapshot_pb.SandboxSnapshot,
+    *,
+    client: SandboxClient,
+) -> SandboxSnapshot:
+    status = snapshot.status.name.lower().removeprefix("sandbox_snapshot_status_")
+    return SandboxSnapshot(
+        id=snapshot.id,
+        source_sandbox_id=snapshot.sandbox_id,
+        status=status,
+        created_at=(
+            snapshot.created_at.to_datetime().isoformat()
+            if snapshot.created_at is not None
+            else ""
+        ),
+        status_message=(
+            snapshot.status_message if snapshot.has_field("status_message") else None
+        ),
+        completed_at=(
+            snapshot.completed_at.to_datetime().isoformat()
+            if snapshot.completed_at is not None
+            else None
+        ),
+        created_by=(snapshot.created_by if snapshot.has_field("created_by") else None),
+        phase=(
+            snapshot.progress.phase.name.lower().removeprefix("sandbox_snapshot_phase_")
+            if snapshot.progress is not None
+            else None
+        ),
+        bytes_completed=(
+            snapshot.progress.bytes_completed if snapshot.progress is not None else 0
+        ),
+        bytes_total=(
+            snapshot.progress.bytes_total if snapshot.progress is not None else 0
+        ),
+        progress_updated_at=(
+            snapshot.progress.updated_at.to_datetime().isoformat()
+            if snapshot.progress is not None
+            and snapshot.progress.updated_at is not None
+            else None
+        ),
+        _client=client,
     )
 
 
@@ -2453,6 +3124,16 @@ def _with_trace_env(env: dict[str, str] | None) -> dict[str, str]:
     for key, value in trace_env().items():
         merged.setdefault(key, value)
     return merged
+
+
+def _is_retryable_resume_conflict(error: ConnectRpcError) -> bool:
+    """Recognize the transient Kubernetes conflict while a suspended CR is deleting."""
+    message = error.message.lower()
+    return error.code == Code.ALREADY_EXISTS or (
+        "creating chalkcontainer cr" in message
+        and "conflict" in message
+        and "chalkcontainers.meta.k8s.io" in message
+    )
 
 
 def _handle_rpc_error(e: ConnectRpcError, sandbox_id: str) -> None:

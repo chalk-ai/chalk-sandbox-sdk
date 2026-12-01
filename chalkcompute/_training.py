@@ -28,7 +28,7 @@ import dataclasses
 import logging
 import os
 import time
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, overload
 
@@ -41,6 +41,12 @@ from chalkcompute._containerspec import (
     ContainerSpec,
     ExecutionBackend,
     NetworkPolicy,
+)
+from chalkcompute._volume import (
+    Volume,
+    VolumeMount,
+    normalize_volume_refs,
+    referenced_volume_mount,
 )
 from chalkcompute._env import normalize_env
 from chalkcompute._gen.chalk.container.v1 import service_pb as container_pb
@@ -97,6 +103,77 @@ def _config_to_struct(config: Any) -> Struct | None:
 
 def _metadata_to_proto(metadata: dict[str, Any]) -> dict[str, Value]:
     return {k: Value.from_python(v) for k, v in metadata.items()}
+
+
+_REWARD_FUNCTIONS_METADATA_KEY = "reward_functions"
+# Run metadata is display data returned with every read of the run, so source
+# is bounded per function and across the whole entry.
+_MAX_REWARD_FUNCTION_SOURCE_BYTES = 16 * 1024
+_MAX_REWARD_METADATA_SOURCE_BYTES = 64 * 1024
+
+
+def _reward_function_source(func: Callable[..., Any]) -> str | None:
+    import inspect
+    import textwrap
+
+    try:
+        source = textwrap.dedent(inspect.getsource(inspect.unwrap(func)))
+    except (OSError, TypeError):
+        # Builtins, REPL definitions and callable objects have no source file.
+        return None
+    if len(source.encode()) > _MAX_REWARD_FUNCTION_SOURCE_BYTES:
+        return None
+    return source
+
+
+def _reward_functions_metadata(
+    reward_metadata: Mapping[Callable[..., Any], float] | Iterable[Callable[..., Any]],
+) -> list[dict[str, Any]]:
+    """Describe reward functions as the ``reward_functions`` run metadata entry."""
+    import inspect
+
+    weights: list[tuple[Callable[..., Any], float | None]]
+    if isinstance(reward_metadata, Mapping):
+        weights = list(reward_metadata.items())
+    else:
+        weights = [(func, None) for func in reward_metadata]
+
+    entries: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    source_bytes = 0
+    for func, weight in weights:
+        # A @chalkcompute.function wrapper keeps the user's callable on _func.
+        target = getattr(func, "_func", func)
+        if not callable(target):
+            raise TypeError(f"reward function {func!r} is not callable")
+        name = getattr(target, "__name__", None)
+        if not name or name == "<lambda>":
+            raise ValueError(
+                "reward functions need a name to match the `rubric` tag on "
+                "`rubric_reward`; pass a named function instead of a lambda"
+            )
+        if name in seen:
+            raise ValueError(f"duplicate reward function name {name!r}")
+        seen.add(name)
+
+        entry: dict[str, Any] = {"name": name}
+        if weight is not None:
+            if isinstance(weight, bool) or not isinstance(weight, (int, float)):
+                raise TypeError(f"weight for reward function {name!r} must be a number")
+            entry["weight"] = float(weight)
+        doc = inspect.getdoc(target)
+        if doc:
+            entry["description"] = doc.split("\n\n", 1)[0].replace("\n", " ")
+        source = _reward_function_source(target)
+        if source is not None:
+            size = len(source.encode())
+            # A function that does not fit keeps its row without source; later,
+            # smaller functions may still fit.
+            if source_bytes + size <= _MAX_REWARD_METADATA_SOURCE_BYTES:
+                source_bytes += size
+                entry["source"] = source
+        entries.append(entry)
+    return entries
 
 
 def _secret_to_proto(secret: _Secret) -> container_pb.SecretRef:
@@ -241,7 +318,12 @@ class TrainingFunction:
         network_policy: NetworkPolicy | None = None,
         env: Mapping[str, str | _Secret] | None = None,
         secrets: list[_Secret] | None = None,
+        volumes: Iterable[tuple[str | Volume, str] | Volume | VolumeMount]
+        | None = None,
         metadata: dict[str, Any] | None = None,
+        reward_metadata: Mapping[Callable[..., Any], float]
+        | Iterable[Callable[..., Any]]
+        | None = None,
         max_retries: int | None = None,
     ) -> None:
         _validate_data_source(data, dataset, input_sql)
@@ -289,7 +371,17 @@ class TrainingFunction:
         self._network_policy = network_policy
         self._env = dict(env) if env else {}
         self._secrets: list[_Secret] = list(secrets or [])
+        self._volumes = normalize_volume_refs(volumes)
         self._metadata = dict(metadata) if metadata else {}
+        if reward_metadata is not None:
+            if _REWARD_FUNCTIONS_METADATA_KEY in self._metadata:
+                raise ValueError(
+                    "describe reward functions either with `reward_metadata=` or "
+                    "as `metadata['reward_functions']`, not both"
+                )
+            self._metadata[_REWARD_FUNCTIONS_METADATA_KEY] = _reward_functions_metadata(
+                reward_metadata
+            )
         self._max_retries = max_retries
 
     @property
@@ -442,8 +534,34 @@ class TrainingFunction:
         if client is None:
             client = ConnectClient()
 
+        request = self._prepare_request(
+            config=config,
+            client=client,
+            experiment_id=experiment_id,
+            build_timeout=build_timeout,
+        )
+        stub = client.stub(tr_connect.TrainingRunServiceClientSync)
+        resp = client.call(stub.create_training_run, request, timeout=60.0)
+        if resp.training_run is None:
+            raise TrainingError("CreateTrainingRun returned no training run")
+        run_id = resp.training_run.id
+        logger.info("Created training run %s", run_id)
+        return TrainingRunHandle(run_id, client)
+
+    def _prepare_request(
+        self,
+        *,
+        config: Any,
+        client: ConnectClient,
+        experiment_id: str | None,
+        build_timeout: float | None,
+    ) -> tr_pb.CreateTrainingRunRequest:
+        """Build the image, upload the source, and return the request that starts the run.
+
+        Nothing is submitted, so an experiment can start the same run itself.
+        """
         try:
-            return self._run_training(
+            return self._build_request(
                 config=config,
                 client=client,
                 experiment_id=experiment_id,
@@ -455,14 +573,14 @@ class TrainingFunction:
             _cleanup_temp_files(self._temp_files)
             self._temp_files = []
 
-    def _run_training(
+    def _build_request(
         self,
         *,
         config: Any,
         client: ConnectClient,
         experiment_id: str | None,
         build_timeout: float | None,
-    ) -> TrainingRunHandle:
+    ) -> tr_pb.CreateTrainingRunRequest:
         deploy_image = self._build_deploy_image()
         try:
             image_uri = build_image(client, deploy_image, timeout=build_timeout)
@@ -498,6 +616,25 @@ class TrainingFunction:
                 for m in resolved
             ]
 
+        for volume in self._volumes:
+            mount = referenced_volume_mount(client, volume)
+            if any(
+                existing.mount_path == mount.mount_path for existing in proto_mounts
+            ):
+                raise TrainingError(
+                    f"Duplicate training volume mount path: {mount.mount_path}"
+                )
+            proto_mounts.append(
+                container_pb.VolumeMount(
+                    name=mount.name,
+                    mount_path=mount.mount_path,
+                    type=mount.type.value,
+                    version_id=mount.version_id,
+                    ref_name=mount.ref_name,
+                    size_limit=mount.size_limit,
+                )
+            )
+
         data_source = self._build_data_source()
         container_spec = self._build_container_spec(image_uri)
         secret_refs = [_secret_to_proto(s) for s in self._secrets]
@@ -519,7 +656,7 @@ class TrainingFunction:
                 module = self._func_name
         env["CHALK_TRAINING_MODULE"] = f"{module}.{self._func_name}"
 
-        request = tr_pb.CreateTrainingRunRequest(
+        return tr_pb.CreateTrainingRunRequest(
             name=self._name,
             data=data_source,
             config=_config_to_struct(config),
@@ -540,14 +677,6 @@ class TrainingFunction:
             experiment_id=experiment_id,
             entrypoint=list(_TRAINING_ENTRYPOINT),
         )
-
-        stub = client.stub(tr_connect.TrainingRunServiceClientSync)
-        resp = client.call(stub.create_training_run, request, timeout=60.0)
-        if resp.training_run is None:
-            raise TrainingError("CreateTrainingRun returned no training run")
-        run_id = resp.training_run.id
-        logger.info("Created training run %s", run_id)
-        return TrainingRunHandle(run_id, client)
 
     def _build_data_source(self) -> tr_pb.TrainingRunDataSource:
         if self._input_sql is not None:
@@ -597,7 +726,11 @@ def training(
     network_policy: NetworkPolicy | None = None,
     env: Mapping[str, str | _Secret] | None = None,
     secrets: list[_Secret] | None = None,
+    volumes: Iterable[tuple[str | Volume, str] | Volume | VolumeMount] | None = None,
     metadata: dict[str, Any] | None = None,
+    reward_metadata: Mapping[Callable[..., Any], float]
+    | Iterable[Callable[..., Any]]
+    | None = None,
     max_retries: int | None = None,
 ) -> TrainingFunction | _NoOpTrainingFunction: ...
 
@@ -618,7 +751,11 @@ def training(
     network_policy: NetworkPolicy | None = None,
     env: Mapping[str, str | _Secret] | None = None,
     secrets: list[_Secret] | None = None,
+    volumes: Iterable[tuple[str | Volume, str] | Volume | VolumeMount] | None = None,
     metadata: dict[str, Any] | None = None,
+    reward_metadata: Mapping[Callable[..., Any], float]
+    | Iterable[Callable[..., Any]]
+    | None = None,
     max_retries: int | None = None,
 ) -> Callable[..., TrainingFunction | _NoOpTrainingFunction]: ...
 
@@ -640,7 +777,11 @@ def training(
     network_policy: NetworkPolicy | None = None,
     env: Mapping[str, str | _Secret] | None = None,
     secrets: list[_Secret] | None = None,
+    volumes: Iterable[tuple[str | Volume, str] | Volume | VolumeMount] | None = None,
     metadata: dict[str, Any] | None = None,
+    reward_metadata: Mapping[Callable[..., Any], float]
+    | Iterable[Callable[..., Any]]
+    | None = None,
     max_retries: int | None = None,
 ) -> (
     Callable[..., TrainingFunction | _NoOpTrainingFunction]
@@ -668,6 +809,15 @@ def training(
     key sets the injected name, overriding aliases and prefixes. Local env
     secrets are not supported for training.
 
+    ``reward_metadata`` describes the reward functions of a reinforcement
+    learning run, as a ``{function: weight}`` mapping or a list of functions.
+    It only records metadata: the functions are not called and the weights are
+    not applied. Each function's name, weight, docstring summary and source go
+    into the run's ``reward_functions`` metadata, which the dashboard shows
+    beside the per-function reward chart. The name must equal the ``rubric``
+    tag the trainer logs ``rubric_reward`` under. Source is left out for a
+    function over 16 KiB, and once the recorded source totals 64 KiB.
+
     Outside a container, returns a :class:`TrainingFunction` that
     exposes ``.run_training()`` for remote execution and ``.local()``
     for in-process iteration.
@@ -691,7 +841,9 @@ def training(
             network_policy=network_policy,
             env=env,
             secrets=secrets,
+            volumes=volumes,
             metadata=metadata,
+            reward_metadata=reward_metadata,
             max_retries=max_retries,
         )
 

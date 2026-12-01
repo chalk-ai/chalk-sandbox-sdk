@@ -35,7 +35,7 @@ import typing
 from pathlib import Path
 from typing import Any
 
-from protobuf.wkt import FieldMask
+from protobuf.wkt import FieldMask, Struct
 
 from chalkcompute._connect import ConnectClient
 from chalkcompute._gen.chalk.server.v1 import (
@@ -97,11 +97,11 @@ def _discover_function(module_path: str) -> Any:
     return func
 
 
-def _deserialize_config(config_struct: object | None, func: object) -> object:
+def _deserialize_config(config_struct: Struct | None, func: object) -> object:
     if config_struct is None:
         return None
 
-    config_dict: dict = config_struct.to_python()  # type: ignore[union-attr]  # ty: ignore[unresolved-attribute]
+    config_dict: dict = config_struct.to_python()
 
     underlying = getattr(func, "_func", func)
     try:
@@ -155,7 +155,7 @@ def _load_dataset(
 
     ctl_path = Path(data_dir) / ".chalk-volume" / "ctl"
     if ctl_path.exists():
-        with open(ctl_path, "r+b") as ctl:
+        with open(ctl_path, "r+b", buffering=0) as ctl:
             ctl.write(b"reload\n")
             ctl.flush()
             response = ctl.read().decode(errors="replace").strip()
@@ -180,7 +180,7 @@ def _load_dataframe(data_dir: str) -> object:
         pass
 
     try:
-        import pandas as pd  # type: ignore[import-not-found]  # ty: ignore[unresolved-import]
+        pd = importlib.import_module("pandas")
 
         frames = [pd.read_parquet(f) for f in parquet_files]
         return pd.concat(frames, ignore_index=True) if frames else None
@@ -270,6 +270,13 @@ def main() -> None:
         logger.info("Discovered training function: %s", module_path)
 
         config = _deserialize_config(run.config, func)
+        # A dataclass config keeps only its own fields, so the experiment is published
+        # separately for cc.experiment_context() rather than read from config.
+        from chalkcompute._experiment_context import _publish_experiment_context
+
+        _publish_experiment_context(
+            None if run.config is None else run.config.to_python()
+        )
 
         if revision_id:
             data_volume_name = os.environ.get(
