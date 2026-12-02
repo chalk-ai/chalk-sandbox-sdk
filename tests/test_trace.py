@@ -315,6 +315,82 @@ def test_transcript_fails_loudly_when_stored_content_cannot_be_loaded() -> None:
     assert "s3://" not in text
 
 
+def _hydrated_llm_span(trace_id: str, span_id: str) -> dict[str, Any]:
+    span = {**_pointer_only_llm_span(), "traceId": trace_id, "spanId": span_id}
+    span["attributes"] = {
+        **span["attributes"],
+        "input.value": f"prompt {span_id}",
+        "output.value": f"completion {span_id}",
+    }
+    return span
+
+
+def test_transcript_keeps_content_loaded_for_other_traces_when_one_fails() -> None:
+    pointer_a = {**_pointer_only_llm_span(), "spanId": "llm-a"}
+    pointer_b = {**_pointer_only_llm_span(), "spanId": "llm-b", "traceId": "trace-2"}
+    pointer_b["startTime"] = "2026-08-17T00:00:05Z"
+    listing = _response({"spans": [pointer_a, pointer_b]})
+    loaded = _response(
+        {
+            "trace": {
+                "traceId": "trace-1",
+                "spans": [_hydrated_llm_span("trace-1", "llm-a")],
+            }
+        }
+    )
+    failure = ConnectRpcError(Code.DATA_LOSS, "content missing")
+    client, _ = _client(
+        {
+            "list_span": [listing, listing],
+            "get_trace": [loaded, failure, loaded, failure],
+        }
+    )
+    trace = Trace("session-1", _client=client)
+
+    text = trace.transcript(wait=False)
+    assert "[prompt]\nprompt llm-a" in text
+    assert "[prompt]\n(content stored externally; not loaded)" in text
+    with pytest.raises(TraceError, match="llm-b.*content missing"):
+        trace.transcript(wait=False, require_content=True)
+
+
+def test_transcript_renders_completion_of_llm_span_without_prompt() -> None:
+    span = _span_dict(
+        "llm-1",
+        **{"openinference.span.kind": "LLM", "output.value": "only a completion"},
+    )
+    client, _ = _client({"list_span": [_response({"spans": [span]})]})
+
+    text = Trace("session-1", _client=client).transcript(
+        wait=False, require_content=True
+    )
+
+    assert "[completion]\nonly a completion" in text
+    assert "[prompt]" not in text
+
+
+def test_get_spans_hydrates_only_when_include_content() -> None:
+    listing = _response({"spans": [_pointer_only_llm_span()]})
+    loaded = _response(
+        {
+            "trace": {
+                "traceId": "trace-1",
+                "spans": [_hydrated_llm_span("trace-1", "llm-1")],
+            }
+        }
+    )
+    client, connect = _client({"list_span": [listing, listing], "get_trace": [loaded]})
+    trace = Trace("session-1", _client=client)
+
+    (plain,) = trace.get_spans(wait=False)
+    assert "output.value" not in plain.attributes
+    assert [name for name, _ in connect.calls].count("get_trace") == 0
+
+    (full,) = trace.get_spans(wait=False, include_content=True)
+    assert full.attributes["output.value"] == "completion llm-1"
+    assert [name for name, _ in connect.calls].count("get_trace") == 1
+
+
 def test_transcript_marks_externalized_output_for_inline_prompt() -> None:
     client, _ = _client(
         {

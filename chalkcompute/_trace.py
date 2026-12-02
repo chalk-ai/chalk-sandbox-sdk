@@ -424,12 +424,12 @@ class Trace:
         poll_interval: float = 2.0,
         expect_min: int | None = None,
         quiet_for: float | None = None,
+        include_content: bool = False,
     ) -> list[Span]:
         """Return this session's spans, waiting for span ingest to settle.
 
-        Content that Chalk's trace writer stored in object storage is loaded
-        into ``input.value``/``output.value`` with one ``GetTrace`` call per
-        trace; if that fails, the spans are returned with their pointers.
+        Content that Chalk's trace writer stored in object storage comes back as
+        pointers unless ``include_content`` is true.
 
         Parameters
         ----------
@@ -442,6 +442,11 @@ class Trace:
             Stop after this many spans.  ``None`` returns all of them.
         wait, timeout, poll_interval, expect_min, quiet_for
             See :ref:`the settling rules <trace-waiting>` on :class:`Trace`.
+        include_content
+            Load object-stored content into ``input.value``/``output.value``
+            with one ``GetTrace`` call per trace. This never raises: a trace
+            whose content cannot be loaded is logged, and its spans keep their
+            pointers.
 
         Returns
         -------
@@ -492,7 +497,10 @@ class Trace:
             quiet_for=quiet_for,
         )
 
-        return self._hydrated(selected(spans), require_content=False)
+        result = selected(spans)
+        if include_content:
+            result = self._hydrated(result, require_content=False)
+        return result
 
     def summary(
         self,
@@ -672,9 +680,9 @@ class Trace:
             Characters kept of each prompt and of each completion.
         require_content
             Raise :class:`TraceError` if a turn's raw prompt or completion is
-            known to be unavailable or truncated, if a turn has no prompt, or
-            if stored content could not be loaded, instead of rendering its
-            omission note. The default ``llm_judge`` prompt enables this to
+            known to be unavailable or truncated, or if a turn's stored content
+            could not be loaded, instead of rendering its omission note. A turn
+            with no prompt at all renders its completion only. The default ``llm_judge`` prompt enables this to
             avoid grading incomplete content. This does not disable the
             deliberate ``max_chars_per_turn`` display limit.
         wait, timeout, poll_interval, expect_min, quiet_for
@@ -731,18 +739,28 @@ class Trace:
     def _hydrated(self, spans: list[Span], *, require_content: bool) -> list[Span]:
         """Load object-stored span content; see :meth:`TraceClient.hydrate_spans`.
 
-        A failure is raised when the caller needs complete content, and otherwise
-        logged: the spans are still returned, with their pointers unresolved.
+        Content loaded for some traces is kept when others fail. A failure is
+        raised when ``require_content`` and a turn is left without its content,
+        and otherwise logged once.
         """
-        try:
-            return self._require_client().hydrate_spans(spans)
-        except TraceError as error:
-            if require_content:
-                raise
-            _logger.warning(
-                "session %r: could not load stored span content: %s", self.id, error
-            )
-            return spans
+        failures: dict[str, TraceError] = {}
+        merged = self._require_client().hydrate_spans(spans, failures=failures)
+        if not failures:
+            return merged
+        if require_content:
+            for span in merged:
+                if _is_turn(span) and _needs_hydration(span):
+                    error = failures.get(span.trace_id)
+                    raise TraceError(
+                        f"Trace content is incomplete: span {span.span_id!r} stores "
+                        f"its content externally and it could not be loaded: {error}"
+                    ) from error
+        _logger.warning(
+            "session %r: could not load stored span content: %s",
+            self.id,
+            "; ".join(str(error) for error in failures.values()),
+        )
+        return merged
 
     def _require_client(self) -> TraceClient:
         if self._client is None:
@@ -832,12 +850,6 @@ def _transcript_content(
     span: Span, direction: str, *, max_chars: int, require_content: bool
 ) -> str | None:
     if not _has_content(span, direction):
-        if require_content and direction == "input":
-            raise TraceError(
-                f"Trace content is incomplete: input for span {span.span_id!r} "
-                "was not recorded. Cannot score the full trace. "
-                "Use transcript(require_content=False) to inspect the omission."
-            )
         return None
     attributes = span.attributes
     prefix = f"chalk.trace.{direction}."
@@ -933,15 +945,22 @@ class TraceClient:
         )
 
     @_instrumented("chalkcompute.trace.hydrate_spans")
-    def hydrate_spans(self, spans: Sequence[Span]) -> list[Span]:
+    def hydrate_spans(
+        self,
+        spans: Sequence[Span],
+        *,
+        failures: dict[str, TraceError] | None = None,
+    ) -> list[Span]:
         """Load object-stored AI span content onto ``spans``.
 
         Spans carrying ``chalk.ai.object_uri`` but no ``input.value`` or
         ``output.value`` get their content from one ``GetTrace(include_content)``
         call per distinct trace id, merged over their attributes by span id.
         Other spans are returned unchanged and need no call. The server fails the
-        call when content is missing or over its limits; that raises
-        :class:`TraceError`.
+        call when content is missing or over its limits. That trace's spans keep
+        their pointers and other traces still load; the :class:`TraceError` is
+        recorded in ``failures`` by trace id when given, and otherwise the first
+        one is raised after the rest have loaded.
         """
         trace_ids = list(
             dict.fromkeys(span.trace_id for span in spans if _needs_hydration(span))
@@ -950,17 +969,24 @@ class TraceClient:
             return list(spans)
         stub = self._connect.stub(trace_connect.TraceServiceClientSync)
         loaded: dict[tuple[str, str], Mapping[str, str]] = {}
+        errors: dict[str, TraceError] = {}
         for trace_id in trace_ids:
-            response = self._call(
-                stub.get_trace,
-                trace_pb.GetTraceRequest(trace_id=trace_id, include_content=True),
-            )
+            try:
+                response = self._call(
+                    stub.get_trace,
+                    trace_pb.GetTraceRequest(trace_id=trace_id, include_content=True),
+                )
+            except TraceError as error:
+                errors[trace_id] = error
+                continue
             if response.trace is not None:
                 for raw in response.trace.spans:
                     loaded[(raw.trace_id or trace_id, raw.span_id)] = dict(
                         raw.attributes
                     )
-        return [
+        if failures is not None:
+            failures.update(errors)
+        merged = [
             (
                 replace(
                     span,
@@ -974,6 +1000,9 @@ class TraceClient:
             )
             for span in spans
         ]
+        if errors and failures is None:
+            raise next(iter(errors.values()))
+        return merged
 
     @_instrumented("chalkcompute.trace.list_sandbox_spans")
     def list_sandbox_spans(
