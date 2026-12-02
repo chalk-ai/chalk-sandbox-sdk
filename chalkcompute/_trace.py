@@ -902,6 +902,7 @@ def _format_tool_call(
         for label in ("arguments", "result"):
             lines += [f"[{label}]", _STORED_EXTERNALLY]
         return "\n".join(lines)
+    failed = span.status_code == SpanStatusCode.ERROR
     for direction, label, limit in (
         ("input", "arguments", max_chars_per_turn),
         ("output", "result", max_chars_per_tool_result),
@@ -915,8 +916,10 @@ def _format_tool_call(
         )
         if content is not None:
             lines += [f"[{label}]", content]
-        elif direction == "output":
+        elif direction == "output" and not failed:
             lines.append("(no result recorded)")
+    if failed:
+        lines.append(f"[error] {span.status_description or 'tool call failed'}")
     return "\n".join(lines)
 
 

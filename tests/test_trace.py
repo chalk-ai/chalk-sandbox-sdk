@@ -1608,3 +1608,19 @@ def test_transcript_tool_result_gets_the_turn_content_checks() -> None:
         trace.transcript(wait=False, require_content=True)
     text = trace.transcript(wait=False, require_content=True)
     assert "[arguments]\n{}\n(no result recorded)" in text
+
+
+def test_transcript_renders_failed_tool_call_as_error() -> None:
+    failed = _tool_span("tool-1", "2026-08-17T00:00:05Z", **{"input.value": "{}"})
+    failed["status"] = {
+        "code": "CHALK_STATUS_CODE_ERROR",
+        "description": "connection timed out",
+    }
+    client, _ = _client({"list_span": [_response({"spans": [failed]})]})
+
+    text = Trace("session-1", _client=client).transcript(
+        wait=False, require_content=True
+    )
+
+    assert "[arguments]\n{}\n[error] connection timed out" in text
+    assert "(no result recorded)" not in text
