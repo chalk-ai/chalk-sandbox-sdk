@@ -321,6 +321,20 @@ image.publish("notebook-analytics")
 The notebook image picker can then select the published image. Image construction
 and reference publishing stay in SDK code rather than the notebook settings form.
 
+For a plain base with no build steps, `build()` reuses its registry URI by
+default, including when pinning volumes. To publish that base, materialize it
+through Chalk's builder explicitly:
+
+```python
+image = Image.debian_slim().build(materialize=True)
+image.publish("python-base")
+```
+
+Layered images and `Image.notebook()` already use the builder and can be
+published after `build()` without this flag. Materialization reuses cached
+artifacts; it does not force a rebuild. Published names do not retain volume
+mounts, so pass those separately when creating a workload.
+
 ### Build steps
 
 ```python

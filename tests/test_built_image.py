@@ -131,6 +131,7 @@ def test_round_trip_without_services(size_limit, volume_type):
     "change",
     [
         {"schema_version": 2},
+        {"materialized": "false"},
         {"image_uri": ""},
         {"volumes": {}},
         {"volumes": [None]},
@@ -257,7 +258,7 @@ def test_resolve_pins_ref_and_uploads(tmp_path, monkeypatch):
         image,
         poll_interval=0.5,
         timeout=600.0,
-        materialize=True,
+        materialize=False,
     )
     driver._get_volume.assert_called_once_with(
         "models", version_id=None, ref_name="released"
@@ -748,3 +749,67 @@ def test_function_and_class_images_reject_notebook_recipes():
 
     with pytest.raises(ValueError, match=r"Image.notebook\(\).*Functions or Classes"):
         _make_base_image(Image.notebook().pip_install(["pandas"]))
+
+
+@pytest.fixture
+def image_build_driver(monkeypatch):
+    driver = MagicMock()
+    driver._get_volume.return_value.version.version_id = 7
+    driver._connect.call.return_value = image_pb.GetOrBuildCustomImageResponse(
+        status="exists", image="registry/custom:materialized"
+    )
+    context = MagicMock()
+    context.__enter__.return_value = driver
+    monkeypatch.setattr(
+        _image_build.VolumeClient, "from_env", MagicMock(return_value=context)
+    )
+    return driver
+
+
+@pytest.mark.parametrize("volumes", [[], [VolumeMount("models", "/models", 7)]])
+def test_plain_build_skips_builder_and_explains_publish_requirement(
+    volumes, image_build_driver, monkeypatch
+):
+    auth = MagicMock()
+    monkeypatch.setattr(_connect, "ConnectClient", auth)
+    image = Image.base("python:3.12").build(volumes=volumes)
+    restored = Image.from_json(image.build().to_json())
+    assert restored.as_image_uri_if_possible() == "python:3.12"
+    assert restored.volumes == tuple(volumes)
+    image_build_driver._connect.call.assert_not_called()
+    with pytest.raises(ValueError, match=r"build\(materialize=True\)"):
+        restored.publish("analytics")
+    auth.assert_not_called()
+
+
+def test_materialize_promotes_plain_build_and_remains_publishable(
+    image_build_driver, image_client
+):
+    plain = Image.base("python:3.12").build()
+    built = plain.build(materialize=True)
+    restored = Image.from_json(built.build(materialize=True).to_json())
+    image_build_driver._connect.call.assert_called_once()
+    restored.publish("analytics")
+    assert (
+        image_client.call.call_args.args[1].image.value
+        == "registry/custom:materialized"
+    )
+    # Building a new snapshot does not mutate the original shortcut result.
+    with pytest.raises(ValueError, match=r"build\(materialize=True\)"):
+        plain.publish("analytics")
+
+
+@pytest.mark.parametrize(
+    "recipe",
+    [
+        Image.base("python:3.12").pip_install(["pandas"]),
+        Image.notebook(),
+    ],
+)
+def test_layered_and_notebook_builds_are_publishable_without_materialize(
+    recipe, image_build_driver, image_client
+):
+    image = recipe.build()
+    image.publish("analytics")
+    image_build_driver._connect.call.assert_called_once()
+    image_client.call.assert_called_once()

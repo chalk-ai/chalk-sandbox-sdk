@@ -113,6 +113,7 @@ class Image:
         self._lazy_local_files: set[LazyLocalFile] = set()
         self._volume_mounts: tuple[VolumeMount, ...] = ()
         self._built = False
+        self._materialized = False
 
     def publish(
         self,
@@ -126,7 +127,8 @@ class Image:
         ``name`` can include ``:tag``, or ``tag`` can be supplied separately.
         An omitted tag defaults to ``latest``. Republishing moves only this
         reference; other names and running workloads keep their images.
-        Call ``Image.build()`` first. This method never builds implicitly.
+        Call ``Image.build()`` first; plain bases require
+        ``Image.build(materialize=True)``. This method never builds implicitly.
 
         Volume mounts are workload configuration and cannot be published as
         container image content. Bake local files with ``copy=True`` and
@@ -135,6 +137,17 @@ class Image:
         name, version = normalize_image_name(name, tag)
         if not self._built:
             raise ValueError("Call Image.build() before publishing an image")
+        if not self._materialized:
+            message = (
+                "Image.build() reused the base image without materializing it. "
+                "Call image.build(materialize=True) and publish the returned image."
+            )
+            if self._volume_mounts:
+                message += (
+                    " Build the image separately from its volumes; published names "
+                    "cannot retain volume mounts."
+                )
+            raise ValueError(message)
         if self._volume_mounts:
             raise ValueError(
                 "Publishing an image with pinned volume mounts would lose its files. "
@@ -233,6 +246,7 @@ class Image:
         volumes: Iterable[tuple[str | Volume, str] | Volume | VolumeMount]
         | None = None,
         name: str | None = None,
+        materialize: bool = False,
         chalk_client: Any | None = None,
         poll_interval: float = 0.5,
         timeout: float = 600.0,
@@ -249,6 +263,12 @@ class Image:
             layout, excluding local source paths and volume file contents.
             Pass a name to share source volumes across recipes or make cleanup
             discoverable. Requires local volume files to upload.
+        materialize
+            Import a plain base image through Chalk's image builder so it can
+            be published. Defaults to False, reusing the base URI without an
+            image-build RPC. Layered and notebook recipes already use the
+            builder and are publishable without this flag. Build caching
+            still applies.
         chalk_client
             Optional client for authentication. Defaults to the environment.
         poll_interval
@@ -268,9 +288,10 @@ class Image:
 
         Notes
         -----
-        With no additional volumes, building an already built image returns
-        an equivalent copy without network calls. Authentication, polling,
-        and timeout settings only apply when a build or volume lookup is needed.
+        With no additional volumes, rebuilding an already built image returns an
+        equivalent copy without network calls unless materialize=True is needed
+        to import a plain base. Authentication, polling, and timeout settings
+        only apply when a build or volume lookup is needed.
 
         ChalkFS volumes persist independently of workers. Keep them while
         built images remain in use. Pins do not enforce runtime read-only access.
@@ -282,21 +303,28 @@ class Image:
             raise ValueError(
                 "Image.build(name=...) requires local volume files to upload"
             )
-        if self._built:
+        if self._built and (not materialize or self._materialized):
             volumes = list(volumes) if volumes is not None else []
             if not volumes:
-                return self._from_built(self._base_image, self._volume_mounts)
+                return self._from_built(
+                    self._base_image,
+                    self._volume_mounts,
+                    materialized=self._materialized,
+                )
         return build_image_snapshot(
             self,
             volumes=volumes,
             name=name,
+            materialize=materialize,
             chalk_client=chalk_client,
             poll_interval=poll_interval,
             timeout=timeout,
         )
 
     @classmethod
-    def _from_built(cls, uri: str, volumes: Iterable[VolumeMount]) -> Image:
+    def _from_built(
+        cls, uri: str, volumes: Iterable[VolumeMount], *, materialized: bool = True
+    ) -> Image:
         """Create a built image from an image URI and pinned volumes.
 
         Parameters
@@ -306,6 +334,10 @@ class Image:
         volumes
             Pinned volumes retained by the image.
 
+        materialized
+            Whether the URI is registered as a Chalk image artifact.
+            False indicates a plain registry URI returned by the build shortcut.
+
         Returns
         -------
         Image
@@ -314,6 +346,7 @@ class Image:
         image = cls.base(uri)
         image._volume_mounts = tuple(volumes)
         image._built = True
+        image._materialized = materialized
         return image
 
     def to_json(self) -> str:
@@ -343,14 +376,14 @@ class Image:
             if mount.size_limit is not None:
                 volume["size_limit"] = mount.size_limit
             volumes.append(volume)
-        return json.dumps(
-            {
-                "schema_version": 1,
-                "image_uri": self._base_image,
-                "volumes": volumes,
-            },
-            sort_keys=True,
-        )
+        data = {
+            "schema_version": 1,
+            "image_uri": self._base_image,
+            "volumes": volumes,
+        }
+        if not self._materialized:
+            data["materialized"] = False
+        return json.dumps(data, sort_keys=True)
 
     @classmethod
     def from_json(cls, value: str) -> Image:
@@ -384,6 +417,9 @@ class Image:
                 raise ValueError("image_uri must be a string")
             if not isinstance(data["volumes"], list):
                 raise ValueError("volumes must be a list")
+            materialized = data.get("materialized", True)
+            if type(materialized) is not bool:
+                raise ValueError("materialized must be a boolean")
             mounts = []
             for volume in data["volumes"]:
                 if not isinstance(volume, dict):
@@ -412,7 +448,9 @@ class Image:
                 ):
                     raise ValueError("Invalid pinned image mount")
                 mounts.append(mount)
-            return cls._from_built(data["image_uri"], merge_mounts(mounts))
+            return cls._from_built(
+                data["image_uri"], merge_mounts(mounts), materialized=materialized
+            )
         except (TypeError, KeyError) as exc:
             raise ValueError("Invalid built image spec") from exc
 
