@@ -1433,3 +1433,170 @@ def test_summary_retries_failed_completion_lookup(clock: list[float]) -> None:
     )
     assert len(connect.calls) == 5
     assert clock[0] == 2
+
+
+def _tool_span(span_id: str, start: str, **attributes: str) -> dict[str, Any]:
+    span = _span_dict(
+        span_id,
+        **{"openinference.span.kind": "TOOL", "tool.name": "search_docs", **attributes},
+    )
+    span["startTime"] = start
+    return span
+
+
+def _llm_at(span_id: str, start: str, text: str) -> dict[str, Any]:
+    span = _span_dict(
+        span_id,
+        **{
+            "openinference.span.kind": "LLM",
+            "input.value": f"prompt {text}",
+            "output.value": f"completion {text}",
+        },
+    )
+    span["startTime"] = start
+    return span
+
+
+def test_transcript_interleaves_tool_calls_with_turns() -> None:
+    spans = [
+        _llm_at("llm-2", "2026-08-17T00:00:10Z", "two"),
+        _tool_span(
+            "tool-1",
+            "2026-08-17T00:00:05Z",
+            **{"input.value": '{"q": "refund"}', "output.value": "found article 7"},
+        ),
+        _llm_at("llm-1", "2026-08-17T00:00:00Z", "one"),
+    ]
+    client, _ = _client({"list_span": [_response({"spans": spans})]})
+    text = Trace("session-1", _client=client).transcript(wait=False)
+
+    tool = (
+        "### tool call: search_docs\n[arguments]\n"
+        '{"q": "refund"}\n[result]\nfound article 7'
+    )
+    assert tool in text
+    assert (
+        text.index("### turn 1")
+        < text.index("### tool call")
+        < text.index("### turn 2")
+    )
+
+
+def test_transcript_truncates_long_tool_results() -> None:
+    spans = [
+        _llm_at("llm-1", "2026-08-17T00:00:00Z", "one"),
+        _tool_span(
+            "tool-1",
+            "2026-08-17T00:00:05Z",
+            **{"input.value": "{}", "output.value": "x" * 50},
+        ),
+    ]
+    client, _ = _client({"list_span": [_response({"spans": spans})] * 2})
+    text = Trace("session-1", _client=client).transcript(
+        wait=False, max_chars_per_tool_result=10
+    )
+    assert "[result]\n" + "x" * 10 + "\n… [40 more characters]" in text
+    with pytest.raises(ValueError, match="max_chars_per_tool_result"):
+        Trace("session-1", _client=client).transcript(
+            wait=False, max_chars_per_tool_result=0
+        )
+
+
+def test_transcript_can_exclude_tool_calls() -> None:
+    spans = [
+        _llm_at("llm-1", "2026-08-17T00:00:00Z", "one"),
+        _tool_span("tool-1", "2026-08-17T00:00:05Z", **{"input.value": "{}"}),
+    ]
+    client, _ = _client({"list_span": [_response({"spans": spans})]})
+    text = Trace("session-1", _client=client).transcript(
+        wait=False, include_tools=False
+    )
+    assert "tool call" not in text
+    assert "### turn 1" in text
+    assert "### turn 2" not in text
+
+
+def test_transcript_pointer_only_tool_span_needs_stored_content() -> None:
+    pointer = _tool_span(
+        "tool-1",
+        "2026-08-17T00:00:05Z",
+        **{"chalk.ai.object_uri": "s3://private-test-bucket/trace-1"},
+    )
+    failure = ConnectRpcError(Code.DATA_LOSS, "content missing")
+    listing = _response(
+        {"spans": [_llm_at("llm-1", "2026-08-17T00:00:00Z", "one"), pointer]}
+    )
+    client, _ = _client(
+        {"list_span": [listing, listing], "get_trace": [failure, failure]}
+    )
+    trace = Trace("session-1", _client=client)
+
+    with pytest.raises(TraceError, match="tool-1.*content missing"):
+        trace.transcript(wait=False, require_content=True)
+    text = trace.transcript(wait=False)
+    assert "### tool call: search_docs\n[arguments]\n(content stored externally" in text
+    assert "s3://" not in text
+
+
+def test_transcript_renders_loaded_pointer_only_tool_span_under_require_content() -> None:
+    pointer = _tool_span(
+        "tool-1",
+        "2026-08-17T00:00:05Z",
+        **{"chalk.ai.object_uri": "s3://private-test-bucket/trace-1"},
+    )
+    loaded = _tool_span("tool-1", "2026-08-17T00:00:05Z")  # name only, no bodies
+    client, _ = _client(
+        {
+            "list_span": [_response({"spans": [pointer]})],
+            "get_trace": [
+                _response({"trace": {"traceId": "trace-1", "spans": [loaded]}})
+            ],
+        }
+    )
+
+    text = Trace("session-1", _client=client).transcript(
+        wait=False, require_content=True
+    )
+
+    assert text.startswith("### tool call: search_docs")
+    assert "externally" not in text
+
+
+def test_transcript_waits_for_tool_spans_when_the_session_has_no_llm_turn(
+    clock: list[float],
+) -> None:
+    tool = _tool_span(
+        "tool-1",
+        "2026-08-17T00:00:05Z",
+        **{"input.value": "{}", "output.value": "found"},
+    )
+    client, _ = _client({"list_span": [_response({"spans": [tool]})] * 3})
+
+    text = Trace("session-1", _client=client).transcript(
+        quiet_for=0, timeout=60, poll_interval=1
+    )
+
+    assert "### tool call: search_docs" in text
+    assert clock[0] < 60
+
+
+def test_transcript_tool_result_gets_the_turn_content_checks() -> None:
+    truncated = _tool_span(
+        "tool-1",
+        "2026-08-17T00:00:05Z",
+        **{
+            "input.value": "{}",
+            "output.value": "partial",
+            "chalk.trace.output.truncation": '{"raw_content":{"reason":"too_big"}}',
+        },
+    )
+    missing = _tool_span("tool-2", "2026-08-17T00:00:06Z", **{"input.value": "{}"})
+    client, _ = _client(
+        {"list_span": [_response({"spans": [truncated]}), _response({"spans": [missing]})] * 2}
+    )
+    trace = Trace("session-1", _client=client)
+
+    with pytest.raises(TraceError, match="output for span 'tool-1'"):
+        trace.transcript(wait=False, require_content=True)
+    text = trace.transcript(wait=False, require_content=True)
+    assert "[arguments]\n{}\n(no result recorded)" in text
