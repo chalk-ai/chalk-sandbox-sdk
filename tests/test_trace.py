@@ -1624,3 +1624,69 @@ def test_transcript_renders_failed_tool_call_as_error() -> None:
 
     assert "[arguments]\n{}\n[error] connection timed out" in text
     assert "(no result recorded)" not in text
+
+
+def test_transcript_hydrates_stored_turns_and_tool_calls_in_order() -> None:
+    pointer = {
+        "chalk.ai.object_uri": "s3://private-test-bucket/trace-1",
+        "chalk.ai.content_offset": "0",
+        "chalk.ai.content_length": "42",
+    }
+
+    def llm(span_id: str, start: str, **attributes: str) -> dict[str, Any]:
+        span = _span_dict(span_id, **{"openinference.span.kind": "LLM", **attributes})
+        span["startTime"] = start
+        return span
+
+    listed = [
+        llm("llm-2", "2026-08-17T00:00:10Z", **pointer),
+        _tool_span("tool-1", "2026-08-17T00:00:05Z", **pointer),
+        llm("llm-1", "2026-08-17T00:00:00Z", **pointer),
+    ]
+    loaded = [
+        llm(
+            "llm-1",
+            "2026-08-17T00:00:00Z",
+            **pointer,
+            **{
+                "input.value": "stored prompt one",
+                "output.value": "stored completion one",
+            },
+        ),
+        _tool_span(
+            "tool-1",
+            "2026-08-17T00:00:05Z",
+            **pointer,
+            **{"input.value": '{"q": "refund"}', "output.value": "stored result"},
+        ),
+        llm(
+            "llm-2",
+            "2026-08-17T00:00:10Z",
+            **pointer,
+            **{
+                "input.value": "stored prompt two",
+                "output.value": "stored completion two",
+            },
+        ),
+    ]
+    client, _ = _client(
+        {
+            "list_span": [_response({"spans": listed})],
+            "get_trace": [
+                _response({"trace": {"traceId": "trace-1", "spans": loaded}})
+            ],
+        }
+    )
+
+    text = Trace("session-1", _client=client).transcript(
+        wait=False, require_content=True
+    )
+
+    one = text.index("[completion]\nstored completion one")
+    tool = text.index(
+        '### tool call: search_docs\n[arguments]\n{"q": "refund"}\n'
+        "[result]\nstored result"
+    )
+    two = text.index("[prompt]\nstored prompt two")
+    assert one < tool < two
+    assert "s3://" not in text
