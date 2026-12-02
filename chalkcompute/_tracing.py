@@ -766,6 +766,15 @@ def _instrumented(name: str) -> Callable[[F], F]:
     return decorator
 
 
+def _start_sandbox_exec_span(sandbox_id: str | None) -> Any:
+    if _is_remote_tracing_off() or not _has_tracing_intent():
+        return None
+    return get_tracer().start_span(
+        "chalkcompute.sandbox.exec",
+        attributes={"sandbox.id": sandbox_id} if sandbox_id else {},
+    )
+
+
 def _set_sandbox_span_id(sandbox_id: str | None) -> None:
     """Record the target identity without enabling tracing or capturing payloads."""
     if not sandbox_id or _is_remote_tracing_off() or not _has_tracing_intent():
