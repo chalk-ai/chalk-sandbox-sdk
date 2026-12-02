@@ -474,6 +474,26 @@ def test_sandbox_snapshot_from_id_and_list_snapshots() -> None:
 def test_sandbox_suspend_and_restore_refresh_info() -> None:
     client = SandboxClient()
     stub = MagicMock()
+    snapshot_stub = MagicMock()
+    client._snapshot_stub = snapshot_stub  # type: ignore[assignment]
+    snapshot_stub.start_sandbox_snapshot.return_value = (
+        snapshot_pb.StartSandboxSnapshotResponse(
+            snapshot=snapshot_pb.SandboxSnapshot(
+                id="suspension-1",
+                sandbox_id="sandbox-123",
+                status=snapshot_pb.SandboxSnapshotStatus.PENDING,
+            ),
+        )
+    )
+    snapshot_stub.get_sandbox_snapshot.return_value = (
+        snapshot_pb.GetSandboxSnapshotResponse(
+            snapshot=snapshot_pb.SandboxSnapshot(
+                id="suspension-1",
+                sandbox_id="sandbox-123",
+                status=snapshot_pb.SandboxSnapshotStatus.COMPLETED,
+            ),
+        )
+    )
     stub.get_sandbox.side_effect = [
         pb.GetSandboxResponse(
             sandbox=pb.SandboxInfo(
@@ -498,8 +518,15 @@ def test_sandbox_suspend_and_restore_refresh_info() -> None:
     sandbox.restore()
 
     assert sandbox.info is not None and sandbox.info.status == "running"
-    stub.suspend_sandbox.assert_called_once_with(
-        pb.SuspendSandboxRequest(id="sandbox-123"), headers=client._headers
+    stub.suspend_sandbox.assert_not_called()
+    request = snapshot_stub.start_sandbox_snapshot.call_args.args[0]
+    assert request.sandbox_id == "sandbox-123"
+    assert request.idempotency_key
+    assert request.leave_running is False
+    snapshot_stub.get_sandbox_snapshot.assert_called_once()
+    assert (
+        snapshot_stub.get_sandbox_snapshot.call_args.args[0].snapshot_id
+        == "suspension-1"
     )
     stub.resume_sandbox.assert_called_once_with(
         pb.ResumeSandboxRequest(id="sandbox-123"), headers=client._headers
