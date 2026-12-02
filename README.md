@@ -294,15 +294,21 @@ Build images explicitly and publish one reference at a time. A missing tag
 means `latest`; publishing a version does not also update `latest`.
 
 ```python
-from chalkcompute import Image, Sandbox
+from chalkcompute import Image, SandboxClient
 
 image = Image.debian_slim().pip_install(["pandas"]).build()
 image.publish("analytics")                  # analytics:latest
 image.publish("analytics:v1")               # analytics:v1
 
-sandbox = Sandbox(image=Image.from_name("analytics:v1")).run()
+with SandboxClient() as client:
+    sandbox = client.create(image=Image.from_name("analytics:v1"))
 Image.unpublish("analytics:v1")             # keeps the image and running sandbox
 ```
+
+`Image.from_name()` performs one lookup in the caller's active environment and
+returns a pinned image. The create call sends that concrete image reference;
+moving the name later does not change it. Plain strings such as
+`image="python:3.12"` or `image="analytics:stable"` remain registry references.
 
 Each name is unique within the active environment. Republishing moves only that
 reference; other references remain unchanged. Unpublishing removes the reference
