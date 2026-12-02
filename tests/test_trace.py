@@ -1538,7 +1538,9 @@ def test_transcript_pointer_only_tool_span_needs_stored_content() -> None:
     assert "s3://" not in text
 
 
-def test_transcript_renders_loaded_pointer_only_tool_span_under_require_content() -> None:
+def test_transcript_renders_loaded_pointer_only_tool_span_under_require_content() -> (
+    None
+):
     pointer = _tool_span(
         "tool-1",
         "2026-08-17T00:00:05Z",
@@ -1592,7 +1594,13 @@ def test_transcript_tool_result_gets_the_turn_content_checks() -> None:
     )
     missing = _tool_span("tool-2", "2026-08-17T00:00:06Z", **{"input.value": "{}"})
     client, _ = _client(
-        {"list_span": [_response({"spans": [truncated]}), _response({"spans": [missing]})] * 2}
+        {
+            "list_span": [
+                _response({"spans": [truncated]}),
+                _response({"spans": [missing]}),
+            ]
+            * 2
+        }
     )
     trace = Trace("session-1", _client=client)
 

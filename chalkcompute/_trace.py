@@ -708,7 +708,8 @@ class Trace:
         wait, timeout, poll_interval, expect_min, quiet_for
             See :ref:`the settling rules <trace-waiting>` on :class:`Trace`.
             The wait settles on the whole session but needs a turn: it holds
-            until at least one LLM turn is there and the session's span count
+            until at least one LLM turn (or, with include_tools, one
+            tool call) is there and the session's span count
             -- every span, not only the turns -- stays steady, so a turn that
             is still being ingested is never mistaken for none, the root span
             that lands before any turn cannot end the wait early, and a tool
