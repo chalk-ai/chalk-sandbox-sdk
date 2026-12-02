@@ -700,21 +700,6 @@ def test_publish_closes_client_when_rpc_fails(image_client):
     image_client.close.assert_called_once()
 
 
-def test_explicit_build_materializes_plain_base_image():
-    client = MagicMock()
-    client.call.return_value = image_pb.GetOrBuildCustomImageResponse(
-        status="exists", image="registry/custom:built"
-    )
-    assert (
-        _connect.build_image(client, Image.base("python:3.12"), materialize=True)
-        == "registry/custom:built"
-    )
-    assert client.call.call_count == 1
-    method, request = client.call.call_args.args
-    assert method == client.stub.return_value.get_or_build_custom_image
-    assert request.image_spec.base_image == "python:3.12"
-
-
 def test_runtime_plain_image_keeps_direct_reference():
     client = MagicMock()
     assert _connect.build_image(client, Image.base("python:3.12")) == "python:3.12"
@@ -789,6 +774,8 @@ def test_materialize_promotes_plain_build_and_remains_publishable(
     built = plain.build(materialize=True)
     restored = Image.from_json(built.build(materialize=True).to_json())
     image_build_driver._connect.call.assert_called_once()
+    request = image_build_driver._connect.call.call_args.args[1]
+    assert request.image_spec.base_image == "python:3.12"
     restored.publish("analytics")
     assert (
         image_client.call.call_args.args[1].image.value
