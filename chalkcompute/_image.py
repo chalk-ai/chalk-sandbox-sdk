@@ -160,11 +160,10 @@ class Image:
         try:
             stub = client.stub(service_connect.CustomImageServiceClientSync)
             client.call(
-                stub.publish_custom_image,
-                pb.PublishCustomImageRequest(
+                stub.publish_image_tag,
+                pb.PublishImageTagRequest(
                     image=Oneof("image_ref", self._base_image),
-                    name=name,
-                    tag=version,
+                    name=f"{name}:{version}",
                 ),
             )
         finally:
@@ -194,7 +193,7 @@ class Image:
             response = client.call(
                 stub.get_custom_image_build,
                 pb.GetCustomImageBuildRequest(
-                    identifier=Oneof("name", name), tag=version
+                    identifier=Oneof("published_name", f"{name}:{version}")
                 ),
             )
         finally:
@@ -214,17 +213,31 @@ class Image:
 
         Accepts an inline or separate tag; defaults to latest. Existing
         workloads and other references to the same image are unchanged.
+        The reference is resolved first and removed only if it still points
+        to the same image; concurrent republishing causes an error.
         """
         name, version = normalize_image_name(name, tag)
-        from chalkcompute._connect import ConnectClient
+        from chalkcompute._connect import ConnectClient, ConnectError
         from chalkcompute._gen.chalk.sandbox.v1 import service_connect
 
         client = ConnectClient(chalk_client=chalk_client)
         try:
             stub = client.stub(service_connect.CustomImageServiceClientSync)
+            reference = f"{name}:{version}"
+            response = client.call(
+                stub.get_custom_image_build,
+                pb.GetCustomImageBuildRequest(
+                    identifier=Oneof("published_name", reference)
+                ),
+            )
+            if response.build is None or not response.build.content_hash:
+                raise ConnectError("Named image response has no content hash")
             client.call(
-                stub.unpublish_custom_image,
-                pb.UnpublishCustomImageRequest(name=name, tag=version),
+                stub.remove_image_tag,
+                pb.RemoveImageTagRequest(
+                    name=reference,
+                    expected_content_hash=response.build.content_hash,
+                ),
             )
         finally:
             client.close()

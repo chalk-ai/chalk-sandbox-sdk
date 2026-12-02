@@ -1,3 +1,4 @@
+- Guard unpublishing against concurrent reference changes using the resolved content hash.
 - Add Image.publish(), Image.from_name(), and Image.unpublish() for individual environment-local image references with inline or separate version tags and a default latest tag.
 - Add Image.notebook() to build and publish images using the server-selected Chalk notebook runtime.
 - Preserve plain-base build shortcuts by default, add build(materialize=True) for publishing, and explain missing materialization in publish errors.

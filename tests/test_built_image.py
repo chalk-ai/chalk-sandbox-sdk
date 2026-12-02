@@ -628,9 +628,8 @@ def test_publish_built_image(name, tag, expected, image_client):
     image = built_image("registry/image:pinned")
     assert image.publish(name, tag=tag) is None
     method, request = image_client.call.call_args.args
-    assert method == image_client.stub.return_value.publish_custom_image
-    assert request.name == "analytics"
-    assert request.tag == expected
+    assert method == image_client.stub.return_value.publish_image_tag
+    assert request.name == f"analytics:{expected}"
     assert request.image.field == "image_ref"
     assert request.image.value == "registry/image:pinned"
     image_client.close.assert_called_once()
@@ -662,18 +661,34 @@ def test_from_name_returns_pinned_image(image_client):
     assert image.as_image_uri_if_possible() == "registry/image:pinned"
     method, request = image_client.call.call_args.args
     assert method == image_client.stub.return_value.get_custom_image_build
-    assert request.identifier.field == "name"
-    assert request.identifier.value == "analytics"
-    assert request.tag == "latest"
+    assert request.identifier.field == "published_name"
+    assert request.identifier.value == "analytics:latest"
     image_client.close.assert_called_once()
 
 
-def test_unpublish_deletes_only_name(image_client):
-    Image.unpublish("analytics", tag="v1")
-    method, request = image_client.call.call_args.args
-    assert method == image_client.stub.return_value.unpublish_custom_image
-    assert request.name == "analytics"
-    assert request.tag == "v1"
+@pytest.mark.parametrize("moved", [False, True])
+def test_unpublish_removes_only_the_resolved_image_reference(moved, image_client):
+    resolved = image_pb.GetCustomImageBuildResponse(
+        build=image_pb.CustomImageBuildSummary(content_hash="original-hash")
+    )
+    image_client.call.side_effect = [
+        resolved,
+        _connect.ConnectError("reference changed")
+        if moved
+        else image_pb.RemoveImageTagResponse(),
+    ]
+    if moved:
+        with pytest.raises(_connect.ConnectError, match="reference changed"):
+            Image.unpublish("analytics", tag="v1")
+    else:
+        assert Image.unpublish("analytics", tag="v1") is None
+    lookup, removal = image_client.call.call_args_list
+    assert lookup.args[0] == image_client.stub.return_value.get_custom_image_build
+    assert lookup.args[1].identifier.field == "published_name"
+    assert lookup.args[1].identifier.value == "analytics:v1"
+    assert removal.args[0] == image_client.stub.return_value.remove_image_tag
+    assert removal.args[1].name == "analytics:v1"
+    assert removal.args[1].expected_content_hash == "original-hash"
     image_client.close.assert_called_once()
 
 

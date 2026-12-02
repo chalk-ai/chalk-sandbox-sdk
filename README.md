@@ -306,7 +306,9 @@ Image.unpublish("analytics", tag="v1")      # keeps the image and running sandbo
 ```
 
 Each name is unique within the active environment. Republishing moves only that
-reference; other references remain unchanged. Name lookup never builds images.
+reference; other references remain unchanged. Unpublishing removes the reference
+only if it still points to the image resolved at the start of the call, so a
+concurrent republish raises an error. Name lookup never builds images.
 Publishing requires a built image and never builds implicitly. Images carrying
 pinned volume mounts cannot be published as container image content; bake local
 files with `copy=True` and attach volumes when creating a workload instead.
