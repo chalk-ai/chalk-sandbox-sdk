@@ -30,6 +30,8 @@ from tests._fakes import FakeMethod, StubbedConnectClient
 def _response(payload: Mapping[str, Any]) -> Any:
     if "spans" in payload:
         message_type = trace_pb.ListSpanResponse
+    elif "trace" in payload:
+        message_type = trace_pb.GetTraceResponse
     elif "sessions" in payload:
         message_type = trace_pb.SearchSessionsResponse
     elif "traceSummaries" in payload:
@@ -251,6 +253,66 @@ def test_transcript_keeps_externalized_turns(
     assert "no LLM turns" not in text
     assert clock[0] == 30
     assert len(connect.calls) == 16
+
+
+def _pointer_only_llm_span() -> dict[str, Any]:
+    """An LLM span as ListSpan returns it: pointers to stored content, no bodies."""
+    return _span_dict(
+        "llm-1",
+        **{
+            "openinference.span.kind": "LLM",
+            "chalk.ai.object_uri": "s3://private-test-bucket/trace-1",
+            "chalk.ai.content_offset": "0",
+            "chalk.ai.content_length": "42",
+        },
+    )
+
+
+def test_transcript_hydrates_object_stored_turns() -> None:
+    hydrated = {
+        **_pointer_only_llm_span(),
+        "attributes": {
+            **_pointer_only_llm_span()["attributes"],
+            "input.value": "stored prompt",
+            "output.value": "stored completion",
+        },
+    }
+    client, connect = _client(
+        {
+            "list_span": [_response({"spans": [_pointer_only_llm_span()]})],
+            "get_trace": [
+                _response({"trace": {"traceId": "trace-1", "spans": [hydrated]}})
+            ],
+        }
+    )
+    trace = Trace("session-1", _client=client)
+
+    text = trace.transcript(wait=False, require_content=True)
+
+    assert "[prompt]\nstored prompt" in text
+    assert "[completion]\nstored completion" in text
+    assert "s3://" not in text
+    get_trace = [request for name, request in connect.calls if name == "get_trace"]
+    assert [(r.trace_id, r.include_content) for r in get_trace] == [("trace-1", True)]
+
+
+def test_transcript_fails_loudly_when_stored_content_cannot_be_loaded() -> None:
+    failure = ConnectRpcError(Code.DATA_LOSS, "content missing")
+    client, _ = _client(
+        {
+            "list_span": [_response({"spans": [_pointer_only_llm_span()]})] * 2,
+            "get_trace": [failure, failure],
+        }
+    )
+    trace = Trace("session-1", _client=client)
+
+    with pytest.raises(TraceError, match="content missing"):
+        trace.transcript(wait=False, require_content=True)
+    # Without require_content the turn still renders, with a placeholder.
+    text = trace.transcript(wait=False)
+    assert "### turn 1" in text
+    assert "[prompt]\n(content stored externally; not loaded)" in text
+    assert "s3://" not in text
 
 
 def test_transcript_marks_externalized_output_for_inline_prompt() -> None:

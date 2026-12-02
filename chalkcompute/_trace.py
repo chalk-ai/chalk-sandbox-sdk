@@ -39,7 +39,7 @@ import math
 import os
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from enum import Enum
@@ -74,7 +74,12 @@ _CONTENT_METADATA = ("content_uri", "content_bytes", "upload_omitted", "truncati
 # OpenInference names shared by chalk-router and instrumentations.
 _MODEL_NAME_ATTRIBUTE = "llm.model_name"
 _TOKEN_TOTAL_ATTRIBUTE = "llm.token_count.total"
+_STORED_EXTERNALLY = "(content stored externally; not loaded)"
 _NO_TURNS_NOTE = "(no LLM turns were recorded in this session)"
+_SPAN_KIND_ATTRIBUTE = "openinference.span.kind"
+# Chalk's trace writer stores AI span bodies in object storage and leaves only
+# a pointer (with offset/length/checksum) on the indexed span.
+_OBJECT_URI_ATTRIBUTE = "chalk.ai.object_uri"
 
 
 class TraceError(Exception):
@@ -422,6 +427,10 @@ class Trace:
     ) -> list[Span]:
         """Return this session's spans, waiting for span ingest to settle.
 
+        Content that Chalk's trace writer stored in object storage is loaded
+        into ``input.value``/``output.value`` with one ``GetTrace`` call per
+        trace; if that fails, the spans are returned with their pointers.
+
         Parameters
         ----------
         operation_name
@@ -483,7 +492,7 @@ class Trace:
             quiet_for=quiet_for,
         )
 
-        return selected(spans)
+        return self._hydrated(selected(spans), require_content=False)
 
     def summary(
         self,
@@ -640,11 +649,14 @@ class Trace:
     ) -> str:
         """Render this session's LLM turns as text, oldest first.
 
-        A turn is a span carrying the OpenInference ``input.value`` attribute
-        (the prompt) or Chalk's input-content metadata; ``output.value`` is its
-        completion, when the span has one. Externally stored or omitted content
-        renders as an explicit note: it is not an absent turn. Content URIs are
-        neither fetched nor included in the text. Each turn is headed by the
+        A turn is an LLM span (``openinference.span.kind`` of ``LLM``) or a span
+        carrying the OpenInference ``input.value`` attribute (the prompt) or
+        Chalk's input-content metadata; ``output.value`` is its completion, when
+        the span has one. Content Chalk's trace writer stored in object storage
+        is loaded first, with one ``GetTrace(include_content)`` call per trace.
+        Content that still cannot be loaded, or was omitted, renders as an
+        explicit note: it is not an absent turn. Content URIs are not included
+        in the text. Each turn is headed by the
         model and its token total. Prompts keep their *last*
         ``max_chars_per_turn`` characters and completions their
         *first*, so truncation preserves the newest context the model saw and
@@ -660,7 +672,8 @@ class Trace:
             Characters kept of each prompt and of each completion.
         require_content
             Raise :class:`TraceError` if a turn's raw prompt or completion is
-            known to be unavailable or truncated, instead of rendering its
+            known to be unavailable or truncated, if a turn has no prompt, or
+            if stored content could not be loaded, instead of rendering its
             omission note. The default ``llm_judge`` prompt enables this to
             avoid grading incomplete content. This does not disable the
             deliberate ``max_chars_per_turn`` display limit.
@@ -708,11 +721,28 @@ class Trace:
             if not _span_counts_match(latest):
                 raise wait_error
             spans = []
+        spans = self._hydrated(spans, require_content=require_content)
         return _format_transcript(
             spans,
             max_chars_per_turn=max_chars_per_turn,
             require_content=require_content,
         )
+
+    def _hydrated(self, spans: list[Span], *, require_content: bool) -> list[Span]:
+        """Load object-stored span content; see :meth:`TraceClient.hydrate_spans`.
+
+        A failure is raised when the caller needs complete content, and otherwise
+        logged: the spans are still returned, with their pointers unresolved.
+        """
+        try:
+            return self._require_client().hydrate_spans(spans)
+        except TraceError as error:
+            if require_content:
+                raise
+            _logger.warning(
+                "session %r: could not load stored span content: %s", self.id, error
+            )
+            return spans
 
     def _require_client(self) -> TraceClient:
         if self._client is None:
@@ -729,7 +759,7 @@ def _format_transcript(
     if max_chars_per_turn <= 0:
         raise ValueError("max_chars_per_turn must be positive")
     turns = sorted(
-        (span for span in spans if _has_content(span, "input")),
+        (span for span in spans if _is_turn(span)),
         # Spans without a start time sort last, in the order they arrived.
         key=lambda span: (
             span.start_time is None,
@@ -745,6 +775,17 @@ def _format_transcript(
         heading = f"### turn {index} ({model}"
         heading += f", {tokens:,} tokens)" if tokens is not None else ")"
         lines = [heading]
+        if _needs_hydration(span):
+            if require_content:
+                raise TraceError(
+                    f"Trace content is incomplete: span {span.span_id!r} stores its "
+                    "prompt and completion externally and they could not be loaded. "
+                    "Cannot score the full trace."
+                )
+            for label in ("prompt", "completion"):
+                lines += [f"[{label}]", _STORED_EXTERNALLY]
+            parts.append("\n".join(lines))
+            continue
         for direction, label in (("input", "prompt"), ("output", "completion")):
             content = _transcript_content(
                 span,
@@ -759,8 +800,25 @@ def _format_transcript(
 
 
 def _count_turns(spans: Sequence[Span]) -> int:
-    """How many of ``spans`` a transcript renders: those carrying a prompt."""
-    return sum(1 for span in spans if _has_content(span, "input"))
+    """How many of ``spans`` a transcript renders: the LLM turns."""
+    return sum(1 for span in spans if _is_turn(span))
+
+
+def _is_turn(span: Span) -> bool:
+    """An LLM span, or one with prompt evidence from a producer without span kinds."""
+    return span.attributes.get(_SPAN_KIND_ATTRIBUTE) == "LLM" or _has_content(
+        span, "input"
+    )
+
+
+def _needs_hydration(span: Span) -> bool:
+    """A pointer to stored content with no body loaded for either direction."""
+    attributes = span.attributes
+    return (
+        _OBJECT_URI_ATTRIBUTE in attributes
+        and "input.value" not in attributes
+        and "output.value" not in attributes
+    )
 
 
 def _has_content(span: Span, direction: str) -> bool:
@@ -774,6 +832,12 @@ def _transcript_content(
     span: Span, direction: str, *, max_chars: int, require_content: bool
 ) -> str | None:
     if not _has_content(span, direction):
+        if require_content and direction == "input":
+            raise TraceError(
+                f"Trace content is incomplete: input for span {span.span_id!r} "
+                "was not recorded. Cannot score the full trace. "
+                "Use transcript(require_content=False) to inspect the omission."
+            )
         return None
     attributes = span.attributes
     prefix = f"chalk.trace.{direction}."
@@ -800,7 +864,7 @@ def _transcript_content(
         keep = _keep_tail if direction == "input" else _keep_head
         content = keep(value, max_chars)
     elif f"{prefix}content_uri" in attributes:
-        content = "(content stored externally; not loaded)"
+        content = _STORED_EXTERNALLY
     elif f"{prefix}upload_omitted" in attributes:
         content = "(content unavailable; upload omitted)"
     else:
@@ -867,6 +931,49 @@ class TraceClient:
             attribute_filters=attribute_filters,
             limit=limit,
         )
+
+    @_instrumented("chalkcompute.trace.hydrate_spans")
+    def hydrate_spans(self, spans: Sequence[Span]) -> list[Span]:
+        """Load object-stored AI span content onto ``spans``.
+
+        Spans carrying ``chalk.ai.object_uri`` but no ``input.value`` or
+        ``output.value`` get their content from one ``GetTrace(include_content)``
+        call per distinct trace id, merged over their attributes by span id.
+        Other spans are returned unchanged and need no call. The server fails the
+        call when content is missing or over its limits; that raises
+        :class:`TraceError`.
+        """
+        trace_ids = list(
+            dict.fromkeys(span.trace_id for span in spans if _needs_hydration(span))
+        )
+        if not trace_ids:
+            return list(spans)
+        stub = self._connect.stub(trace_connect.TraceServiceClientSync)
+        loaded: dict[tuple[str, str], Mapping[str, str]] = {}
+        for trace_id in trace_ids:
+            response = self._call(
+                stub.get_trace,
+                trace_pb.GetTraceRequest(trace_id=trace_id, include_content=True),
+            )
+            if response.trace is not None:
+                for raw in response.trace.spans:
+                    loaded[(raw.trace_id or trace_id, raw.span_id)] = dict(
+                        raw.attributes
+                    )
+        return [
+            (
+                replace(
+                    span,
+                    attributes={
+                        **span.attributes,
+                        **loaded[(span.trace_id, span.span_id)],
+                    },
+                )
+                if _needs_hydration(span) and (span.trace_id, span.span_id) in loaded
+                else span
+            )
+            for span in spans
+        ]
 
     @_instrumented("chalkcompute.trace.list_sandbox_spans")
     def list_sandbox_spans(
