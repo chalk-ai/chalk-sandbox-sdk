@@ -296,6 +296,30 @@ def test_transcript_hydrates_object_stored_turns() -> None:
     assert [(r.trace_id, r.include_content) for r in get_trace] == [("trace-1", True)]
 
 
+def test_transcript_renders_loaded_tool_call_turn_without_bodies() -> None:
+    loaded = _pointer_only_llm_span()
+    loaded["attributes"] = {
+        **loaded["attributes"],
+        "llm.finish_reason": "tool_calls",
+        "tool_call.count": "1",
+    }
+    client, _ = _client(
+        {
+            "list_span": [_response({"spans": [_pointer_only_llm_span()]})],
+            "get_trace": [
+                _response({"trace": {"traceId": "trace-1", "spans": [loaded]}})
+            ],
+        }
+    )
+
+    text = Trace("session-1", _client=client).transcript(
+        wait=False, require_content=True
+    )
+
+    assert "### turn 1" in text
+    assert "(no prompt or completion recorded)" in text
+
+
 def test_transcript_fails_loudly_when_stored_content_cannot_be_loaded() -> None:
     failure = ConnectRpcError(Code.DATA_LOSS, "content missing")
     client, _ = _client(

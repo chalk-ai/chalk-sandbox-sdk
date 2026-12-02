@@ -38,7 +38,7 @@ import logging
 import math
 import os
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -499,7 +499,7 @@ class Trace:
 
         result = selected(spans)
         if include_content:
-            result = self._hydrated(result, require_content=False)
+            result, _ = self._hydrated(result, require_content=False)
         return result
 
     def summary(
@@ -729,27 +729,34 @@ class Trace:
             if not _span_counts_match(latest):
                 raise wait_error
             spans = []
-        spans = self._hydrated(spans, require_content=require_content)
+        spans, unloaded = self._hydrated(spans, require_content=require_content)
         return _format_transcript(
             spans,
             max_chars_per_turn=max_chars_per_turn,
             require_content=require_content,
+            unloaded=unloaded,
         )
 
-    def _hydrated(self, spans: list[Span], *, require_content: bool) -> list[Span]:
+    def _hydrated(
+        self, spans: list[Span], *, require_content: bool
+    ) -> tuple[list[Span], set[tuple[str, str]]]:
         """Load object-stored span content; see :meth:`TraceClient.hydrate_spans`.
 
         Content loaded for some traces is kept when others fail. A failure is
         raised when ``require_content`` and a turn is left without its content,
-        and otherwise logged once.
+        and otherwise logged once. Also returns the ``(trace_id, span_id)`` of
+        spans whose pointer no successful call resolved.
         """
         failures: dict[str, TraceError] = {}
-        merged = self._require_client().hydrate_spans(spans, failures=failures)
+        unloaded: set[tuple[str, str]] = set()
+        merged = self._require_client().hydrate_spans(
+            spans, failures=failures, unloaded=unloaded
+        )
         if not failures:
-            return merged
+            return merged, unloaded
         if require_content:
             for span in merged:
-                if _is_turn(span) and _needs_hydration(span):
+                if _is_turn(span) and (span.trace_id, span.span_id) in unloaded:
                     error = failures.get(span.trace_id)
                     raise TraceError(
                         f"Trace content is incomplete: span {span.span_id!r} stores "
@@ -760,7 +767,7 @@ class Trace:
             self.id,
             "; ".join(str(error) for error in failures.values()),
         )
-        return merged
+        return merged, unloaded
 
     def _require_client(self) -> TraceClient:
         if self._client is None:
@@ -771,9 +778,17 @@ class Trace:
 
 
 def _format_transcript(
-    spans: Sequence[Span], *, max_chars_per_turn: int, require_content: bool = False
+    spans: Sequence[Span],
+    *,
+    max_chars_per_turn: int,
+    require_content: bool = False,
+    unloaded: Collection[tuple[str, str]] = (),
 ) -> str:
-    """Render the LLM turns among ``spans``; see :meth:`Trace.transcript`."""
+    """Render the LLM turns among ``spans``; see :meth:`Trace.transcript`.
+
+    ``unloaded`` holds the ``(trace_id, span_id)`` of spans whose stored content
+    could not be loaded. A loaded span without bodies is simply empty.
+    """
     if max_chars_per_turn <= 0:
         raise ValueError("max_chars_per_turn must be positive")
     turns = sorted(
@@ -793,7 +808,7 @@ def _format_transcript(
         heading = f"### turn {index} ({model}"
         heading += f", {tokens:,} tokens)" if tokens is not None else ")"
         lines = [heading]
-        if _needs_hydration(span):
+        if (span.trace_id, span.span_id) in unloaded:
             if require_content:
                 raise TraceError(
                     f"Trace content is incomplete: span {span.span_id!r} stores its "
@@ -813,6 +828,8 @@ def _format_transcript(
             )
             if content is not None:
                 lines += [f"[{label}]", content]
+        if len(lines) == 1:
+            lines.append("(no prompt or completion recorded)")
         parts.append("\n".join(lines))
     return "\n\n".join(parts)
 
@@ -950,6 +967,7 @@ class TraceClient:
         spans: Sequence[Span],
         *,
         failures: dict[str, TraceError] | None = None,
+        unloaded: set[tuple[str, str]] | None = None,
     ) -> list[Span]:
         """Load object-stored AI span content onto ``spans``.
 
@@ -960,7 +978,9 @@ class TraceClient:
         call when content is missing or over its limits. That trace's spans keep
         their pointers and other traces still load; the :class:`TraceError` is
         recorded in ``failures`` by trace id when given, and otherwise the first
-        one is raised after the rest have loaded.
+        one is raised after the rest have loaded. ``unloaded``, when given,
+        receives the ``(trace_id, span_id)`` of each pointer span that no
+        successful call returned.
         """
         trace_ids = list(
             dict.fromkeys(span.trace_id for span in spans if _needs_hydration(span))
@@ -986,6 +1006,13 @@ class TraceClient:
                     )
         if failures is not None:
             failures.update(errors)
+        if unloaded is not None:
+            unloaded.update(
+                (span.trace_id, span.span_id)
+                for span in spans
+                if _needs_hydration(span)
+                and (span.trace_id, span.span_id) not in loaded
+            )
         merged = [
             (
                 replace(
