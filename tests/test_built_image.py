@@ -617,16 +617,15 @@ def image_client(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "name,tag,expected",
+    "name,expected",
     [
-        ("analytics", None, "latest"),
-        ("analytics:v1", None, "v1"),
-        ("analytics", "v1", "v1"),
+        ("analytics", "latest"),
+        ("analytics:v1", "v1"),
     ],
 )
-def test_publish_built_image(name, tag, expected, image_client):
+def test_publish_built_image(name, expected, image_client):
     image = built_image("registry/image:pinned")
-    assert image.publish(name, tag=tag) is None
+    assert image.publish(name) is None
     method, request = image_client.call.call_args.args
     assert method == image_client.stub.return_value.publish_image_tag
     assert request.name == f"analytics:{expected}"
@@ -679,9 +678,9 @@ def test_unpublish_removes_only_the_resolved_image_reference(moved, image_client
     ]
     if moved:
         with pytest.raises(_connect.ConnectError, match="reference changed"):
-            Image.unpublish("analytics", tag="v1")
+            Image.unpublish("analytics:v1")
     else:
-        assert Image.unpublish("analytics", tag="v1") is None
+        assert Image.unpublish("analytics:v1") is None
     lookup, removal = image_client.call.call_args_list
     assert lookup.args[0] == image_client.stub.return_value.get_custom_image_build
     assert lookup.args[1].identifier.field == "published_name"
@@ -695,9 +694,9 @@ def test_unpublish_removes_only_the_resolved_image_reference(moved, image_client
 @pytest.mark.parametrize(
     "operation",
     [
-        lambda: built_image("registry/image:pinned").publish("analytics:v1", tag="v2"),
+        lambda: built_image("registry/image:pinned").publish(":v1"),
         lambda: Image.from_name("analytics:"),
-        lambda: Image.unpublish("analytics:v1", tag="v1"),
+        lambda: Image.unpublish("analytics:v1:extra"),
     ],
 )
 def test_image_name_validation_happens_before_auth(operation, monkeypatch):

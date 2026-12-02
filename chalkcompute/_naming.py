@@ -187,17 +187,12 @@ def validate_env(env: Mapping[str, str] | None) -> None:
         )
 
 
-def normalize_image_name(name: str, tag: str | None) -> tuple[str, str]:
-    """Normalize a published image name, accepting an inline or separate tag.
+def normalize_image_name(name: str) -> str:
+    """Return a canonical name:tag for a published image.
 
     Names use lowercase repository paths. Tags are case-sensitive and default
-    to latest. Supplying both forms is ambiguous and rejected.
+    to latest.
     """
-    name = name.strip()
-    if tag is not None:
-        if ":" in name:
-            raise ValueError("Provide the image tag separately or in name, not both")
-        name = f"{name}:{tag}"
     repository, separator, version = name.strip().partition(":")
     if not separator:
         version = "latest"
@@ -211,4 +206,4 @@ def normalize_image_name(name: str, tag: str | None) -> tuple[str, str]:
         raise ValueError(
             "Use a lowercase image name with an optional :tag, e.g. analytics/runtime:v1"
         )
-    return repository, version
+    return f"{repository}:{version}"

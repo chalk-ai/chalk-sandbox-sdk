@@ -298,11 +298,10 @@ from chalkcompute import Image, Sandbox
 
 image = Image.debian_slim().pip_install(["pandas"]).build()
 image.publish("analytics")                  # analytics:latest
-image.publish("analytics", tag="v1")        # analytics:v1
-# image.publish("analytics:v1") is the equivalent inline form.
+image.publish("analytics:v1")               # analytics:v1
 
 sandbox = Sandbox(image=Image.from_name("analytics:v1")).run()
-Image.unpublish("analytics", tag="v1")      # keeps the image and running sandbox
+Image.unpublish("analytics:v1")             # keeps the image and running sandbox
 ```
 
 Each name is unique within the active environment. Republishing moves only that

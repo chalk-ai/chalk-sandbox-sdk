@@ -119,12 +119,11 @@ class Image:
         self,
         name: str,
         *,
-        tag: str | None = None,
         chalk_client: Any | None = None,
     ) -> None:
         """Publish this built image under one environment-local name.
 
-        ``name`` can include ``:tag``, or ``tag`` can be supplied separately.
+        ``name`` accepts a bare name or ``name:tag``.
         An omitted tag defaults to ``latest``. Republishing moves only this
         reference; other names and running workloads keep their images.
         Call ``Image.build()`` first; plain bases require
@@ -134,7 +133,7 @@ class Image:
         container image content. Bake local files with ``copy=True`` and
         supply volumes when creating the workload instead.
         """
-        name, version = normalize_image_name(name, tag)
+        name = normalize_image_name(name)
         if not self._built:
             raise ValueError("Call Image.build() before publishing an image")
         if not self._materialized:
@@ -163,7 +162,7 @@ class Image:
                 stub.publish_image_tag,
                 pb.PublishImageTagRequest(
                     image=Oneof("image_ref", self._base_image),
-                    name=f"{name}:{version}",
+                    name=name,
                 ),
             )
         finally:
@@ -174,16 +173,15 @@ class Image:
         cls,
         name: str,
         *,
-        tag: str | None = None,
         chalk_client: Any | None = None,
     ) -> Image:
         """Resolve a published name to a built image without rebuilding.
 
-        Accepts ``analytics:v1`` or ``analytics, tag="v1"``. An omitted tag
-        defaults to latest. The returned image pins the resolved artifact and
+        Accepts ``analytics`` or ``analytics:v1``. An omitted tag defaults
+        to latest. The returned image pins the resolved artifact and
         works with every ``image=`` parameter.
         """
-        name, version = normalize_image_name(name, tag)
+        name = normalize_image_name(name)
         from chalkcompute._connect import ConnectClient, ConnectError
         from chalkcompute._gen.chalk.sandbox.v1 import service_connect
 
@@ -192,9 +190,7 @@ class Image:
             stub = client.stub(service_connect.CustomImageServiceClientSync)
             response = client.call(
                 stub.get_custom_image_build,
-                pb.GetCustomImageBuildRequest(
-                    identifier=Oneof("published_name", f"{name}:{version}")
-                ),
+                pb.GetCustomImageBuildRequest(identifier=Oneof("published_name", name)),
             )
         finally:
             client.close()
@@ -206,36 +202,32 @@ class Image:
     def unpublish(
         name: str,
         *,
-        tag: str | None = None,
         chalk_client: Any | None = None,
     ) -> None:
         """Delete one published name without deleting its underlying image.
 
-        Accepts an inline or separate tag; defaults to latest. Existing
+        Accepts a bare name or name:tag; defaults to latest. Existing
         workloads and other references to the same image are unchanged.
         The reference is resolved first and removed only if it still points
         to the same image; concurrent republishing causes an error.
         """
-        name, version = normalize_image_name(name, tag)
+        name = normalize_image_name(name)
         from chalkcompute._connect import ConnectClient, ConnectError
         from chalkcompute._gen.chalk.sandbox.v1 import service_connect
 
         client = ConnectClient(chalk_client=chalk_client)
         try:
             stub = client.stub(service_connect.CustomImageServiceClientSync)
-            reference = f"{name}:{version}"
             response = client.call(
                 stub.get_custom_image_build,
-                pb.GetCustomImageBuildRequest(
-                    identifier=Oneof("published_name", reference)
-                ),
+                pb.GetCustomImageBuildRequest(identifier=Oneof("published_name", name)),
             )
             if response.build is None or not response.build.content_hash:
                 raise ConnectError("Named image response has no content hash")
             client.call(
                 stub.remove_image_tag,
                 pb.RemoveImageTagRequest(
-                    name=reference,
+                    name=name,
                     expected_content_hash=response.build.content_hash,
                 ),
             )
