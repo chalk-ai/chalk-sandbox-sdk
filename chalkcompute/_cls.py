@@ -83,6 +83,7 @@ from chalkcompute._function import (
     RemoteFunction,
     SerializationFormat,
     _strip_source_for_deploy,
+    _build_output_schema,
     _callable_input_names,
     _cleanup_temp_files,
     _entrypoint_source,
@@ -450,8 +451,8 @@ def _build_method_schemas(method_func: Callable[..., Any]) -> tuple[Any, Any]:
     return_type = hints.get("return")
     if return_type is None:
         raise TypeError("Method must have a return type annotation")
-    output_schema = rich_to_arrow_schema(
-        {"result": unwrap_result_annotation(return_type)}
+    output_schema = _build_output_schema(
+        method_func, unwrap_result_annotation(return_type)
     )
 
     return input_schema, output_schema

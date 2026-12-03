@@ -1,0 +1,1 @@
+- Publish method docstrings in the function catalog when deploying a ChalkCompute class.

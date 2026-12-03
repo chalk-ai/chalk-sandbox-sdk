@@ -278,6 +278,10 @@ def test_remote_class_deploy_waits_for_ready_replicas(
     class Adder:
         @method
         def add(self, x: int) -> int:
+            """Return the input.
+
+            Preserve its value.
+            """
             return x
 
     client = _RemoteClassReadinessClient()
@@ -302,6 +306,11 @@ def test_remote_class_deploy_waits_for_ready_replicas(
         "get_scaling_group",
     ]
     request = client.requests["ensure_external_function"]
+    metadata = request.spec.version_spec.output_arrow_schema.metadata
+    assert (
+        metadata["chalk.function.description"]
+        == "Return the input.\n\nPreserve its value."
+    )
     spec = request.spec.version_spec.spec.container_spec
     assert spec.has_field("network_policy") == (network_policy is not None)
     if network_policy is not None:
