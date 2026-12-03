@@ -682,6 +682,7 @@ def build_image(
     poll_interval: float = 0.5,
     timeout: float | None = None,
     progress_parent: str | None = None,
+    materialize: bool = False,
 ) -> str:
     """Build an ``Image`` spec via ``CustomImageService`` and return its URI.
 
@@ -702,6 +703,10 @@ def build_image(
     progress_parent
         Optional progress row to nest the "Building image" step under.
 
+    materialize
+        Resolve even a plain base image through the image builder so explicit
+        Image.build() returns an environment-owned, publishable artifact.
+
     Returns
     -------
     str
@@ -714,13 +719,15 @@ def build_image(
     """
     image_spec = image.to_proto()
     image_uri = image.as_image_uri_if_possible()
-    if image_uri is not None:
+    if image_uri is not None and not materialize:
         return image_uri
 
     stub = client.stub(image_connect.CustomImageServiceClientSync)
     response = client.call(
         stub.get_or_build_custom_image,
-        image_pb.GetOrBuildCustomImageRequest(image_spec=image_spec),
+        image_pb.GetOrBuildCustomImageRequest(
+            image_spec=image_spec, base_image_source=image._base_image_source
+        ),
     )
     status = response.status
     if status in ("exists", "succeeded"):

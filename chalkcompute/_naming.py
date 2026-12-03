@@ -1,4 +1,4 @@
-"""DNS-safe name sanitization for containers, scaling groups, and functions."""
+"""Name sanitization and validation for images and workloads."""
 
 from __future__ import annotations
 
@@ -185,3 +185,25 @@ def validate_env(env: Mapping[str, str] | None) -> None:
             "unset variable (which returns None) — set the variable, supply a "
             "string default, or pass it as a Secret instead."
         )
+
+
+def normalize_image_name(name: str) -> str:
+    """Return a canonical name:tag for a published image.
+
+    Names use lowercase repository paths. Tags are case-sensitive and default
+    to latest.
+    """
+    repository, separator, version = name.strip().partition(":")
+    if not separator:
+        version = "latest"
+    if (
+        not 1 <= len(repository) <= 128
+        or not 1 <= len(version) <= 128
+        or re.fullmatch(r"[a-z0-9][a-z0-9._-]*(/[a-z0-9][a-z0-9._-]*)*", repository)
+        is None
+        or re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", version) is None
+    ):
+        raise ValueError(
+            "Use a lowercase image name with an optional :tag, e.g. analytics/runtime:v1"
+        )
+    return f"{repository}:{version}"

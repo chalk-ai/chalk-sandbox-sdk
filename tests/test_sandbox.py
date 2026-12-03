@@ -24,6 +24,7 @@ from protobuf import Oneof
 from protobuf.wkt import Duration, Timestamp
 from chalkcompute._containerspec import ContainerSpec
 from chalkcompute._gen.chalk.sandbox.v2 import process_service_pb as process_pb
+from chalkcompute._gen.chalk.sandbox.v1 import service_pb as image_pb
 from chalkcompute._gen.chalk.sandbox.v2 import service_pb as pb
 from chalkcompute._gen.chalk.container.v1 import service_pb as container_pb
 from chalkcompute._gen.chalk.sandbox.v2 import snapshot_service_pb as snapshot_pb
@@ -221,6 +222,34 @@ class _Stub:
                 created_at=Timestamp(seconds=1),
             )
         )
+
+
+@pytest.mark.parametrize("published", [False, True])
+def test_create_resolves_only_explicit_named_images(published: bool) -> None:
+    lookup = MagicMock()
+    lookup.call.return_value = image_pb.GetCustomImageBuildResponse(
+        build=image_pb.CustomImageBuildSummary(image_ref="registry/image:pinned")
+    )
+    stub = MagicMock(wraps=_Stub())
+    with patch("chalkcompute._connect.ConnectClient", return_value=lookup):
+        image = Image.from_name("analytics:stable") if published else "analytics:stable"
+        with SandboxClient() as client:
+            client._stub = stub
+            client.create(image=image, wait=False)
+
+    stub.create_sandbox.assert_called_once()
+    request = stub.create_sandbox.call_args.args[0]
+    assert request.source.field == "spec"
+    assert request.source.value.image == (
+        "registry/image:pinned" if published else "analytics:stable"
+    )
+    if published:
+        lookup.call.assert_called_once()
+        assert lookup.call.call_args.args[1].identifier == Oneof(
+            "published_name", "analytics:stable"
+        )
+    else:
+        lookup.call.assert_not_called()
 
 
 class _ErrorAfterBuildStub:
