@@ -627,8 +627,8 @@ def test_publish_built_image(name, expected, image_client):
     image = built_image("registry/image:pinned")
     assert image.publish(name) is None
     method, request = image_client.call.call_args.args
-    assert method == image_client.stub.return_value.publish_image_tag
-    assert request.name == f"analytics:{expected}"
+    assert method == image_client.stub.return_value.publish_image_tags
+    assert request.names == [f"analytics:{expected}"]
     assert request.image.field == "image_ref"
     assert request.image.value == "registry/image:pinned"
     image_client.close.assert_called_once()
@@ -666,29 +666,54 @@ def test_from_name_returns_pinned_image(image_client):
 
 
 @pytest.mark.parametrize("moved", [False, True])
-def test_unpublish_removes_only_the_resolved_image_reference(moved, image_client):
-    resolved = image_pb.GetCustomImageBuildResponse(
-        build=image_pb.CustomImageBuildSummary(content_hash="original-hash")
-    )
+def test_remove_tags_is_one_conditional_batch(moved, image_client):
     image_client.call.side_effect = [
-        resolved,
+        image_pb.GetCustomImageBuildResponse(
+            build=image_pb.CustomImageBuildSummary(content_hash="first-hash")
+        ),
+        image_pb.GetCustomImageBuildResponse(
+            build=image_pb.CustomImageBuildSummary(content_hash="second-hash")
+        ),
         _connect.ConnectError("reference changed")
         if moved
-        else image_pb.RemoveImageTagResponse(),
+        else image_pb.RemoveImageTagsResponse(),
     ]
     if moved:
         with pytest.raises(_connect.ConnectError, match="reference changed"):
-            Image.unpublish("analytics:v1")
+            Image.remove_tags("analytics:v1", "analytics:stable")
     else:
-        assert Image.unpublish("analytics:v1") is None
-    lookup, removal = image_client.call.call_args_list
-    assert lookup.args[0] == image_client.stub.return_value.get_custom_image_build
-    assert lookup.args[1].identifier.field == "published_name"
-    assert lookup.args[1].identifier.value == "analytics:v1"
-    assert removal.args[0] == image_client.stub.return_value.remove_image_tag
-    assert removal.args[1].name == "analytics:v1"
-    assert removal.args[1].expected_content_hash == "original-hash"
+        Image.remove_tags("analytics:v1", "analytics:stable")
+    first, second, removal = image_client.call.call_args_list
+    assert first.args[1].identifier.value == "analytics:v1"
+    assert second.args[1].identifier.value == "analytics:stable"
+    assert removal.args[0] == image_client.stub.return_value.remove_image_tags
+    assert removal.args[1].selector.field == "tags"
+    assert [
+        (tag.name, tag.expected_content_hash)
+        for tag in removal.args[1].selector.value.tags
+    ] == [
+        ("analytics:v1", "first-hash"),
+        ("analytics:stable", "second-hash"),
+    ]
     image_client.close.assert_called_once()
+
+
+def test_remove_name_sends_bare_selector_without_lookup(image_client):
+    Image.remove_name("analytics")
+    method, request = image_client.call.call_args.args
+    assert method == image_client.stub.return_value.remove_image_tags
+    assert request.selector.field == "name"
+    assert request.selector.value == "analytics"
+    image_client.call.assert_called_once()
+    image_client.close.assert_called_once()
+
+
+def test_publish_sends_all_names_in_one_request(image_client):
+    built_image("registry/image:pinned").publish("analytics:v1", "analytics")
+    method, request = image_client.call.call_args.args
+    assert method == image_client.stub.return_value.publish_image_tags
+    assert request.names == ["analytics:v1", "analytics:latest"]
+    image_client.call.assert_called_once()
 
 
 @pytest.mark.parametrize(
@@ -696,7 +721,11 @@ def test_unpublish_removes_only_the_resolved_image_reference(moved, image_client
     [
         lambda: built_image("registry/image:pinned").publish(":v1"),
         lambda: Image.from_name("analytics:"),
-        lambda: Image.unpublish("analytics:v1:extra"),
+        lambda: Image.remove_tags("analytics:v1:extra"),
+        lambda: Image.remove_tags("analytics"),
+        lambda: Image.remove_name("analytics:v1"),
+        lambda: built_image("registry/image:pinned").publish("analytics", ":bad"),
+        lambda: Image.debian_slim().build(publish_as=[":bad"]),
     ],
 )
 def test_image_name_validation_happens_before_auth(operation, monkeypatch):
@@ -814,3 +843,48 @@ def test_layered_and_notebook_builds_are_publishable_without_materialize(
     image.publish("analytics")
     image_build_driver._connect.call.assert_called_once()
     image_client.call.assert_called_once()
+
+
+@pytest.mark.parametrize("built", [False, True])
+def test_build_publish_as_materializes_then_publishes(built, monkeypatch):
+    from chalkcompute import _image_build
+
+    recipe = Image.base("python:3.12")
+    if built:
+        recipe = recipe.build()
+    completed = built_image("registry/image:materialized")
+    build = MagicMock(return_value=completed)
+    publish = MagicMock()
+    monkeypatch.setattr(_image_build, "build_image_snapshot", build)
+    monkeypatch.setattr(Image, "publish", publish)
+    result = recipe.build(publish_as=["analytics:v1", "analytics"])
+    assert result is completed
+    assert build.call_args.kwargs["materialize"] is True
+    publish.assert_called_once_with(
+        "analytics:v1", "analytics:latest", chalk_client=None
+    )
+
+
+def test_build_publish_failure_can_retry_completed_artifact(monkeypatch):
+    from chalkcompute import _image_build
+
+    completed = built_image("registry/image:built")
+    build = MagicMock()
+    monkeypatch.setattr(_image_build, "build_image_snapshot", build)
+    publish = MagicMock(side_effect=[_connect.ConnectError("retry publication"), None])
+    monkeypatch.setattr(Image, "publish", publish)
+    with pytest.raises(_connect.ConnectError, match="retry publication"):
+        completed.build(publish_as=["analytics"])
+    retried = completed.build(publish_as=["analytics"])
+    assert retried.as_image_uri_if_possible() == "registry/image:built"
+    build.assert_not_called()
+    assert publish.call_count == 2
+
+
+def test_empty_publish_as_preserves_plain_build_shortcut(monkeypatch):
+
+    publish = MagicMock()
+    monkeypatch.setattr(Image, "publish", publish)
+    result = Image.base("python:3.12").build(publish_as=[])
+    assert not result._materialized
+    publish.assert_not_called()

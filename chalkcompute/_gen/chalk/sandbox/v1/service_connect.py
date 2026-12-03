@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 from connectrpc.client import ConnectClientSync
 from connectrpc.method import IdempotencyLevel, MethodInfo
 
-from .service_pb import BuildCustomImageRequest, BuildCustomImageResponse, CreateSandboxRequest, CreateSandboxResponse, ExecRequest, ExecResponse, GetCustomImageBuildLogsRequest, GetCustomImageBuildLogsResponse, GetCustomImageBuildRequest, GetCustomImageBuildResponse, GetCustomImageBuildUsageRequest, GetCustomImageBuildUsageResponse, GetCustomImageBuildWorkflowRequest, GetCustomImageBuildWorkflowResponse, GetCustomImageRequest, GetCustomImageResponse, GetImagePullCredentialsRequest, GetImagePullCredentialsResponse, GetOrBuildCustomImageRequest, GetOrBuildCustomImageResponse, GetSandboxRequest, GetSandboxResponse, ListCustomImageBuildsRequest, ListCustomImageBuildsResponse, ListImageFacetsRequest, ListImageFacetsResponse, ListSandboxesRequest, ListSandboxesResponse, PublishImageTagRequest, PublishImageTagResponse, RemoveImageTagRequest, RemoveImageTagResponse, StreamCustomImageBuildUpdatesRequest, StreamCustomImageBuildUpdatesResponse, TerminateSandboxRequest, TerminateSandboxResponse
+from .service_pb import BuildCustomImageRequest, BuildCustomImageResponse, CreateSandboxRequest, CreateSandboxResponse, ExecRequest, ExecResponse, GetCustomImageBuildLogsRequest, GetCustomImageBuildLogsResponse, GetCustomImageBuildRequest, GetCustomImageBuildResponse, GetCustomImageBuildUsageRequest, GetCustomImageBuildUsageResponse, GetCustomImageBuildWorkflowRequest, GetCustomImageBuildWorkflowResponse, GetCustomImageRequest, GetCustomImageResponse, GetImagePullCredentialsRequest, GetImagePullCredentialsResponse, GetOrBuildCustomImageRequest, GetOrBuildCustomImageResponse, GetSandboxRequest, GetSandboxResponse, ListCustomImageBuildsRequest, ListCustomImageBuildsResponse, ListImageFacetsRequest, ListImageFacetsResponse, ListSandboxesRequest, ListSandboxesResponse, PublishImageTagsRequest, PublishImageTagsResponse, RemoveImageTagsRequest, RemoveImageTagsResponse, StreamCustomImageBuildUpdatesRequest, StreamCustomImageBuildUpdatesResponse, TerminateSandboxRequest, TerminateSandboxResponse
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator, Mapping
@@ -249,46 +249,46 @@ class CustomImageServiceClientSync(ConnectClientSync):
             headers=headers,
             timeout_ms=timeout_ms,
         )
-    def publish_image_tag(
+    def publish_image_tags(
         self,
-        request: PublishImageTagRequest,
+        request: PublishImageTagsRequest,
         *,
         headers: Headers | Mapping[str, str] | None = None,
         timeout_ms: int | None = None,
-    ) -> PublishImageTagResponse:
+    ) -> PublishImageTagsResponse:
         """
-        PublishImageTag assigns one name:tag to a built image. Publishing an
+        PublishImageTags assigns references atomically to a built image. Publishing an
         existing reference moves only that reference; other names are unchanged.
         """
         return self.execute_unary(
             request=request,
             method=MethodInfo(
-                name="PublishImageTag",
+                name="PublishImageTags",
                 service_name="chalk.sandbox.v1.CustomImageService",
-                input=PublishImageTagRequest,
-                output=PublishImageTagResponse,
+                input=PublishImageTagsRequest,
+                output=PublishImageTagsResponse,
                 idempotency_level=IdempotencyLevel.UNKNOWN,
             ),
             headers=headers,
             timeout_ms=timeout_ms,
         )
-    def remove_image_tag(
+    def remove_image_tags(
         self,
-        request: RemoveImageTagRequest,
+        request: RemoveImageTagsRequest,
         *,
         headers: Headers | Mapping[str, str] | None = None,
         timeout_ms: int | None = None,
-    ) -> RemoveImageTagResponse:
+    ) -> RemoveImageTagsResponse:
         """
-        RemoveImageTag deletes a name association without deleting the image.
+        RemoveImageTags atomically removes selected associations, retaining images.
         """
         return self.execute_unary(
             request=request,
             method=MethodInfo(
-                name="RemoveImageTag",
+                name="RemoveImageTags",
                 service_name="chalk.sandbox.v1.CustomImageService",
-                input=RemoveImageTagRequest,
-                output=RemoveImageTagResponse,
+                input=RemoveImageTagsRequest,
+                output=RemoveImageTagsResponse,
                 idempotency_level=IdempotencyLevel.UNKNOWN,
             ),
             headers=headers,

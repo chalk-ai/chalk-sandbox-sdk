@@ -298,11 +298,12 @@ from chalkcompute import Image, SandboxClient
 
 image = Image.debian_slim().pip_install(["pandas"]).build()
 image.publish("analytics")                  # analytics:latest
-image.publish("analytics:v1")               # analytics:v1
+image.publish("analytics:v1", "analytics:latest")  # both aliases move atomically
 
-with SandboxClient() as client:
+with SandboxClient.from_env() as client:
     sandbox = client.create(image=Image.from_name("analytics:v1"))
-Image.unpublish("analytics:v1")             # keeps the image and running sandbox
+Image.remove_tags("analytics:v1")          # keeps the image and running sandbox
+Image.remove_name("analytics")             # removes every remaining tag under analytics
 ```
 
 `Image.from_name()` performs one lookup in the caller's active environment and
@@ -310,13 +311,20 @@ returns a pinned image. The create call sends that concrete image reference;
 moving the name later does not change it. Plain strings such as
 `image="python:3.12"` or `image="analytics:stable"` remain registry references.
 
-Each name is unique within the active environment. Republishing moves only that
-reference; other references remain unchanged. Unpublishing removes the reference
-only if it still points to the image resolved at the start of the call, so a
-concurrent republish raises an error. Name lookup never builds images.
-Publishing requires a built image and never builds implicitly. Images carrying
-pinned volume mounts cannot be published as container image content; bake local
-files with `strategy="copy"` and attach volumes when creating a workload instead.
+Each name:tag is unique within the active environment. Publishing several
+references moves them atomically; other references remain unchanged.
+`Image.remove_tags()` requires explicit name:tag values and removes the entire
+batch only if every mapping still matches its resolved content hash.
+`Image.remove_name()` accepts a bare name and removes all its tags. Both preserve
+the underlying images. Name lookup never builds images.
+
+Use `build(publish_as=["analytics:v1", "analytics:latest"])` to build, wait for
+success, and then publish. A nonempty list implies `materialize=True` for plain
+bases. Publication is a separate RPC, so retrying after a publish failure reuses
+the built artifact. Publishing itself requires a built image and never builds
+implicitly. Images carrying pinned volume mounts cannot be published as container
+image content; bake local files with `strategy="copy"` and attach volumes when
+creating a workload instead.
 
 For notebook-compatible images, use the server-selected Chalk notebook base:
 

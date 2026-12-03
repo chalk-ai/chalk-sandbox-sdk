@@ -118,14 +118,14 @@ class Image:
     def publish(
         self,
         name: str,
-        *,
+        *additional_names: str,
         chalk_client: Any | None = None,
     ) -> None:
-        """Publish this built image under one environment-local name.
+        """Atomically publish this built image under environment-local names.
 
         ``name`` accepts a bare name or ``name:tag``.
-        An omitted tag defaults to ``latest``. Republishing moves only this
-        reference; other names and running workloads keep their images.
+        An omitted tag defaults to latest. All requested references move
+        together or none do; other names and running workloads keep their images.
         Call ``Image.build()`` first; plain bases require
         ``Image.build(materialize=True)``. This method never builds implicitly.
 
@@ -133,7 +133,11 @@ class Image:
         container image content. Bake local files with ``strategy="copy"`` and
         supply volumes when creating the workload instead.
         """
-        name = normalize_image_name(name)
+        names = list(
+            dict.fromkeys(
+                normalize_image_name(value) for value in (name, *additional_names)
+            )
+        )
         if not self._built:
             raise ValueError("Call Image.build() before publishing an image")
         if not self._materialized:
@@ -159,10 +163,10 @@ class Image:
         try:
             stub = client.stub(service_connect.CustomImageServiceClientSync)
             client.call(
-                stub.publish_image_tag,
-                pb.PublishImageTagRequest(
+                stub.publish_image_tags,
+                pb.PublishImageTagsRequest(
                     image=Oneof("image_ref", self._base_image),
-                    name=name,
+                    names=names,
                 ),
             )
         finally:
@@ -199,37 +203,83 @@ class Image:
         return cls._from_built(response.build.image_ref, ())
 
     @staticmethod
-    def unpublish(
+    def remove_tags(
         name: str,
-        *,
+        *additional_names: str,
         chalk_client: Any | None = None,
     ) -> None:
-        """Delete one published name without deleting its underlying image.
+        """Atomically remove explicit name:tag references, retaining their images.
 
-        Accepts a bare name or name:tag; defaults to latest. Existing
-        workloads and other references to the same image are unchanged.
-        The reference is resolved first and removed only if it still points
-        to the same image; concurrent republishing causes an error.
+        Bare names are rejected. Each tag is resolved first; if any mapping
+        changed or disappeared, no tags are removed. Use remove_name() to
+        remove all tags under a bare name.
         """
-        name = normalize_image_name(name)
+        names = []
+        for value in (name, *additional_names):
+            if ":" not in value:
+                raise ValueError(
+                    "Image.remove_tags() requires explicit name:tag references; "
+                    "nothing was removed. Use Image.remove_name() to remove every tag under a name."
+                )
+            names.append(normalize_image_name(value))
+        names = list(dict.fromkeys(names))
         from chalkcompute._connect import ConnectClient, ConnectError
         from chalkcompute._gen.chalk.sandbox.v1 import service_connect
 
         client = ConnectClient(chalk_client=chalk_client)
         try:
             stub = client.stub(service_connect.CustomImageServiceClientSync)
-            response = client.call(
-                stub.get_custom_image_build,
-                pb.GetCustomImageBuildRequest(identifier=Oneof("published_name", name)),
-            )
-            if response.build is None or not response.build.content_hash:
-                raise ConnectError("Named image response has no content hash")
+            tags = []
+            for value in names:
+                response = client.call(
+                    stub.get_custom_image_build,
+                    pb.GetCustomImageBuildRequest(
+                        identifier=Oneof("published_name", value)
+                    ),
+                )
+                if response.build is None or not response.build.content_hash:
+                    raise ConnectError("Named image response has no content hash")
+                tags.append(
+                    pb.ImageTagToRemove(
+                        name=value,
+                        expected_content_hash=response.build.content_hash,
+                    )
+                )
             client.call(
-                stub.remove_image_tag,
-                pb.RemoveImageTagRequest(
-                    name=name,
-                    expected_content_hash=response.build.content_hash,
+                stub.remove_image_tags,
+                pb.RemoveImageTagsRequest(
+                    selector=Oneof("tags", pb.ImageTagsToRemove(tags=tags)),
                 ),
+            )
+        finally:
+            client.close()
+
+    @staticmethod
+    def remove_name(
+        name: str,
+        *,
+        chalk_client: Any | None = None,
+    ) -> None:
+        """Remove every tag under an exact bare name, retaining the images.
+
+        This includes all tags present when the removal executes, regardless
+        of which images they reference. Other names and workloads are unchanged.
+        """
+        if ":" in name:
+            raise ValueError(
+                "Image.remove_name() requires a bare name; nothing was removed. "
+                "Use Image.remove_tags() for explicit name:tag references."
+            )
+        name = normalize_image_name(name).rsplit(":", 1)[0]
+        from chalkcompute._connect import ConnectClient
+        from chalkcompute._gen.chalk.sandbox.v1 import service_connect
+
+        client = ConnectClient(chalk_client=chalk_client)
+        try:
+            stub = client.stub(service_connect.CustomImageServiceClientSync)
+            client.call(
+                stub.remove_image_tags,
+                pb.RemoveImageTagsRequest(selector=Oneof("name", name)),
             )
         finally:
             client.close()
@@ -252,6 +302,7 @@ class Image:
         | None = None,
         name: str | None = None,
         materialize: bool = False,
+        publish_as: Sequence[str] | None = None,
         chalk_client: Any | None = None,
         poll_interval: float = 0.5,
         timeout: float = 600.0,
@@ -274,6 +325,11 @@ class Image:
             image-build RPC. Layered and notebook recipes already use the
             builder and are publishable without this flag. Build caching
             still applies.
+        publish_as
+            References to publish atomically after the build succeeds. Nonempty
+            values imply materialize=True, including plain bases. Publishing
+            uses a separate RPC; retrying the build reuses the cached artifact
+            if publication fails. Empty values skip publication.
         chalk_client
             Optional client for authentication. Defaults to the environment.
         poll_interval
@@ -304,6 +360,12 @@ class Image:
         """
         from chalkcompute._image_build import build_image_snapshot
 
+        if isinstance(publish_as, str):
+            raise TypeError(
+                'publish_as must be a sequence of names, e.g. ["analytics:v1"]'
+            )
+        publish_names = [normalize_image_name(value) for value in publish_as or ()]
+        materialize = materialize or bool(publish_names)
         if name is not None and not self._lazy_local_files:
             raise ValueError(
                 "Image.build(name=...) requires local volume files to upload"
@@ -311,12 +373,15 @@ class Image:
         if self._built and (not materialize or self._materialized):
             volumes = list(volumes) if volumes is not None else []
             if not volumes:
-                return self._from_built(
+                image = self._from_built(
                     self._base_image,
                     self._volume_mounts,
                     materialized=self._materialized,
                 )
-        return build_image_snapshot(
+                if publish_names:
+                    image.publish(*publish_names, chalk_client=chalk_client)
+                return image
+        image = build_image_snapshot(
             self,
             volumes=volumes,
             name=name,
@@ -325,6 +390,9 @@ class Image:
             poll_interval=poll_interval,
             timeout=timeout,
         )
+        if publish_names:
+            image.publish(*publish_names, chalk_client=chalk_client)
+        return image
 
     @classmethod
     def _from_built(
