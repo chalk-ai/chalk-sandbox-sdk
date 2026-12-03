@@ -30,6 +30,8 @@ from tests._fakes import FakeMethod, StubbedConnectClient
 def _response(payload: Mapping[str, Any]) -> Any:
     if "spans" in payload:
         message_type = trace_pb.ListSpanResponse
+    elif "trace" in payload:
+        message_type = trace_pb.GetTraceResponse
     elif "sessions" in payload:
         message_type = trace_pb.SearchSessionsResponse
     elif "traceSummaries" in payload:
@@ -251,6 +253,199 @@ def test_transcript_keeps_externalized_turns(
     assert "no LLM turns" not in text
     assert clock[0] == 30
     assert len(connect.calls) == 16
+
+
+def _pointer_only_llm_span() -> dict[str, Any]:
+    """An LLM span as ListSpan returns it: pointers to stored content, no bodies."""
+    return _span_dict(
+        "llm-1",
+        **{
+            "openinference.span.kind": "LLM",
+            "chalk.ai.object_uri": "s3://private-test-bucket/trace-1",
+            "chalk.ai.content_offset": "0",
+            "chalk.ai.content_length": "42",
+        },
+    )
+
+
+def test_transcript_hydrates_object_stored_turns() -> None:
+    hydrated = {
+        **_pointer_only_llm_span(),
+        "attributes": {
+            **_pointer_only_llm_span()["attributes"],
+            "input.value": "stored prompt",
+            "output.value": "stored completion",
+        },
+    }
+    client, connect = _client(
+        {
+            "list_span": [_response({"spans": [_pointer_only_llm_span()]})],
+            "get_trace": [
+                _response({"trace": {"traceId": "trace-1", "spans": [hydrated]}})
+            ],
+        }
+    )
+    trace = Trace("session-1", _client=client)
+
+    text = trace.transcript(wait=False, require_content=True)
+
+    assert "[prompt]\nstored prompt" in text
+    assert "[completion]\nstored completion" in text
+    assert "s3://" not in text
+    get_trace = [request for name, request in connect.calls if name == "get_trace"]
+    assert [(r.trace_id, r.include_content) for r in get_trace] == [("trace-1", True)]
+
+
+def test_transcript_hydrates_turns_stored_in_the_fallback_object() -> None:
+    listed = _span_dict(
+        "llm-1",
+        **{
+            "openinference.span.kind": "LLM",
+            "chalk.ai.fallback_object_uri": "s3://private-test-bucket/env/fallback/x.jsonl",
+        },
+    )
+    hydrated = {
+        **listed,
+        "attributes": {
+            **listed["attributes"],
+            "input.value": "fallback prompt",
+            "output.value": "fallback completion",
+        },
+    }
+    client, _ = _client(
+        {
+            "list_span": [_response({"spans": [listed]})],
+            "get_trace": [
+                _response({"trace": {"traceId": "trace-1", "spans": [hydrated]}})
+            ],
+        }
+    )
+
+    text = Trace("session-1", _client=client).transcript(
+        wait=False, require_content=True
+    )
+
+    assert "[prompt]\nfallback prompt" in text
+    assert "[completion]\nfallback completion" in text
+
+
+def test_transcript_renders_loaded_tool_call_turn_without_bodies() -> None:
+    loaded = _pointer_only_llm_span()
+    loaded["attributes"] = {
+        **loaded["attributes"],
+        "llm.finish_reason": "tool_calls",
+        "tool_call.count": "1",
+    }
+    client, _ = _client(
+        {
+            "list_span": [_response({"spans": [_pointer_only_llm_span()]})],
+            "get_trace": [
+                _response({"trace": {"traceId": "trace-1", "spans": [loaded]}})
+            ],
+        }
+    )
+
+    text = Trace("session-1", _client=client).transcript(
+        wait=False, require_content=True
+    )
+
+    assert "### turn 1" in text
+    assert "(no prompt or completion recorded)" in text
+
+
+def test_transcript_fails_loudly_when_stored_content_cannot_be_loaded() -> None:
+    failure = ConnectRpcError(Code.DATA_LOSS, "content missing")
+    client, _ = _client(
+        {
+            "list_span": [_response({"spans": [_pointer_only_llm_span()]})] * 2,
+            "get_trace": [failure, failure],
+        }
+    )
+    trace = Trace("session-1", _client=client)
+
+    with pytest.raises(TraceError, match="content missing"):
+        trace.transcript(wait=False, require_content=True)
+    # Without require_content the turn still renders, with a placeholder.
+    text = trace.transcript(wait=False)
+    assert "### turn 1" in text
+    assert "[prompt]\n(content stored externally; not loaded)" in text
+    assert "s3://" not in text
+
+
+def _hydrated_llm_span(trace_id: str, span_id: str) -> dict[str, Any]:
+    span = {**_pointer_only_llm_span(), "traceId": trace_id, "spanId": span_id}
+    span["attributes"] = {
+        **span["attributes"],
+        "input.value": f"prompt {span_id}",
+        "output.value": f"completion {span_id}",
+    }
+    return span
+
+
+def test_transcript_keeps_content_loaded_for_other_traces_when_one_fails() -> None:
+    pointer_a = {**_pointer_only_llm_span(), "spanId": "llm-a"}
+    pointer_b = {**_pointer_only_llm_span(), "spanId": "llm-b", "traceId": "trace-2"}
+    pointer_b["startTime"] = "2026-08-17T00:00:05Z"
+    listing = _response({"spans": [pointer_a, pointer_b]})
+    loaded = _response(
+        {
+            "trace": {
+                "traceId": "trace-1",
+                "spans": [_hydrated_llm_span("trace-1", "llm-a")],
+            }
+        }
+    )
+    failure = ConnectRpcError(Code.DATA_LOSS, "content missing")
+    client, _ = _client(
+        {
+            "list_span": [listing, listing],
+            "get_trace": [loaded, failure, loaded, failure],
+        }
+    )
+    trace = Trace("session-1", _client=client)
+
+    text = trace.transcript(wait=False)
+    assert "[prompt]\nprompt llm-a" in text
+    assert "[prompt]\n(content stored externally; not loaded)" in text
+    with pytest.raises(TraceError, match="llm-b.*content missing"):
+        trace.transcript(wait=False, require_content=True)
+
+
+def test_transcript_renders_completion_of_llm_span_without_prompt() -> None:
+    span = _span_dict(
+        "llm-1",
+        **{"openinference.span.kind": "LLM", "output.value": "only a completion"},
+    )
+    client, _ = _client({"list_span": [_response({"spans": [span]})]})
+
+    text = Trace("session-1", _client=client).transcript(
+        wait=False, require_content=True
+    )
+
+    assert "[completion]\nonly a completion" in text
+    assert "[prompt]" not in text
+
+
+def test_get_spans_hydrates_only_when_include_content() -> None:
+    listing = _response({"spans": [_pointer_only_llm_span()]})
+    loaded = _response(
+        {
+            "trace": {
+                "traceId": "trace-1",
+                "spans": [_hydrated_llm_span("trace-1", "llm-1")],
+            }
+        }
+    )
+    client, connect = _client({"list_span": [listing, listing], "get_trace": [loaded]})
+    trace = Trace("session-1", _client=client)
+
+    (plain,) = trace.get_spans(wait=False)
+    assert "output.value" not in plain.attributes
+    assert [name for name, _ in connect.calls].count("get_trace") == 0
+
+    (full,) = trace.get_spans(wait=False, include_content=True)
+    assert full.attributes["output.value"] == "completion llm-1"
+    assert [name for name, _ in connect.calls].count("get_trace") == 1
 
 
 def test_transcript_marks_externalized_output_for_inline_prompt() -> None:

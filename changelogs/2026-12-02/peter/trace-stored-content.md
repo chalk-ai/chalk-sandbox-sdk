@@ -1,0 +1,2 @@
+- `Trace.transcript()` now loads AI span content that Chalk stores in object storage, so `llm_judge` with a `trace` input sees each model call's prompt and completion instead of "no LLM turns were recorded". LLM spans count as turns even when their content is stored externally, and under `require_content` (which `llm_judge` uses) a turn whose stored content can't be loaded fails the row instead of being graded.
+- Add `include_content` to `Trace.get_spans()` to load stored span content on request.
