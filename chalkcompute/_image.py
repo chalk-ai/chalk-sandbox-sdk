@@ -130,7 +130,7 @@ class Image:
         ``Image.build(materialize=True)``. This method never builds implicitly.
 
         Volume mounts are workload configuration and cannot be published as
-        container image content. Bake local files with ``copy=True`` and
+        container image content. Bake local files with ``strategy="copy"`` and
         supply volumes when creating the workload instead.
         """
         name = normalize_image_name(name)
@@ -150,7 +150,7 @@ class Image:
         if self._volume_mounts:
             raise ValueError(
                 "Publishing an image with pinned volume mounts would lose its files. "
-                "Use copy=True for local files and pass volumes to the workload instead."
+                "Use strategy=\"copy\" for local files and pass volumes to the workload instead."
             )
         from chalkcompute._connect import ConnectClient
         from chalkcompute._gen.chalk.sandbox.v1 import service_connect

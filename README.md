@@ -316,7 +316,7 @@ only if it still points to the image resolved at the start of the call, so a
 concurrent republish raises an error. Name lookup never builds images.
 Publishing requires a built image and never builds implicitly. Images carrying
 pinned volume mounts cannot be published as container image content; bake local
-files with `copy=True` and attach volumes when creating a workload instead.
+files with `strategy="copy"` and attach volumes when creating a workload instead.
 
 For notebook-compatible images, use the server-selected Chalk notebook base:
 
