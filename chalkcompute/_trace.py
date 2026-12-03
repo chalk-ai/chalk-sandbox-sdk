@@ -20,7 +20,8 @@ siblings, not descendants, and only a session id groups them.  See
 The id travels as a ``large_utf8`` scalar, exactly as ``str`` would, so a
 function may equally declare ``trace: str`` and call :meth:`Trace.from_id`.
 
-:meth:`Trace.transcript` renders the session's LLM turns as text. It is what
+:meth:`Trace.transcript` renders the session's LLM turns, and the tool calls
+between them, as text. It is what
 :func:`chalkcompute.scorers.llm_judge` shows the model when a judge names
 ``trace`` among its inputs, and what a notebook reads to follow an agent run.
 
@@ -650,6 +651,8 @@ class Trace:
         self,
         *,
         max_chars_per_turn: int = 4000,
+        include_tools: bool = True,
+        max_chars_per_tool_result: int = 2000,
         require_content: bool = False,
         wait: bool = True,
         timeout: float = 60.0,
@@ -657,7 +660,7 @@ class Trace:
         expect_min: int | None = None,
         quiet_for: float | None = None,
     ) -> str:
-        """Render this session's LLM turns as text, oldest first.
+        """Render this session's LLM turns and tool calls as text, oldest first.
 
         A turn is an LLM span (``openinference.span.kind`` of ``LLM``) or a span
         carrying the OpenInference ``input.value`` attribute (the prompt) or
@@ -673,16 +676,31 @@ class Trace:
         the start of what it said. A session with no turns renders as a
         one-line note rather than an empty string.
 
+        Tool calls (spans whose ``openinference.span.kind`` is ``TOOL``) are
+        interleaved with the turns by start time, each as
+        ``### tool call: <tool.name>`` with its ``[arguments]``
+        (``input.value``) and ``[result]`` (``output.value``). They are not
+        numbered and do not count as turns. Arguments keep their first
+        ``max_chars_per_turn`` characters and results their first
+        ``max_chars_per_tool_result``.
+
         This is what :func:`chalkcompute.scorers.llm_judge` shows the model when
         a judge names ``trace`` among its inputs.
 
         Parameters
         ----------
         max_chars_per_turn
-            Characters kept of each prompt and of each completion.
+            Characters kept of each prompt and of each completion, and of each
+            tool call's arguments.
+        include_tools
+            Render tool calls between the turns. ``False`` renders the LLM
+            turns only.
+        max_chars_per_tool_result
+            Characters kept of each tool call's result.
         require_content
             Raise :class:`TraceError` if a turn's raw prompt or completion is
-            known to be unavailable or truncated, or if a turn's stored content
+            known to be unavailable or truncated, or if a turn's (or, with
+            ``include_tools``, a tool call's) stored content
             could not be loaded, instead of rendering its omission note. A turn
             with no prompt at all renders its completion only. The default ``llm_judge`` prompt enables this to
             avoid grading incomplete content. This does not disable the
@@ -690,7 +708,8 @@ class Trace:
         wait, timeout, poll_interval, expect_min, quiet_for
             See :ref:`the settling rules <trace-waiting>` on :class:`Trace`.
             The wait settles on the whole session but needs a turn: it holds
-            until at least one LLM turn is there and the session's span count
+            until at least one LLM turn (or, with include_tools, one
+            tool call) is there and the session's span count
             -- every span, not only the turns -- stays steady, so a turn that
             is still being ingested is never mistaken for none, the root span
             that lands before any turn cannot end the wait early, and a tool
@@ -698,7 +717,8 @@ class Trace:
             within ``timeout`` renders as the no-turns note rather than
             raising, once an unwaited read confirms it, so a judge still grades
             the row; pass ``expect_min=0`` to accept an empty transcript
-            without waiting.
+            without waiting. An explicit ``expect_min`` counts LLM turns
+            only; tool calls do not count toward it.
         """
         client = self._require_client()
 
@@ -710,7 +730,11 @@ class Trace:
                 fetch,
                 spans_seen=len,
                 completion_ready=partial(_span_counts_match, warned=set()),
-                target_seen=_count_turns,
+                # A tool call satisfies the default wait for something to
+                # render, but ``expect_min`` counts LLM turns, as it always has.
+                target_seen=partial(
+                    _count_turns, include_tools=include_tools and expect_min is None
+                ),
                 subject=f"session {self.id!r}",
                 wait=wait,
                 timeout=timeout,
@@ -726,21 +750,25 @@ class Trace:
                 latest = fetch()
             except (TraceError, TimeoutError):
                 raise wait_error from None
-            if _count_turns(latest):
+            if _count_turns(latest, include_tools=include_tools):
                 raise
             if not _span_counts_match(latest):
                 raise wait_error
             spans = []
-        spans, unloaded = self._hydrated(spans, require_content=require_content)
+        spans, unloaded = self._hydrated(
+            spans, require_content=require_content, include_tools=include_tools
+        )
         return _format_transcript(
             spans,
             max_chars_per_turn=max_chars_per_turn,
+            include_tools=include_tools,
+            max_chars_per_tool_result=max_chars_per_tool_result,
             require_content=require_content,
             unloaded=unloaded,
         )
 
     def _hydrated(
-        self, spans: list[Span], *, require_content: bool
+        self, spans: list[Span], *, require_content: bool, include_tools: bool = True
     ) -> tuple[list[Span], set[tuple[str, str]]]:
         """Load object-stored span content; see :meth:`TraceClient.hydrate_spans`.
 
@@ -758,7 +786,8 @@ class Trace:
             return merged, unloaded
         if require_content:
             for span in merged:
-                if _is_turn(span) and (span.trace_id, span.span_id) in unloaded:
+                rendered = _is_turn(span) or (include_tools and _is_tool(span))
+                if rendered and (span.trace_id, span.span_id) in unloaded:
                     error = failures.get(span.trace_id)
                     raise TraceError(
                         f"Trace content is incomplete: span {span.span_id!r} stores "
@@ -783,18 +812,26 @@ def _format_transcript(
     spans: Sequence[Span],
     *,
     max_chars_per_turn: int,
+    include_tools: bool = True,
+    max_chars_per_tool_result: int = 2000,
     require_content: bool = False,
     unloaded: Collection[tuple[str, str]] = (),
 ) -> str:
-    """Render the LLM turns among ``spans``; see :meth:`Trace.transcript`.
+    """Render the LLM turns and tool calls among ``spans``; see :meth:`Trace.transcript`.
 
     ``unloaded`` holds the ``(trace_id, span_id)`` of spans whose stored content
     could not be loaded. A loaded span without bodies is simply empty.
     """
     if max_chars_per_turn <= 0:
         raise ValueError("max_chars_per_turn must be positive")
+    if max_chars_per_tool_result <= 0:
+        raise ValueError("max_chars_per_tool_result must be positive")
     turns = sorted(
-        (span for span in spans if _is_turn(span)),
+        (
+            span
+            for span in spans
+            if _is_turn(span) or (include_tools and _is_tool(span))
+        ),
         # Spans without a start time sort last, in the order they arrived.
         key=lambda span: (
             span.start_time is None,
@@ -804,7 +841,21 @@ def _format_transcript(
     if not turns:
         return _NO_TURNS_NOTE
     parts: list[str] = []
-    for index, span in enumerate(turns, start=1):
+    turn_number = 0
+    for span in turns:
+        if _is_tool(span):
+            parts.append(
+                _format_tool_call(
+                    span,
+                    max_chars_per_turn=max_chars_per_turn,
+                    max_chars_per_tool_result=max_chars_per_tool_result,
+                    require_content=require_content,
+                    unloaded=(span.trace_id, span.span_id) in unloaded,
+                )
+            )
+            continue
+        turn_number += 1
+        index = turn_number
         model = span.model or "unknown model"
         tokens = span.total_tokens
         heading = f"### turn {index} ({model}"
@@ -827,6 +878,7 @@ def _format_transcript(
                 direction,
                 max_chars=max_chars_per_turn,
                 require_content=require_content,
+                tail=direction == "input",
             )
             if content is not None:
                 lines += [f"[{label}]", content]
@@ -836,16 +888,64 @@ def _format_transcript(
     return "\n\n".join(parts)
 
 
-def _count_turns(spans: Sequence[Span]) -> int:
-    """How many of ``spans`` a transcript renders: the LLM turns."""
-    return sum(1 for span in spans if _is_turn(span))
+def _format_tool_call(
+    span: Span,
+    *,
+    max_chars_per_turn: int,
+    max_chars_per_tool_result: int,
+    require_content: bool,
+    unloaded: bool,
+) -> str:
+    lines = [f"### tool call: {span.attributes.get('tool.name') or 'unknown tool'}"]
+    if unloaded:
+        if require_content:
+            raise TraceError(
+                f"Trace content is incomplete: span {span.span_id!r} stores its "
+                "arguments and result externally and they could not be loaded. "
+                "Cannot score the full trace."
+            )
+        for label in ("arguments", "result"):
+            lines += [f"[{label}]", _STORED_EXTERNALLY]
+        return "\n".join(lines)
+    failed = span.status_code == SpanStatusCode.ERROR
+    for direction, label, limit in (
+        ("input", "arguments", max_chars_per_turn),
+        ("output", "result", max_chars_per_tool_result),
+    ):
+        content = _transcript_content(
+            span,
+            direction,
+            max_chars=limit,
+            require_content=require_content,
+            tail=False,
+        )
+        if content is not None:
+            lines += [f"[{label}]", content]
+        elif direction == "output" and not failed:
+            lines.append("(no result recorded)")
+    if failed:
+        lines.append(f"[error] {span.status_description or 'tool call failed'}")
+    return "\n".join(lines)
+
+
+def _count_turns(spans: Sequence[Span], *, include_tools: bool = False) -> int:
+    """How many of ``spans`` a transcript renders: LLM turns, and tool calls if included."""
+    return sum(
+        1 for span in spans if _is_turn(span) or (include_tools and _is_tool(span))
+    )
 
 
 def _is_turn(span: Span) -> bool:
     """An LLM span, or one with prompt evidence from a producer without span kinds."""
+    if _is_tool(span):
+        return False
     return span.attributes.get(_SPAN_KIND_ATTRIBUTE) == "LLM" or _has_content(
         span, "input"
     )
+
+
+def _is_tool(span: Span) -> bool:
+    return span.attributes.get(_SPAN_KIND_ATTRIBUTE) == "TOOL"
 
 
 def _needs_hydration(span: Span) -> bool:
@@ -869,7 +969,12 @@ def _has_content(span: Span, direction: str) -> bool:
 
 
 def _transcript_content(
-    span: Span, direction: str, *, max_chars: int, require_content: bool
+    span: Span,
+    direction: str,
+    *,
+    max_chars: int,
+    require_content: bool,
+    tail: bool,
 ) -> str | None:
     if not _has_content(span, direction):
         return None
@@ -895,7 +1000,7 @@ def _transcript_content(
         )
 
     if value is not None:
-        keep = _keep_tail if direction == "input" else _keep_head
+        keep = _keep_tail if tail else _keep_head
         content = keep(value, max_chars)
     elif f"{prefix}content_uri" in attributes:
         content = _STORED_EXTERNALLY
