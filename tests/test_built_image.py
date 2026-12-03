@@ -617,20 +617,20 @@ def image_client(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "name,expected",
+    "names,expected",
     [
-        ("analytics", "latest"),
-        ("analytics:v1", "v1"),
+        (("analytics",), ["analytics:latest"]),
+        (("analytics:v1", "analytics"), ["analytics:v1", "analytics:latest"]),
     ],
 )
-def test_publish_built_image(name, expected, image_client):
-    image = built_image("registry/image:pinned")
-    assert image.publish(name) is None
+def test_publish_built_image(names, expected, image_client):
+    assert built_image("registry/image:pinned").publish(*names) is None
     method, request = image_client.call.call_args.args
     assert method == image_client.stub.return_value.publish_image_tags
-    assert request.names == [f"analytics:{expected}"]
+    assert request.names == expected
     assert request.image.field == "image_ref"
     assert request.image.value == "registry/image:pinned"
+    image_client.call.assert_called_once()
     image_client.close.assert_called_once()
 
 
@@ -708,14 +708,6 @@ def test_remove_name_sends_bare_selector_without_lookup(image_client):
     image_client.close.assert_called_once()
 
 
-def test_publish_sends_all_names_in_one_request(image_client):
-    built_image("registry/image:pinned").publish("analytics:v1", "analytics")
-    method, request = image_client.call.call_args.args
-    assert method == image_client.stub.return_value.publish_image_tags
-    assert request.names == ["analytics:v1", "analytics:latest"]
-    image_client.call.assert_called_once()
-
-
 @pytest.mark.parametrize(
     "operation",
     [
@@ -734,13 +726,6 @@ def test_image_name_validation_happens_before_auth(operation, monkeypatch):
     with pytest.raises(ValueError):
         operation()
     factory.assert_not_called()
-
-
-def test_publish_closes_client_when_rpc_fails(image_client):
-    image_client.call.side_effect = _connect.ConnectError("build is not ready")
-    with pytest.raises(_connect.ConnectError, match="not ready"):
-        built_image("registry/image:pinned").publish("analytics")
-    image_client.close.assert_called_once()
 
 
 def test_runtime_plain_image_keeps_direct_reference():
@@ -800,7 +785,7 @@ def test_plain_build_skips_builder_and_explains_publish_requirement(
 ):
     auth = MagicMock()
     monkeypatch.setattr(_connect, "ConnectClient", auth)
-    image = Image.base("python:3.12").build(volumes=volumes)
+    image = Image.base("python:3.12").build(volumes=volumes, publish_as=[])
     restored = Image.from_json(image.build().to_json())
     assert restored.as_image_uri_if_possible() == "python:3.12"
     assert restored.volumes == tuple(volumes)
@@ -810,23 +795,36 @@ def test_plain_build_skips_builder_and_explains_publish_requirement(
     auth.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "already_built,publish_as",
+    [
+        (True, None),
+        (False, ["analytics:v1", "analytics"]),
+        (True, ["analytics:v1", "analytics"]),
+    ],
+)
 def test_materialize_promotes_plain_build_and_remains_publishable(
-    image_build_driver, image_client
+    already_built, publish_as, image_build_driver, image_client
 ):
-    plain = Image.base("python:3.12").build()
-    built = plain.build(materialize=True)
-    restored = Image.from_json(built.build(materialize=True).to_json())
+    recipe = Image.base("python:3.12")
+    if already_built:
+        recipe = recipe.build()
+    built = recipe.build(materialize=publish_as is None, publish_as=publish_as)
+    restored = Image.from_json(built.build().to_json())
+    if publish_as is None:
+        restored.publish("analytics")
     image_build_driver._connect.call.assert_called_once()
-    request = image_build_driver._connect.call.call_args.args[1]
-    assert request.image_spec.base_image == "python:3.12"
-    restored.publish("analytics")
     assert (
-        image_client.call.call_args.args[1].image.value
-        == "registry/custom:materialized"
+        image_build_driver._connect.call.call_args.args[1].image_spec.base_image
+        == "python:3.12"
     )
-    # Building a new snapshot does not mutate the original shortcut result.
-    with pytest.raises(ValueError, match=r"build\(materialize=True\)"):
-        plain.publish("analytics")
+    request = image_client.call.call_args.args[1]
+    assert request.image.value == "registry/custom:materialized"
+    assert request.names == (
+        ["analytics:v1", "analytics:latest"] if publish_as else ["analytics:latest"]
+    )
+    image_client.call.assert_called_once()
+    assert not recipe._materialized
 
 
 @pytest.mark.parametrize(
@@ -845,46 +843,17 @@ def test_layered_and_notebook_builds_are_publishable_without_materialize(
     image_client.call.assert_called_once()
 
 
-@pytest.mark.parametrize("built", [False, True])
-def test_build_publish_as_materializes_then_publishes(built, monkeypatch):
-    from chalkcompute import _image_build
-
-    recipe = Image.base("python:3.12")
-    if built:
-        recipe = recipe.build()
-    completed = built_image("registry/image:materialized")
-    build = MagicMock(return_value=completed)
-    publish = MagicMock()
-    monkeypatch.setattr(_image_build, "build_image_snapshot", build)
-    monkeypatch.setattr(Image, "publish", publish)
-    result = recipe.build(publish_as=["analytics:v1", "analytics"])
-    assert result is completed
-    assert build.call_args.kwargs["materialize"] is True
-    publish.assert_called_once_with(
-        "analytics:v1", "analytics:latest", chalk_client=None
-    )
-
-
-def test_build_publish_failure_can_retry_completed_artifact(monkeypatch):
-    from chalkcompute import _image_build
-
-    completed = built_image("registry/image:built")
+def test_build_publish_failure_can_retry_completed_artifact(image_client, monkeypatch):
     build = MagicMock()
     monkeypatch.setattr(_image_build, "build_image_snapshot", build)
-    publish = MagicMock(side_effect=[_connect.ConnectError("retry publication"), None])
-    monkeypatch.setattr(Image, "publish", publish)
+    image_client.call.side_effect = [
+        _connect.ConnectError("retry publication"),
+        image_pb.PublishImageTagsResponse(),
+    ]
+    completed = built_image("registry/image:built")
     with pytest.raises(_connect.ConnectError, match="retry publication"):
         completed.build(publish_as=["analytics"])
     retried = completed.build(publish_as=["analytics"])
     assert retried.as_image_uri_if_possible() == "registry/image:built"
     build.assert_not_called()
-    assert publish.call_count == 2
-
-
-def test_empty_publish_as_preserves_plain_build_shortcut(monkeypatch):
-
-    publish = MagicMock()
-    monkeypatch.setattr(Image, "publish", publish)
-    result = Image.base("python:3.12").build(publish_as=[])
-    assert not result._materialized
-    publish.assert_not_called()
+    assert image_client.call.call_count == image_client.close.call_count == 2

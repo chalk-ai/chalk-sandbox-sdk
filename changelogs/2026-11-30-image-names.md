@@ -1,6 +1,3 @@
-- Remove explicit tag batches only if all expected content hashes match, or remove every tag under an exact bare name; retain the underlying images.
-- Add Image.publish(), Image.from_name(), Image.remove_tags(), and Image.remove_name() for environment-local image references accepting name or name:tag with latest as the default tag.
-- Add Image.notebook() to build and publish images using the server-selected Chalk notebook runtime.
-- Preserve plain-base build shortcuts by default, add build(materialize=True) for publishing, and explain missing materialization in publish errors.
-- Reject notebook-runtime image recipes in Function and Class deployments with an actionable error.
-- Publish multiple image references atomically and support build(publish_as=[...]) as a build-then-publish convenience that materializes plain bases.
+- Add environment-local image names with default latest tags, atomic multi-reference publication, pinned lookup, and tag/name removal that preserves images and checks explicit mappings for concurrent changes.
+- Support build(publish_as=[...]) and explicit materialize=True while preserving ordinary plain-base build shortcuts and volume behavior; publish errors explain when materialization is required.
+- Add Image.notebook() for the server-selected notebook runtime and reject notebook recipes in function/class deployments.
