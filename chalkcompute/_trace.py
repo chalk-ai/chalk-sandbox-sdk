@@ -717,7 +717,8 @@ class Trace:
             within ``timeout`` renders as the no-turns note rather than
             raising, once an unwaited read confirms it, so a judge still grades
             the row; pass ``expect_min=0`` to accept an empty transcript
-            without waiting.
+            without waiting. An explicit ``expect_min`` counts LLM turns
+            only; tool calls do not count toward it.
         """
         client = self._require_client()
 
@@ -729,7 +730,11 @@ class Trace:
                 fetch,
                 spans_seen=len,
                 completion_ready=partial(_span_counts_match, warned=set()),
-                target_seen=partial(_count_turns, include_tools=include_tools),
+                # A tool call satisfies the default wait for something to
+                # render, but ``expect_min`` counts LLM turns, as it always has.
+                target_seen=partial(
+                    _count_turns, include_tools=include_tools and expect_min is None
+                ),
                 subject=f"session {self.id!r}",
                 wait=wait,
                 timeout=timeout,

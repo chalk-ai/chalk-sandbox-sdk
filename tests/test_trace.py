@@ -1582,6 +1582,26 @@ def test_transcript_waits_for_tool_spans_when_the_session_has_no_llm_turn(
     assert clock[0] < 60
 
 
+def test_transcript_expect_min_counts_llm_turns_not_tool_calls(
+    clock: list[float],
+) -> None:
+    """One turn and one tool call do not meet ``expect_min=2``."""
+    spans = [
+        _llm_at("llm-1", "2026-08-17T00:00:00Z", "one"),
+        _tool_span(
+            "tool-1",
+            "2026-08-17T00:00:05Z",
+            **{"input.value": "{}", "output.value": "found"},
+        ),
+    ]
+    client, _ = _client({"list_span": [_response({"spans": spans})] * 20})
+
+    with pytest.raises(TimeoutError):
+        Trace("session-1", _client=client).transcript(
+            expect_min=2, quiet_for=0, timeout=5, poll_interval=1
+        )
+
+
 def test_transcript_tool_result_gets_the_turn_content_checks() -> None:
     truncated = _tool_span(
         "tool-1",
