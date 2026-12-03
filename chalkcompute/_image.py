@@ -150,7 +150,7 @@ class Image:
         if self._volume_mounts:
             raise ValueError(
                 "Publishing an image with pinned volume mounts would lose its files. "
-                "Use strategy=\"copy\" for local files and pass volumes to the workload instead."
+                'Use strategy="copy" for local files and pass volumes to the workload instead.'
             )
         from chalkcompute._connect import ConnectClient
         from chalkcompute._gen.chalk.sandbox.v1 import service_connect
