@@ -1868,6 +1868,16 @@ def _cleanup_temp_files(paths: list[str]) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _build_output_schema(func: Callable[..., Any], return_type: Any) -> Any:
+    from chalkcompute._arrow_schema import rich_to_arrow_schema
+
+    output_schema = rich_to_arrow_schema({"result": return_type})
+    description = inspect.getdoc(func)
+    if description:
+        output_schema.metadata["chalk.function.description"] = description
+    return output_schema
+
+
 def _build_schemas(func: Callable[..., Any]) -> tuple[Any, Any]:
     """Derive input/output ``arrow_pb.Schema`` protos from function type hints.
 
@@ -1946,11 +1956,7 @@ def _build_schemas(func: Callable[..., Any]) -> tuple[Any, Any]:
             if args:
                 return_type = args[0]
 
-    output_schema = rich_to_arrow_schema({"result": return_type})
-
-    description = inspect.getdoc(func)
-    if description:
-        output_schema.metadata["chalk.function.description"] = description
+    output_schema = _build_output_schema(func, return_type)
 
     # Store function traits in schema metadata for client discovery.
     if is_generator:
