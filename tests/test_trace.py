@@ -296,6 +296,39 @@ def test_transcript_hydrates_object_stored_turns() -> None:
     assert [(r.trace_id, r.include_content) for r in get_trace] == [("trace-1", True)]
 
 
+def test_transcript_hydrates_turns_stored_in_the_fallback_object() -> None:
+    listed = _span_dict(
+        "llm-1",
+        **{
+            "openinference.span.kind": "LLM",
+            "chalk.ai.fallback_object_uri": "s3://private-test-bucket/env/fallback/x.jsonl",
+        },
+    )
+    hydrated = {
+        **listed,
+        "attributes": {
+            **listed["attributes"],
+            "input.value": "fallback prompt",
+            "output.value": "fallback completion",
+        },
+    }
+    client, _ = _client(
+        {
+            "list_span": [_response({"spans": [listed]})],
+            "get_trace": [
+                _response({"trace": {"traceId": "trace-1", "spans": [hydrated]}})
+            ],
+        }
+    )
+
+    text = Trace("session-1", _client=client).transcript(
+        wait=False, require_content=True
+    )
+
+    assert "[prompt]\nfallback prompt" in text
+    assert "[completion]\nfallback completion" in text
+
+
 def test_transcript_renders_loaded_tool_call_turn_without_bodies() -> None:
     loaded = _pointer_only_llm_span()
     loaded["attributes"] = {

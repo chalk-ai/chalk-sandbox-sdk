@@ -80,6 +80,8 @@ _SPAN_KIND_ATTRIBUTE = "openinference.span.kind"
 # Chalk's trace writer stores AI span bodies in object storage and leaves only
 # a pointer (with offset/length/checksum) on the indexed span.
 _OBJECT_URI_ATTRIBUTE = "chalk.ai.object_uri"
+# The writer stores content here when the primary content object could not be written.
+_FALLBACK_OBJECT_URI_ATTRIBUTE = "chalk.ai.fallback_object_uri"
 
 
 class TraceError(Exception):
@@ -850,7 +852,10 @@ def _needs_hydration(span: Span) -> bool:
     """A pointer to stored content with no body loaded for either direction."""
     attributes = span.attributes
     return (
-        _OBJECT_URI_ATTRIBUTE in attributes
+        (
+            _OBJECT_URI_ATTRIBUTE in attributes
+            or _FALLBACK_OBJECT_URI_ATTRIBUTE in attributes
+        )
         and "input.value" not in attributes
         and "output.value" not in attributes
     )
@@ -971,7 +976,7 @@ class TraceClient:
     ) -> list[Span]:
         """Load object-stored AI span content onto ``spans``.
 
-        Spans carrying ``chalk.ai.object_uri`` but no ``input.value`` or
+        Spans carrying ``chalk.ai.object_uri`` (or ``chalk.ai.fallback_object_uri``) but no ``input.value`` or
         ``output.value`` get their content from one ``GetTrace(include_content)``
         call per distinct trace id, merged over their attributes by span id.
         Other spans are returned unchanged and need no call. The server fails the
