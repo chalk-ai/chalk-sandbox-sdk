@@ -238,7 +238,9 @@ def main() -> None:
 
     client = ConnectClient()
 
-    if max_retries > 0 and retry_count >= max_retries:
+    # The marker counts attempts already started. A run gets the first attempt plus
+    # max_retries retries, so it is exhausted only once every one has started.
+    if max_retries > 0 and retry_count > max_retries:
         try:
             _update_status(client, run_id, tr_pb.TrainingRunStatus.WORKING)
         except Exception:
@@ -309,7 +311,7 @@ def main() -> None:
         if max_retries > 0 and retry_count < max_retries:
             logger.info(
                 "%d/%d retries remaining, exiting for restart",
-                max_retries - retry_count - 1,
+                max_retries - retry_count,
                 max_retries,
             )
             sys.exit(1)
