@@ -4,7 +4,7 @@ import uuid
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 import pyarrow as pa
 import pytest
@@ -13,6 +13,7 @@ from connectrpc.errors import ConnectError as ConnectRpcError
 
 from chalkcompute._evaluation import (
     DatasetRevisionRef,
+    Evaluation,
     EvaluationClient,
     EvaluationError,
     EvaluationNotFoundError,
@@ -548,7 +549,9 @@ def test_run_waits_until_success_and_exposes_result_dataset() -> None:
     assert json.loads(run_request.metadata.to_json()) == {"git_sha": "abc123"}
 
 
-def _create_run_client(run: dict[str, Any]) -> tuple[_FakeConnectClient, Any]:
+def _create_run_client(
+    run: dict[str, Any],
+) -> tuple[_FakeConnectClient, EvaluationClient, Evaluation]:
     connect = _FakeConnectClient(
         {
             "get_evaluation": [
@@ -566,11 +569,13 @@ def _create_run_client(run: dict[str, Any]) -> tuple[_FakeConnectClient, Any]:
         }
     )
     client = EvaluationClient(connect_client=connect)  # type: ignore[arg-type]
-    return connect, client.get("eval-1")
+    return connect, client, client.get("eval-1")
 
 
 def test_run_omits_execution_mode_by_default() -> None:
-    connect, evaluation = _create_run_client(_run_dict("EVALUATION_RUN_STATUS_PENDING"))
+    connect, _, evaluation = _create_run_client(
+        _run_dict("EVALUATION_RUN_STATUS_PENDING")
+    )
 
     run = evaluation.run()
 
@@ -581,49 +586,78 @@ def test_run_omits_execution_mode_by_default() -> None:
 
 
 @pytest.mark.parametrize(
-    ("execution_mode", "expected_pb", "expected_json"),
-    [
-        (
-            EvaluationRunExecutionMode.WORKFLOW,
-            evaluation_pb.EvaluationRunExecutionMode.WORKFLOW,
-            "EVALUATION_RUN_EXECUTION_MODE_WORKFLOW",
-        ),
-        (
-            "workflow",
-            evaluation_pb.EvaluationRunExecutionMode.WORKFLOW,
-            "EVALUATION_RUN_EXECUTION_MODE_WORKFLOW",
-        ),
-        (
-            "on_read",
-            evaluation_pb.EvaluationRunExecutionMode.ON_READ,
-            "EVALUATION_RUN_EXECUTION_MODE_ON_READ",
-        ),
-    ],
+    "execution_mode", [EvaluationRunExecutionMode.WORKFLOW, "workflow"]
 )
-def test_run_sends_execution_mode_and_exposes_it_on_run(
-    execution_mode: EvaluationRunExecutionMode | str,
-    expected_pb: evaluation_pb.EvaluationRunExecutionMode,
-    expected_json: str,
+def test_run_sends_explicit_workflow_mode(
+    execution_mode: EvaluationRunExecutionMode | Literal["workflow"],
 ) -> None:
-    connect, evaluation = _create_run_client(
+    connect, _, evaluation = _create_run_client(
         {
             **_run_dict("EVALUATION_RUN_STATUS_PENDING"),
-            "executionMode": expected_json,
+            "executionMode": "EVALUATION_RUN_EXECUTION_MODE_WORKFLOW",
         }
     )
 
-    run = evaluation.run(execution_mode=execution_mode)  # type: ignore[arg-type]
+    run = evaluation.run(execution_mode=execution_mode)
 
     run_request = connect.calls[-1][1]
     assert isinstance(run_request, evaluation_pb.CreateEvaluationRunRequest)
-    assert run_request.execution_mode == expected_pb
-    assert json.loads(run_request.to_json())["executionMode"] == expected_json
-    assert run.execution_mode is EvaluationRunExecutionMode(execution_mode)
+    assert (
+        run_request.execution_mode == evaluation_pb.EvaluationRunExecutionMode.WORKFLOW
+    )
+    assert json.loads(run_request.to_json())["executionMode"] == (
+        "EVALUATION_RUN_EXECUTION_MODE_WORKFLOW"
+    )
+    assert run.execution_mode is EvaluationRunExecutionMode.WORKFLOW
+
+
+@pytest.mark.parametrize(
+    "execution_mode", [EvaluationRunExecutionMode.ON_READ, "on_read"]
+)
+@pytest.mark.parametrize(
+    "assigned_mode",
+    [EvaluationRunExecutionMode.ON_READ, EvaluationRunExecutionMode.WORKFLOW],
+)
+@pytest.mark.parametrize("use_handle", [True, False], ids=["handle", "client"])
+def test_run_warns_for_explicit_on_read_and_returns_assigned_mode(
+    execution_mode: EvaluationRunExecutionMode | Literal["on_read"],
+    assigned_mode: EvaluationRunExecutionMode,
+    use_handle: bool,
+) -> None:
+    connect, client, evaluation = _create_run_client(
+        {
+            **_run_dict("EVALUATION_RUN_STATUS_PENDING"),
+            "executionMode": f"EVALUATION_RUN_EXECUTION_MODE_{assigned_mode.name}",
+        }
+    )
+
+    with pytest.warns(FutureWarning, match='"on_read" is deprecated') as caught:
+        if use_handle:
+            run = evaluation.run(execution_mode=execution_mode)
+        else:
+            run = client.run("eval-1", execution_mode=execution_mode)
+
+    assert len(caught) == 1
+    assert [method for method, _ in connect.calls] == [
+        "get_evaluation",
+        "create_evaluation_run",
+    ]
+    run_request = connect.calls[-1][1]
+    assert isinstance(run_request, evaluation_pb.CreateEvaluationRunRequest)
+    assert (
+        run_request.execution_mode == evaluation_pb.EvaluationRunExecutionMode.ON_READ
+    )
+    assert json.loads(run_request.to_json())["executionMode"] == (
+        "EVALUATION_RUN_EXECUTION_MODE_ON_READ"
+    )
+    assert run.execution_mode is assigned_mode
 
 
 @pytest.mark.parametrize("execution_mode", ["unspecified", "eventually"])
 def test_run_rejects_invalid_execution_mode(execution_mode: str) -> None:
-    connect, evaluation = _create_run_client(_run_dict("EVALUATION_RUN_STATUS_PENDING"))
+    connect, _, evaluation = _create_run_client(
+        _run_dict("EVALUATION_RUN_STATUS_PENDING")
+    )
 
     with pytest.raises(ValueError, match="execution_mode"):
         evaluation.run(execution_mode=execution_mode)  # type: ignore[arg-type]

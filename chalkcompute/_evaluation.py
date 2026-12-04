@@ -23,6 +23,7 @@ import builtins
 import json
 import math
 import time
+import warnings
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -293,7 +294,7 @@ class EvaluationRunExecutionMode(str, Enum):
 
     UNSPECIFIED = "unspecified"
     ON_READ = "on_read"
-    """The server reconciles the run and computes its summary when the run is read."""
+    """An on-read run advances when it is read. Deprecated as a run input."""
     WORKFLOW = "workflow"
     """A workflow on the environment's workflow orchestrator watches the run's SQL
     job and computes its summary. Requires the environment to have a workflow
@@ -450,6 +451,8 @@ class Evaluation:
         ``execution_mode`` selects how the server drives the run to completion.
         When it is omitted, the server uses ``"workflow"`` if the environment
         can reach a workflow orchestrator, and ``"on_read"`` otherwise.
+        Explicit ``"on_read"`` is deprecated. Omit ``execution_mode`` to let
+        the server choose. The returned run reports the mode it was assigned.
         """
         return self._require_client().run(
             self.id, metadata=metadata, execution_mode=execution_mode
@@ -1290,6 +1293,8 @@ class EvaluationClient:
         ``execution_mode`` selects how the server drives the run to completion.
         When it is omitted, the server uses ``"workflow"`` if the environment
         can reach a workflow orchestrator, and ``"on_read"`` otherwise.
+        Explicit ``"on_read"`` is deprecated. Omit ``execution_mode`` to let
+        the server choose. The returned run reports the mode it was assigned.
         """
         evaluation_id = evaluation_id.strip()
         if not evaluation_id:
@@ -1299,6 +1304,12 @@ class EvaluationClient:
             if execution_mode is None
             else _run_execution_mode_to_proto(execution_mode)
         )
+        if execution_mode_pb == evaluation_pb.EvaluationRunExecutionMode.ON_READ:
+            warnings.warn(
+                'Execution mode "on_read" is deprecated. Omit execution_mode to let Chalk choose.',
+                FutureWarning,
+                stacklevel=3,
+            )
         stub = self._connect.stub(evaluation_connect.EvaluationServiceClientSync)
         response = self._call(
             stub.create_evaluation_run,
