@@ -850,7 +850,9 @@ def test_iter_result_batches_times_out_waiting_for_query(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _mock_result_poll_clock(monkeypatch)
-    connect = _FakeConnectClient({"get_evaluation_run": [_evaluation_result_run("PENDING")] * 2})
+    connect = _FakeConnectClient(
+        {"get_evaluation_run": [_evaluation_result_run("PENDING")] * 2}
+    )
     client = EvaluationClient(connect_client=connect)  # type: ignore[arg-type]
 
     with pytest.raises(TimeoutError, match="run-1"):

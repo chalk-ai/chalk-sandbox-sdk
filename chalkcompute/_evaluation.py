@@ -1507,7 +1507,9 @@ class EvaluationClient:
         """Fetch an evaluation run by identifier."""
         return self._get_run(evaluation_run_id)
 
-    def _get_run(self, evaluation_run_id: str, *, timeout: float = 30.0) -> EvaluationRun:
+    def _get_run(
+        self, evaluation_run_id: str, *, timeout: float = 30.0
+    ) -> EvaluationRun:
         evaluation_run_id = evaluation_run_id.strip()
         if not evaluation_run_id:
             raise ValueError("evaluation_run_id is required")
@@ -1527,7 +1529,9 @@ class EvaluationClient:
     ) -> sql_service_pb.ReadSqlQueryResultsResponse | None:
         stub = self._connect.stub(sql_service_connect.SqlServiceClientSync)
         try:
-            return self._connect.call(stub.read_sql_query_results, request, timeout=timeout)
+            return self._connect.call(
+                stub.read_sql_query_results, request, timeout=timeout
+            )
         except ConnectRpcError as exc:
             if exc.code == Code.NOT_FOUND:
                 return None
