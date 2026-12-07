@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 from connectrpc.client import ConnectClientSync
 from connectrpc.method import IdempotencyLevel, MethodInfo
 
-from .service_pb import BuildCustomImageRequest, BuildCustomImageResponse, CreateSandboxRequest, CreateSandboxResponse, ExecRequest, ExecResponse, GetCustomImageBuildLogsRequest, GetCustomImageBuildLogsResponse, GetCustomImageBuildRequest, GetCustomImageBuildResponse, GetCustomImageBuildUsageRequest, GetCustomImageBuildUsageResponse, GetCustomImageBuildWorkflowRequest, GetCustomImageBuildWorkflowResponse, GetCustomImageRequest, GetCustomImageResponse, GetImagePullCredentialsRequest, GetImagePullCredentialsResponse, GetOrBuildCustomImageRequest, GetOrBuildCustomImageResponse, GetSandboxRequest, GetSandboxResponse, ListCustomImageBuildsRequest, ListCustomImageBuildsResponse, ListSandboxesRequest, ListSandboxesResponse, StreamCustomImageBuildUpdatesRequest, StreamCustomImageBuildUpdatesResponse, TerminateSandboxRequest, TerminateSandboxResponse
+from .service_pb import BuildCustomImageRequest, BuildCustomImageResponse, CreateSandboxRequest, CreateSandboxResponse, ExecRequest, ExecResponse, GetCustomImageBuildLogsRequest, GetCustomImageBuildLogsResponse, GetCustomImageBuildRequest, GetCustomImageBuildResponse, GetCustomImageBuildUsageRequest, GetCustomImageBuildUsageResponse, GetCustomImageBuildWorkflowRequest, GetCustomImageBuildWorkflowResponse, GetCustomImageRequest, GetCustomImageResponse, GetImagePullCredentialsRequest, GetImagePullCredentialsResponse, GetOrBuildCustomImageRequest, GetOrBuildCustomImageResponse, GetSandboxRequest, GetSandboxResponse, ListCustomImageBuildsRequest, ListCustomImageBuildsResponse, ListImageFacetsRequest, ListImageFacetsResponse, ListSandboxesRequest, ListSandboxesResponse, PublishImageTagsRequest, PublishImageTagsResponse, RemoveImageTagsRequest, RemoveImageTagsResponse, StreamCustomImageBuildUpdatesRequest, StreamCustomImageBuildUpdatesResponse, TerminateSandboxRequest, TerminateSandboxResponse
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator, Mapping
@@ -249,6 +249,51 @@ class CustomImageServiceClientSync(ConnectClientSync):
             headers=headers,
             timeout_ms=timeout_ms,
         )
+    def publish_image_tags(
+        self,
+        request: PublishImageTagsRequest,
+        *,
+        headers: Headers | Mapping[str, str] | None = None,
+        timeout_ms: int | None = None,
+    ) -> PublishImageTagsResponse:
+        """
+        PublishImageTags assigns references atomically to a built image. Publishing an
+        existing reference moves only that reference; other names are unchanged.
+        """
+        return self.execute_unary(
+            request=request,
+            method=MethodInfo(
+                name="PublishImageTags",
+                service_name="chalk.sandbox.v1.CustomImageService",
+                input=PublishImageTagsRequest,
+                output=PublishImageTagsResponse,
+                idempotency_level=IdempotencyLevel.UNKNOWN,
+            ),
+            headers=headers,
+            timeout_ms=timeout_ms,
+        )
+    def remove_image_tags(
+        self,
+        request: RemoveImageTagsRequest,
+        *,
+        headers: Headers | Mapping[str, str] | None = None,
+        timeout_ms: int | None = None,
+    ) -> RemoveImageTagsResponse:
+        """
+        RemoveImageTags atomically removes selected associations, retaining images.
+        """
+        return self.execute_unary(
+            request=request,
+            method=MethodInfo(
+                name="RemoveImageTags",
+                service_name="chalk.sandbox.v1.CustomImageService",
+                input=RemoveImageTagsRequest,
+                output=RemoveImageTagsResponse,
+                idempotency_level=IdempotencyLevel.UNKNOWN,
+            ),
+            headers=headers,
+            timeout_ms=timeout_ms,
+        )
     def list_custom_image_builds(
         self,
         request: ListCustomImageBuildsRequest,
@@ -267,6 +312,28 @@ class CustomImageServiceClientSync(ConnectClientSync):
                 service_name="chalk.sandbox.v1.CustomImageService",
                 input=ListCustomImageBuildsRequest,
                 output=ListCustomImageBuildsResponse,
+                idempotency_level=IdempotencyLevel.UNKNOWN,
+            ),
+            headers=headers,
+            timeout_ms=timeout_ms,
+        )
+    def list_image_facets(
+        self,
+        request: ListImageFacetsRequest,
+        *,
+        headers: Headers | Mapping[str, str] | None = None,
+        timeout_ms: int | None = None,
+    ) -> ListImageFacetsResponse:
+        """
+        ListImageFacets lists the available filters for the calling environment's images.
+        """
+        return self.execute_unary(
+            request=request,
+            method=MethodInfo(
+                name="ListImageFacets",
+                service_name="chalk.sandbox.v1.CustomImageService",
+                input=ListImageFacetsRequest,
+                output=ListImageFacetsResponse,
                 idempotency_level=IdempotencyLevel.UNKNOWN,
             ),
             headers=headers,

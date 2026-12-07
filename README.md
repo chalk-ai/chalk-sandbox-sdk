@@ -288,6 +288,68 @@ img = Image.debian_slim()  # python:3.14-slim-trixie
 img = Image.from_dockerfile("Dockerfile").pip_install(["extra-dep"])
 ```
 
+### Published image names
+
+Build images explicitly and publish one reference at a time. A missing tag
+means `latest`; publishing a version does not also update `latest`.
+
+```python
+from chalkcompute import Image, SandboxClient
+
+image = Image.debian_slim().pip_install(["pandas"]).build()
+image.publish("analytics")                  # analytics:latest
+image.publish("analytics:v1", "analytics:latest")  # both aliases move atomically
+
+with SandboxClient.from_env() as client:
+    sandbox = client.create(image=Image.from_name("analytics:v1"))
+Image.remove_tags("analytics:v1")          # keeps the image and running sandbox
+Image.remove_name("analytics")             # removes every remaining tag under analytics
+```
+
+`Image.from_name()` performs one lookup in the caller's active environment and
+returns a pinned image. The create call sends that concrete image reference;
+moving the name later does not change it. Plain strings such as
+`image="python:3.12"` or `image="analytics:stable"` remain registry references.
+
+Each name:tag is unique within the active environment. Publishing several
+references moves them atomically; other references remain unchanged.
+`Image.remove_tags()` requires explicit name:tag values and removes the entire
+batch only if every mapping still matches its resolved content hash.
+`Image.remove_name()` accepts a bare name and removes all its tags. Both preserve
+the underlying images. Name lookup never builds images.
+
+Use `build(publish_as=["analytics:v1", "analytics:latest"])` to build, wait for
+success, and then publish. A nonempty list implies `materialize=True` for plain
+bases. Publication is a separate RPC, so retrying after a publish failure reuses
+the built artifact. Publishing itself requires a built image and never builds
+implicitly. Images carrying pinned volume mounts cannot be published as container
+image content; bake local files with `strategy="copy"` and attach volumes when
+creating a workload instead.
+
+For notebook-compatible images, use the server-selected Chalk notebook base:
+
+```python
+image = Image.notebook().pip_install(["pandas", "numpy"]).build()
+image.publish("notebook-analytics")
+```
+
+The notebook image picker can then select the published image. Image construction
+and reference publishing stay in SDK code rather than the notebook settings form.
+
+For a plain base with no build steps, `build()` reuses its registry URI by
+default, including when pinning volumes. To publish that base, materialize it
+through Chalk's builder explicitly:
+
+```python
+image = Image.debian_slim().build(materialize=True)
+image.publish("python-base")
+```
+
+Layered images and `Image.notebook()` already use the builder and can be
+published after `build()` without this flag. Materialization reuses cached
+artifacts; it does not force a rebuild. Published names do not retain volume
+mounts, so pass those separately when creating a workload.
+
 ### Build steps
 
 ```python

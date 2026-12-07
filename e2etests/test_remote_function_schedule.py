@@ -42,4 +42,5 @@ def _assert_scheduled_function(function_name: str) -> None:
     assert version.config is not None
     assert version.config.schedule == "10m"
 
+    fn.wait_ready()
     assert fn.remote() is None

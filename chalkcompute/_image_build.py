@@ -77,6 +77,7 @@ def build_image_snapshot(
     *,
     volumes: Iterable[tuple[str | Volume, str] | Volume | VolumeMount] | None = None,
     name: str | None = None,
+    materialize: bool = False,
     chalk_client: Any | None = None,
     poll_interval: float = 0.5,
     timeout: float = 600.0,
@@ -91,6 +92,8 @@ def build_image_snapshot(
         Additional volume references to pin in the built image.
     name
         Optional source volume name for local volume files.
+    materialize
+        Import a plain base into an environment-owned, publishable artifact.
     chalk_client
         Optional client for authentication.
     poll_interval
@@ -108,12 +111,19 @@ def build_image_snapshot(
     mounts = merge_mounts(mounts)
     lazy = image.lazy_local_files_grouped_for_volume_mounts()
     name = name or default_source_volume_name(image)
+    force_materialize = materialize and not image._materialized
+    materialized = (
+        image._materialized
+        or force_materialize
+        or recipe.as_image_uri_if_possible() is None
+    )
     with VolumeClient.from_env(chalk_client=chalk_client) as driver:
         uri = build_image(
             driver._connect,
             recipe,
             poll_interval=poll_interval,
             timeout=timeout,
+            materialize=force_materialize,
         )
         pinned = [pinned_volume_mount(driver, mount) for mount in mounts]
         if lazy:
@@ -125,7 +135,7 @@ def build_image_snapshot(
                     timeout=timeout,
                 )
             )
-    return Image._from_built(uri, pinned)
+    return Image._from_built(uri, pinned, materialized=materialized)
 
 
 def normalize_image_volumes(
