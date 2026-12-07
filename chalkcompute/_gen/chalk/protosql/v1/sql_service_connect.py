@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 from connectrpc.client import ConnectClientSync
 from connectrpc.method import IdempotencyLevel, MethodInfo
 
-from .sql_service_pb import ExecuteSqlQueryRequest, ExecuteSqlQueryResponse, ExecuteSqlQueryStreamRequest, ExecuteSqlQueryStreamResponse, GetDbCatalogsRequest, GetDbCatalogsResponse, GetDbSchemasRequest, GetDbSchemasResponse, GetOfflineQueryInputsRequest, GetOfflineQueryInputsResponse, GetOfflineQueryPreviewRequest, GetOfflineQueryPreviewResponse, GetOfflineQueryStatsRequest, GetOfflineQueryStatsResponse, GetTablesRequest, GetTablesResponse, PlanSqlQueryRequest, PlanSqlQueryResponse, PollSqlQueryRequest, PollSqlQueryResponse
+from .sql_service_pb import CancelSqlQueryRequest, CancelSqlQueryResponse, ExecuteSqlQueryRequest, ExecuteSqlQueryResponse, ExecuteSqlQueryStreamRequest, ExecuteSqlQueryStreamResponse, GetDbCatalogsRequest, GetDbCatalogsResponse, GetDbSchemasRequest, GetDbSchemasResponse, GetOfflineQueryInputsRequest, GetOfflineQueryInputsResponse, GetOfflineQueryPreviewRequest, GetOfflineQueryPreviewResponse, GetOfflineQueryStatsRequest, GetOfflineQueryStatsResponse, GetTablesRequest, GetTablesResponse, PlanSqlQueryRequest, PlanSqlQueryResponse, PollSqlQueryRequest, PollSqlQueryResponse, ReadSqlQueryResultsRequest, ReadSqlQueryResultsResponse
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator, Mapping
@@ -116,15 +116,9 @@ class SqlServiceClientSync(ConnectClientSync):
         timeout_ms: int | None = None,
     ) -> Iterator[ExecuteSqlQueryStreamResponse]:
         """
-        Execute a SQL query, emitting each chunk of the result as the plan produces it instead of
-        gathering the whole result first. Same request as ExecuteSqlQuery and the same execution;
-        only the delivery differs, so a query whose leading rows are cheap becomes visible while
-        its expensive tail is still running.
-
-        Rows are streamed, never persisted, and never profiled: async_options,
-        persistence_settings.enabled and column_profile_options.enabled are each rejected, since
-        each of them replaces the plan's row output with something else (an operation id to poll,
-        a write summary, an aggregation over the whole result). Use ExecuteSqlQuery for those.
+        Execute a persisted query and stream committed-partition availability. A sync
+        reader owns execution and disconnecting cancels it. Async execution is owned by
+        its existing job and survives the reader. Fetch rows through ReadSqlQueryResults.
         """
         return self.execute_server_stream(
             request=request,
@@ -133,6 +127,25 @@ class SqlServiceClientSync(ConnectClientSync):
                 service_name="chalk.protosql.v1.SqlService",
                 input=ExecuteSqlQueryStreamRequest,
                 output=ExecuteSqlQueryStreamResponse,
+                idempotency_level=IdempotencyLevel.UNKNOWN,
+            ),
+            headers=headers,
+            timeout_ms=timeout_ms,
+        )
+    def read_sql_query_results(
+        self,
+        request: ReadSqlQueryResultsRequest,
+        *,
+        headers: Headers | Mapping[str, str] | None = None,
+        timeout_ms: int | None = None,
+    ) -> ReadSqlQueryResultsResponse:
+        return self.execute_unary(
+            request=request,
+            method=MethodInfo(
+                name="ReadSqlQueryResults",
+                service_name="chalk.protosql.v1.SqlService",
+                input=ReadSqlQueryResultsRequest,
+                output=ReadSqlQueryResultsResponse,
                 idempotency_level=IdempotencyLevel.UNKNOWN,
             ),
             headers=headers,
@@ -152,6 +165,25 @@ class SqlServiceClientSync(ConnectClientSync):
                 service_name="chalk.protosql.v1.SqlService",
                 input=PlanSqlQueryRequest,
                 output=PlanSqlQueryResponse,
+                idempotency_level=IdempotencyLevel.UNKNOWN,
+            ),
+            headers=headers,
+            timeout_ms=timeout_ms,
+        )
+    def cancel_sql_query(
+        self,
+        request: CancelSqlQueryRequest,
+        *,
+        headers: Headers | Mapping[str, str] | None = None,
+        timeout_ms: int | None = None,
+    ) -> CancelSqlQueryResponse:
+        return self.execute_unary(
+            request=request,
+            method=MethodInfo(
+                name="CancelSqlQuery",
+                service_name="chalk.protosql.v1.SqlService",
+                input=CancelSqlQueryRequest,
+                output=CancelSqlQueryResponse,
                 idempotency_level=IdempotencyLevel.UNKNOWN,
             ),
             headers=headers,
