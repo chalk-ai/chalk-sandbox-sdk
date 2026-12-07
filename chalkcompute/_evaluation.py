@@ -24,11 +24,11 @@ import json
 import math
 import time
 import warnings
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Generator, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import Enum
-from typing import Any, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError as ConnectRpcError
@@ -41,7 +41,11 @@ from chalkcompute._function import DeployedFunction, FunctionVersionInfo, Remote
 from chalkcompute._gen.chalk.evaluation.v1 import service_connect as evaluation_connect
 from chalkcompute._gen.chalk.evaluation.v1 import service_pb as evaluation_pb
 from chalkcompute._gen.chalk.evaluation.v1.service_pb import EvaluatorScope
+from chalkcompute._gen.chalk.protosql.v1 import sql_service_connect, sql_service_pb
 from chalkcompute._tracing import _instrumented
+
+if TYPE_CHECKING:
+    import pyarrow as pa
 
 
 class EvaluationError(Exception):
@@ -774,6 +778,7 @@ class EvaluationRun:
     execution_mode: EvaluationRunExecutionMode = EvaluationRunExecutionMode.UNSPECIFIED
     """How the server drives this run to completion."""
     _client: EvaluationClient | None = field(default=None, repr=False, compare=False)
+    _sql_query_id: str | None = field(default=None, repr=False, compare=False)
 
     @property
     def is_terminal(self) -> bool:
@@ -853,6 +858,124 @@ class EvaluationRun:
             raise EvaluationRunFailedError(current)
         return current
 
+    def iter_result_batches(
+        self,
+        *,
+        batch_size: int = 200,
+        poll_interval: float = 2.0,
+        timeout: float | None = 600.0,
+    ) -> Generator[pa.RecordBatch, None, None]:
+        """Yield committed result rows as PyArrow record batches, including during the run.
+
+        Install the ``chalkcompute[sql]`` extra to use this method. Each batch has
+        at most ``batch_size`` rows (1–8192). The iterator polls every
+        ``poll_interval`` seconds when waiting for more rows or for the run to
+        finish. ``timeout`` is the iteration deadline in seconds, or ``None``
+        to wait indefinitely. Closing the iterator leaves the run active.
+
+        Rows are provisional until the run succeeds. A failed or canceled run
+        raises :class:`EvaluationRunFailedError`. If SQL retries, the old cursor
+        is invalidated and the iterator raises :class:`EvaluationError`; discard
+        the previously yielded rows before reading from the new attempt.
+        """
+        if (
+            isinstance(batch_size, bool)
+            or not isinstance(batch_size, int)
+            or not 1 <= batch_size <= 8192
+        ):
+            raise ValueError("batch_size must be an integer between 1 and 8192")
+        if not math.isfinite(poll_interval) or poll_interval <= 0:
+            raise ValueError("poll_interval must be positive and finite")
+        if timeout is not None and (not math.isfinite(timeout) or timeout <= 0):
+            raise ValueError("timeout must be positive and finite or None")
+
+        import pyarrow as pa
+
+        client = self._require_client()
+        deadline = None if timeout is None else time.monotonic() + timeout
+
+        def time_remaining() -> float:
+            remaining = math.inf if deadline is None else deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(
+                    f"Timed out reading results for evaluation run {self.id!r}"
+                )
+            return remaining
+
+        current: EvaluationRun | None = None
+        next_refresh = 0.0
+        operation_id = ""
+        attempt_id = ""
+        cursor = (0, 0)
+        while True:
+            if current is None or (
+                not current.is_terminal and time.monotonic() >= next_refresh
+            ):
+                current = client._get_run(self.id, timeout=min(time_remaining(), 30.0))
+                next_refresh = time.monotonic() + poll_interval
+                if current.status in {
+                    EvaluationRunStatus.FAILED,
+                    EvaluationRunStatus.CANCELED,
+                }:
+                    raise EvaluationRunFailedError(current)
+
+            page = None
+            query_id = current._sql_query_id
+            if query_id:
+                if attempt_id and operation_id != query_id:
+                    raise EvaluationError(
+                        "The evaluation SQL query changed. Discard the previous query's rows."
+                    )
+                operation_id = query_id
+                page = client._read_result_page(
+                    sql_service_pb.ReadSqlQueryResultsRequest(
+                        operation_id=operation_id,
+                        attempt_id=attempt_id,
+                        partition=cursor[0],
+                        row_offset=cursor[1],
+                        max_rows=batch_size,
+                    ),
+                    timeout=min(time_remaining(), 30.0),
+                )
+            if page is None:
+                if current.is_terminal:
+                    raise EvaluationError(
+                        f"No SQL results are available for evaluation run {self.id!r}"
+                    )
+            else:
+                progress = page.progress
+                if progress is None or not progress.attempt_id:
+                    raise EvaluationError("SQL result page is missing attempt progress")
+                if attempt_id and attempt_id != progress.attempt_id:
+                    raise EvaluationError(
+                        "Evaluation SQL retried. Discard the previous attempt's rows."
+                    )
+                attempt_id = progress.attempt_id
+                completed = progress.completed
+                if completed is not None and completed.errors:
+                    if current.is_terminal:
+                        raise EvaluationError(
+                            "The evaluation SQL result contains execution errors"
+                        )
+                else:
+                    next_cursor = (page.next_partition, page.next_row_offset)
+                    if next_cursor > cursor:
+                        cursor = next_cursor
+                        if page.page_rows:
+                            with pa.ipc.open_stream(page.arrow_ipc) as reader:
+                                yield from reader
+                        continue
+                    if (
+                        next_cursor != cursor
+                        or page.page_rows
+                        or cursor[0] < progress.partitions
+                    ):
+                        raise EvaluationError("SQL result cursor did not advance")
+                    if completed is not None and current.is_terminal:
+                        return
+
+            time.sleep(min(poll_interval, time_remaining()))
+
     def rescore(
         self,
         *,
@@ -906,7 +1029,7 @@ class EvaluationRun:
 
 
 class EvaluationRunFailedError(EvaluationError):
-    """Raised when a waited evaluation run fails or is canceled."""
+    """Raised when an evaluation run being waited on or read fails or is canceled."""
 
     def __init__(self, run: EvaluationRun) -> None:
         detail = run.error_message or f"run entered {run.status.value} state"
@@ -1382,6 +1505,9 @@ class EvaluationClient:
     @_instrumented("chalkcompute.evaluation_run.get")
     def get_run(self, evaluation_run_id: str) -> EvaluationRun:
         """Fetch an evaluation run by identifier."""
+        return self._get_run(evaluation_run_id)
+
+    def _get_run(self, evaluation_run_id: str, *, timeout: float = 30.0) -> EvaluationRun:
         evaluation_run_id = evaluation_run_id.strip()
         if not evaluation_run_id:
             raise ValueError("evaluation_run_id is required")
@@ -1390,10 +1516,25 @@ class EvaluationClient:
             stub.get_evaluation_run,
             evaluation_pb.GetEvaluationRunRequest(evaluation_run_id=evaluation_run_id),
             not_found_subject=f"Evaluation run not found: {evaluation_run_id}",
+            timeout=timeout,
         )
         if response.evaluation_run is None:
             raise EvaluationError("GetEvaluationRun returned no run")
         return _evaluation_run_from_proto(response.evaluation_run, self)
+
+    def _read_result_page(
+        self, request: sql_service_pb.ReadSqlQueryResultsRequest, *, timeout: float
+    ) -> sql_service_pb.ReadSqlQueryResultsResponse | None:
+        stub = self._connect.stub(sql_service_connect.SqlServiceClientSync)
+        try:
+            return self._connect.call(stub.read_sql_query_results, request, timeout=timeout)
+        except ConnectRpcError as exc:
+            if exc.code == Code.NOT_FOUND:
+                return None
+            raise EvaluationError(
+                f"Reading evaluation results failed: {exc}",
+                status_code=_http_status_for_code(exc.code),
+            ) from exc
 
     @_instrumented("chalkcompute.evaluation_run.list")
     def list_runs(
@@ -1444,9 +1585,10 @@ class EvaluationClient:
         request: Any,
         *,
         not_found_subject: str | None = None,
+        timeout: float = 30.0,
     ) -> Any:
         try:
-            return self._connect.call(method, request)
+            return self._connect.call(method, request, timeout=timeout)
         except ConnectRpcError as exc:
             status_code = _http_status_for_code(exc.code)
             if exc.code == Code.NOT_FOUND and not_found_subject is not None:
@@ -1727,6 +1869,7 @@ def _evaluation_run_from_proto(
         error_message=raw.error_message or None,
         execution_mode=_parse_run_execution_mode(raw.execution_mode),
         _client=client,
+        _sql_query_id=raw.sql_query_id or None,
     )
 
 
