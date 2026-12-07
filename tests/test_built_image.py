@@ -843,6 +843,50 @@ def test_layered_and_notebook_builds_are_publishable_without_materialize(
     image_client.call.assert_called_once()
 
 
+@pytest.mark.parametrize("source", ["explicit", "pinned", "file", "directory"])
+def test_build_publish_rejects_volume_inputs_before_remote_work(
+    source, tmp_path, monkeypatch
+):
+    build = MagicMock(side_effect=AssertionError("unexpected remote build"))
+    monkeypatch.setattr(_image_build, "build_image_snapshot", build)
+    image = Image.debian_slim()
+    volumes = None
+    if source == "explicit":
+        volumes = iter([VolumeMount("assets", "/assets")])
+    elif source == "pinned":
+        image = Image._from_built(
+            "python:3.12", [VolumeMount("assets", "/assets", 7)], materialized=False
+        )
+    else:
+        path = tmp_path / "asset.txt"
+        path.write_text("asset")
+        image = (
+            image.add_local_file(path, "/assets/asset.txt")
+            if source == "file"
+            else image.add_local_dir(tmp_path, "/assets")
+        )
+    with pytest.raises(ValueError, match='strategy="copy"'):
+        image.build(volumes=volumes, publish_as=["analytics"])
+    build.assert_not_called()
+
+
+@pytest.mark.parametrize("directory", [False, True])
+def test_build_publish_accepts_copied_local_files(
+    directory, tmp_path, image_build_driver, image_client
+):
+    path = tmp_path / "asset.txt"
+    path.write_text("asset")
+    image = Image.debian_slim()
+    image = (
+        image.add_local_dir(tmp_path, "/assets", strategy="copy")
+        if directory
+        else image.add_local_file(path, "/assets/asset.txt", strategy="copy")
+    )
+    image.build(publish_as=["analytics"])
+    image_build_driver._connect.call.assert_called_once()
+    image_client.call.assert_called_once()
+
+
 def test_build_publish_failure_can_retry_completed_artifact(image_client, monkeypatch):
     build = MagicMock()
     monkeypatch.setattr(_image_build, "build_image_snapshot", build)

@@ -345,7 +345,8 @@ class Image:
         Raises
         ------
         ValueError
-            If a name is supplied without local volume files, or mounts conflict.
+            If a name is supplied without local volume files, mounts conflict,
+            or publication is requested with volume mounts or volume-backed files.
 
         Notes
         -----
@@ -366,6 +367,13 @@ class Image:
             )
         publish_names = [normalize_image_name(value) for value in publish_as or ()]
         materialize = materialize or bool(publish_names)
+        if publish_names:
+            volumes = list(volumes) if volumes is not None else []
+            if volumes or self._volume_mounts or self._lazy_local_files:
+                raise ValueError(
+                    "Published images cannot retain volume mounts. "
+                    'Use strategy="copy" for local files and pass volumes to the workload instead.'
+                )
         if name is not None and not self._lazy_local_files:
             raise ValueError(
                 "Image.build(name=...) requires local volume files to upload"
