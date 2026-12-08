@@ -298,6 +298,7 @@ _LAZY_MAP: dict[str, tuple[str, str]] = {
     "training": ("chalkcompute._training", "training"),
     # _workflow.py
     "WorkflowError": ("chalkcompute._workflow", "WorkflowError"),
+    "cancel_workflow": ("chalkcompute._workflow", "cancel_workflow"),
     "trigger_workflow": ("chalkcompute._workflow", "trigger_workflow"),
 }
 

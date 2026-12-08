@@ -227,6 +227,7 @@ from chalkcompute._training import TrainingRunHandle as TrainingRunHandle
 from chalkcompute._training import training as training
 
 from chalkcompute._workflow import WorkflowError as WorkflowError
+from chalkcompute._workflow import cancel_workflow as cancel_workflow
 from chalkcompute._workflow import trigger_workflow as trigger_workflow
 
 # Back-compat aliases: all volumes are versioned, so the qualifier is gone from
@@ -434,6 +435,7 @@ __all__ = [
     "TrainingError",
     "training",
     "WorkflowError",
+    "cancel_workflow",
     "trigger_workflow",
     "SessionSummary",
     "Span",
