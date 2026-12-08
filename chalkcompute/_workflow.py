@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
 
 class WorkflowError(Exception):
-    """Raised when a workflow cannot be started."""
+    """Raised when a workflow cannot be started or cancelled."""
 
 
 def _client(environment: str | None) -> Any:
@@ -50,7 +50,11 @@ def trigger_workflow(
         Keyword arguments for the workflow function. Values must be
         JSON-serializable.
     workflow_id
-        Idempotency key identifying this run. Defaults to a generated id.
+        The id to start the run under. Defaults to a generated id. Only one
+        workflow with a given id runs at a time: starting one while a workflow
+        with that id is still running raises
+        ``chalk.workflows.WorkflowAlreadyStartedError``, and the id can be
+        reused once that run closes.
     environment
         The environment to run against. Defaults to the ambient environment.
     wait
@@ -60,3 +64,35 @@ def trigger_workflow(
     return _client(environment).trigger_workflow(
         workflow, input, workflow_id=workflow_id, wait=wait
     )
+
+
+def cancel_workflow(
+    workflow_id: str,
+    *,
+    run_id: str | None = None,
+    reason: str | None = None,
+    environment: str | None = None,
+) -> None:
+    """Cancel a running workflow.
+
+    Returns once the cancellation is recorded. The workflow receives it at the
+    step it is waiting on and may clean up before it closes as cancelled; its
+    running tasks and children are cancelled with it.
+
+    Parameters
+    ----------
+    workflow_id
+        The id of the workflow to cancel.
+    run_id
+        A specific run of the workflow. Defaults to its latest run.
+    reason
+        Why the workflow is cancelled, recorded in its history.
+    environment
+        The environment the workflow runs in. Defaults to the ambient environment.
+    """
+    client = _client(environment)
+    if not hasattr(client, "cancel_workflow"):
+        raise WorkflowError(
+            "Cancelling workflows requires a newer chalkpy; upgrade 'chalkpy[workflows]'"
+        )
+    client.cancel_workflow(workflow_id, run_id=run_id, reason=reason)

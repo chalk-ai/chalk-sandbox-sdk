@@ -1,0 +1,1 @@
+- Add `cc.cancel_workflow(workflow_id, run_id=..., reason=...)`, which cancels a running `chalk.workflows` workflow with ambient credentials, and document that `cc.trigger_workflow` rejects a `workflow_id` whose workflow is still running
