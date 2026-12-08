@@ -4,6 +4,7 @@ import uuid
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Any, Literal
 
 import pyarrow as pa
@@ -28,6 +29,7 @@ from chalkcompute import scorers
 from chalkcompute._arrow_serde import arrow_encoder_for_annotation
 from chalkcompute._function import FunctionVersionInfo, RemoteFunction, _build_schemas
 from chalkcompute._gen.chalk.evaluation.v1 import service_pb as evaluation_pb
+from chalkcompute._gen.chalk.protosql.v1 import sql_service_pb as sql_pb
 from tests._fakes import FakeMethod, StubbedConnectClient
 
 
@@ -688,6 +690,174 @@ def test_wait_raises_typed_error_for_failed_run() -> None:
         run.wait()
 
     assert raised.value.run is run
+
+
+def _evaluation_result_run(status: str) -> evaluation_pb.GetEvaluationRunResponse:
+    run = _run_dict(f"EVALUATION_RUN_STATUS_{status}")
+    if status not in {"PENDING", "FAILED", "CANCELED"}:
+        run["sqlQueryId"] = "sql-query-1"
+    return _message(evaluation_pb.GetEvaluationRunResponse, {"evaluationRun": run})
+
+
+def _result_page(
+    partition: int, *, rows: list[int] | None = None, complete: bool = False
+) -> sql_pb.ReadSqlQueryResultsResponse:
+    data = b""
+    if rows:
+        batch = pa.record_batch({"row_id": rows})
+        sink = pa.BufferOutputStream()
+        with pa.ipc.new_stream(sink, batch.schema) as writer:
+            writer.write_batch(batch)
+        data = sink.getvalue().to_pybytes()
+    return sql_pb.ReadSqlQueryResultsResponse(
+        progress=sql_pb.SqlQueryResultProgress(
+            attempt_id="attempt-1",
+            partitions=partition,
+            completed=sql_pb.SqlQueryStreamCompleted() if complete else None,
+        ),
+        arrow_ipc=data,
+        page_rows=len(rows or []),
+        next_partition=partition,
+    )
+
+
+def _mock_result_poll_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = SimpleNamespace(now=0.0)
+
+    def sleep(seconds: float) -> None:
+        clock.now += seconds
+
+    monkeypatch.setattr(
+        "chalkcompute._evaluation.time",
+        SimpleNamespace(monotonic=lambda: clock.now, sleep=sleep),
+    )
+
+
+def test_iter_result_batches_yields_live_pages_and_drains_after_sql_completion(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _mock_result_poll_clock(monkeypatch)
+    connect = _FakeConnectClient(
+        {
+            "get_evaluation_run": [
+                _evaluation_result_run(status)
+                for status in (
+                    "PENDING",
+                    "RUNNING",
+                    "RUNNING",
+                    "FINALIZING",
+                    "SUCCEEDED",
+                )
+            ],
+            "read_sql_query_results": [
+                ConnectRpcError(Code.NOT_FOUND, "results are not available yet"),
+                _result_page(1, rows=[101, 102]),
+                _result_page(1),
+                _result_page(2, rows=[103], complete=True),
+                _result_page(2, complete=True),
+                _result_page(2, complete=True),
+            ],
+        }
+    )
+    client = EvaluationClient(connect_client=connect)  # type: ignore[arg-type]
+    run = client.get_run("run-1")
+    batches = run.iter_result_batches(batch_size=2)
+
+    assert next(batches).to_pylist() == [{"row_id": 101}, {"row_id": 102}]
+    assert [method for method, _ in connect.calls].count("get_evaluation_run") == 3
+    assert [batch.to_pylist() for batch in batches] == [[{"row_id": 103}]]
+    requests = [
+        req for method, req in connect.calls if method == "read_sql_query_results"
+    ]
+    assert [(req.attempt_id, req.partition, req.row_offset) for req in requests] == [
+        ("", 0, 0),
+        ("", 0, 0),
+        ("attempt-1", 1, 0),
+        ("attempt-1", 1, 0),
+        ("attempt-1", 2, 0),
+        ("attempt-1", 2, 0),
+    ]
+    assert all(
+        req.operation_id == "sql-query-1" and req.max_rows == 2 for req in requests
+    )
+
+
+@pytest.mark.parametrize("status", ["FAILED", "CANCELED"])
+def test_iter_result_batches_reports_terminal_failure_after_live_rows(
+    monkeypatch: pytest.MonkeyPatch, status: str
+) -> None:
+    _mock_result_poll_clock(monkeypatch)
+    connect = _FakeConnectClient(
+        {
+            "get_evaluation_run": [
+                _evaluation_result_run(state)
+                for state in ("PENDING", "RUNNING", status)
+            ],
+            "read_sql_query_results": [_result_page(1, rows=[101]), _result_page(1)],
+        }
+    )
+    client = EvaluationClient(connect_client=connect)  # type: ignore[arg-type]
+    batches = client.get_run("run-1").iter_result_batches()
+
+    assert next(batches).num_rows == 1
+    with pytest.raises(EvaluationRunFailedError) as raised:
+        next(batches)
+    assert raised.value.run.status.value == status.lower()
+
+
+def test_iter_result_batches_surfaces_sql_attempt_change() -> None:
+    connect = _FakeConnectClient(
+        {
+            "get_evaluation_run": [
+                _evaluation_result_run("RUNNING"),
+                _evaluation_result_run("RUNNING"),
+            ],
+            "read_sql_query_results": [
+                _result_page(1, rows=[101]),
+                ConnectRpcError(Code.FAILED_PRECONDITION, "SQL execution retried"),
+            ],
+        }
+    )
+    client = EvaluationClient(connect_client=connect)  # type: ignore[arg-type]
+    batches = client.get_run("run-1").iter_result_batches()
+
+    assert next(batches).num_rows == 1
+    with pytest.raises(EvaluationError, match="SQL execution retried"):
+        next(batches)
+    assert connect.calls[-1][1].attempt_id == "attempt-1"
+
+
+def test_closing_result_iterator_does_not_cancel_the_run() -> None:
+    connect = _FakeConnectClient(
+        {
+            "get_evaluation_run": [_evaluation_result_run("RUNNING")] * 2,
+            "read_sql_query_results": [_result_page(1, rows=[101])],
+        }
+    )
+    client = EvaluationClient(connect_client=connect)  # type: ignore[arg-type]
+    batches = client.get_run("run-1").iter_result_batches()
+
+    assert next(batches).num_rows == 1
+    batches.close()
+    assert [method for method, _ in connect.calls] == [
+        "get_evaluation_run",
+        "get_evaluation_run",
+        "read_sql_query_results",
+    ]
+
+
+def test_iter_result_batches_times_out_waiting_for_query(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _mock_result_poll_clock(monkeypatch)
+    connect = _FakeConnectClient(
+        {"get_evaluation_run": [_evaluation_result_run("PENDING")] * 2}
+    )
+    client = EvaluationClient(connect_client=connect)  # type: ignore[arg-type]
+
+    with pytest.raises(TimeoutError, match="run-1"):
+        next(client.get_run("run-1").iter_result_batches(timeout=0.5))
+    assert [method for method, _ in connect.calls] == ["get_evaluation_run"] * 2
 
 
 def test_get_maps_not_found_to_typed_error() -> None:
