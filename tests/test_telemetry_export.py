@@ -19,7 +19,7 @@ def test_unix_socket_grpc_endpoint_pins_default_authority(monkeypatch):
     monkeypatch.setenv(
         "OTEL_EXPORTER_OTLP_ENDPOINT", "unix:///run/chalk-otel/otlp.sock"
     )
-    exporter = create_span_exporter()
+    exporter = create_span_exporter(meter_provider=None)
     try:
         assert (
             "grpc.default_authority",
@@ -33,7 +33,7 @@ def test_non_unix_socket_grpc_endpoint_leaves_default_authority_alone(monkeypatc
     """The ``:authority`` fix is only needed for ``unix:`` targets."""
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc")
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://collector:4317")
-    exporter = create_span_exporter()
+    exporter = create_span_exporter(meter_provider=None)
     try:
         assert not any(
             key == "grpc.default_authority"
@@ -65,7 +65,7 @@ def test_export_outage_is_reported_once_without_muting_other_exporters(caplog):
 def test_signal_protocol_takes_precedence(monkeypatch):
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf")
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", "grpc")
-    exporter = create_span_exporter()
+    exporter = create_span_exporter(meter_provider=None)
     try:
         assert ".grpc." in type(exporter._exporter).__module__
     finally:
@@ -75,7 +75,7 @@ def test_signal_protocol_takes_precedence(monkeypatch):
 def test_default_protocol_stays_http(monkeypatch):
     monkeypatch.delenv("OTEL_EXPORTER_OTLP_PROTOCOL", raising=False)
     monkeypatch.delenv("OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", raising=False)
-    exporter = create_span_exporter()
+    exporter = create_span_exporter(meter_provider=None)
     try:
         assert ".http." in type(exporter._exporter).__module__
     finally:
@@ -87,7 +87,7 @@ def test_exporter_implementation_logs_are_scoped_and_available_at_debug(
     monkeypatch, caplog, protocol
 ):
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", protocol)
-    exporter = create_span_exporter()
+    exporter = create_span_exporter(meter_provider=None)
     module = (
         "opentelemetry.exporter.otlp.proto.grpc.exporter"
         if protocol == "grpc"
