@@ -244,6 +244,7 @@ from chalkcompute._git import GitConfig as GitConfig
 from chalkcompute._git import GitError as GitError
 
 __all__ = [
+    "Dashboard",
     "WeightStream",
     "WeightPublisher",
     "WeightStreamError",
