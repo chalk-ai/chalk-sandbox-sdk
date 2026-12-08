@@ -75,10 +75,10 @@ from chalkcompute._remote_function_tracing import (
 )
 from chalkcompute._tracing import _instrumented
 from chalkcompute._volume import (
-    Volume,
     VolumeClient,
     VolumeMount,
     VolumeMountType,
+    Volumes,
     cleanup_owned_volumes,
     referenced_volume_mount,
 )
@@ -390,7 +390,7 @@ class ScalingGroup:
         gpu: str | None = None,
         env: Mapping[str, str | _Secret] | None = None,
         secrets: list[_Secret] | None = None,
-        volumes: list[tuple[str | Volume, str] | Volume | VolumeMount] | None = None,
+        volumes: Volumes | None = None,
         entrypoint: list[str] | None = None,
         port: int | None = 8080,
         protocol: str = "http",

@@ -1180,6 +1180,10 @@ if use_shared_cache:
 client.run(sandbox)
 ```
 
+Volumes are mounted when the sandbox starts: pass `volumes={"/cache": "build-cache"}`
+or call `mount_volume` before running it. See [Volumes in sandboxes](docs/sandbox-volumes.md),
+which also compares Chalk's volume mounts with Modal, E2B, and Daytona.
+
 Sandboxes default to a platform-managed Chalk identity representing the creating
 user or service token. Inside deployed functions and classes, indicated by a
 nonempty `CHALK_REMOTE_FUNCTION`, identity defaults to disabled. Set
