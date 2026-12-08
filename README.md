@@ -1646,3 +1646,30 @@ On RPC failure, `ExecStreamError.code` identifies the error and `.result` retain
 the known exit status and, for `exec()`, collected output. `DATA_LOSS` is not retried.
 After a terminal event, the SDK allows 30 seconds for the final status, then cancels
 the response and raises `DEADLINE_EXCEEDED`. Running commands are unaffected.
+
+## Dashboards
+
+Create a shared monitoring dashboard in the active environment:
+
+```python
+import chalkcompute as cc
+from chalkcompute import dashboard as d
+
+traffic = d.AccessLogs().aggregate(d.Count())
+errors = d.Logs("severity:ERROR")
+spec = cc.Dashboard(
+    name="Service health",
+    widgets=[
+        d.SectionTitle("Traffic"),
+        d.Row(d.Timeseries("Requests", traffic), d.Statistic("Errors", errors.aggregate(d.Count()))),
+        d.Table("Recent errors", errors),
+    ],
+)
+saved = spec.get_or_create()
+print(saved.url)
+```
+
+Repeated calls reuse an exact visible name and preserve manual edits. Duplicate
+names require selecting a dashboard by ID. Use `cc.Dashboard.get(id)` after a
+rename. To replace a saved layout, call `saved.update(widgets=spec.widgets)`.
+See [Dashboard authoring](docs/dashboards.md) for queries, placement, and management.

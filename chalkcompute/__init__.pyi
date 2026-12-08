@@ -1,3 +1,4 @@
+from chalkcompute.dashboard import Dashboard as Dashboard
 from chalkcompute._exec import ExecStreamError as ExecStreamError
 from chalkcompute._weights import WeightStream as WeightStream
 from chalkcompute._weights import WeightPublisher as WeightPublisher
