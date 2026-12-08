@@ -143,10 +143,81 @@ message DetachVolumeResponse {}
 ```
 
 In the SDK this would be `sandbox.attach_volume(volume, mount_path=None)` and
-`sandbox.detach_volume(mount_path)`. The hard part is on the host: the sandbox's
-mount namespace is set when it starts, so the host agent needs a way to add a
-ChalkFS mount to a sandbox that is already running. Whether the sandbox runtime
-allows that is unverified.
+`sandbox.detach_volume(mount_path)`. The SDK can't add this without that RPC:
+the host agent has to add the ChalkFS mount to a sandbox that is already
+running.
+
+#### What the runtimes allow
+
+Tested 2026-12-08 with `runsc` release-20260511.0 (the AMI's pinned version)
+and `runc`, in a privileged container, using `bindfs` to stand in for
+`chalkfs-fuse`. The tests used Chalk's runsc flags: systrap, a directory-backed
+`--overlay2` root, no network, and `rbind,rw` volume binds.
+
+**gVisor (`HOST` sandboxes): works under an attach root.** gVisor has no RPC
+that adds a directory mount to a running container. Its only mount RPC,
+`runsc debug --mount`, takes read-only EROFS images. A host mount does reach
+the sandbox, though, if it is made under a directory that was bind-mounted in
+at start:
+
+1. At create, the hypervisor makes a per-sandbox attach directory a shared
+   mount (`mount --bind d d; mount --make-rshared d`) and binds it into the
+   sandbox, for instance at `/volumes`.
+2. To attach, it starts `chalkfs-fuse` on a new subdirectory of the attach
+   directory. The sandbox sees it at `/volumes/<name>` right away, for reads
+   and writes, in both directions, with directfs on or off.
+3. To detach, it lazily unmounts the subdirectory (`umount -l`). A plain
+   unmount fails with EBUSY because the gofer holds file descriptors. The path
+   empties in the sandbox and the FUSE daemon exits. Another volume can then
+   be attached at the same path.
+4. Snapshots keep working. `runsc checkpoint`, then re-mounting the volume
+   under the attach directory, then `runsc restore` brought the sandbox back
+   reading the volume, including files written after the checkpoint. That
+   works because the volume is not in the OCI spec; only the attach root is.
+
+Constraints:
+
+- Volumes can attach only under the attach root, not at an arbitrary path.
+- Mount-file access must stay `shared`, which is the default. With
+  `--file-access-mounts=exclusive` the new mount never appeared.
+- The spec must not ask for `shared` propagation, which runsc rejects.
+  Propagation comes from the host side of the bind.
+- Adding the attach root changes the sandbox spec. Snapshots taken without it
+  won't restore with it, which is the same versioning problem the init mount
+  already handles with a layout version.
+- An attached volume should not show up in the sandbox's `/proc/mounts`
+  (going by gVisor's source; not checked).
+- With directfs, a stalled `chalkfs-fuse` can block sandbox threads. That is
+  already true of volumes mounted at start.
+
+There is a second way in, untested: `runsc exec --pass-fd` can hand in a FUSE
+connection for an in-sandbox `mount -t fuse -o fd=N`. It needs a FUSE server
+that speaks the raw protocol over a socket, and gVisor's FUSE has no mmap, so
+binaries and shared libraries on the volume wouldn't load.
+
+**Cloud Hypervisor (`VM` sandboxes): possible once volumes exist there at
+all.** Today the VM runtime refuses `versioned_chalkfs` mounts at create. The
+planned design runs `chalkfs-fuse` in the guest (`VolumePlacement::GuestFuse`),
+and the workload runs under `runc` inside the guest. For `runc`, both
+approaches worked:
+
+- the same attach root with `rslave` propagation;
+- attaching at any path, by cloning the mount with
+  `open_tree(OPEN_TREE_CLONE)`, joining the container's mount namespace, and
+  calling `move_mount`, which is how LXD hotplugs disks.
+
+So the guest agent could attach a volume without any VMM hotplug. Still
+unverified:
+
+- whether the guest kernel has FUSE (its config lists erofs, ext4, overlay,
+  virtio-blk and vsock);
+- how a guest-side `chalkfs-fuse` reaches storage from a sandbox with
+  networking off.
+
+The alternative is to keep `chalkfs-fuse` on the host and hotplug a virtio-fs
+device (`ch-remote add-fs`), or announce submounts of one shared virtio-fs
+directory. That needs `--memory shared=on` and a `virtiofsd` per share, and
+wasn't tested.
 
 ### Read-only and subdirectory mounts
 
