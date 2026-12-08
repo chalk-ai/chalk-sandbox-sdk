@@ -17,7 +17,7 @@ from opentelemetry.sdk.metrics.export import (
 from chalkcompute import _sdk_metrics, _tracing
 from chalkcompute._sdk_metrics import SDK_METRICS_RESOURCE_ATTRIBUTE
 from chalkcompute._telemetry_export import (
-    _PER_SIGNAL_CONNECTION_SETTINGS,
+    _per_signal_connection_variables,
     MetricDestination,
     _QuietMetricExporter,
     create_metric_exporter,
@@ -60,11 +60,7 @@ def no_otlp_environment(monkeypatch):
         "OTEL_EXPORTER_OTLP_PROTOCOL",
         "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL",
         "OTEL_EXPORTER_OTLP_METRICS_PROTOCOL",
-        *(
-            f"OTEL_EXPORTER_OTLP_{signal}_{setting}"
-            for signal in ("TRACES", "METRICS")
-            for setting in _PER_SIGNAL_CONNECTION_SETTINGS
-        ),
+        *_per_signal_connection_variables(),
     ):
         monkeypatch.delenv(name, raising=False)
 
@@ -116,6 +112,8 @@ def test_metrics_go_where_the_spans_go(monkeypatch, environment, expected):
         "OTEL_EXPORTER_OTLP_TRACES_CERTIFICATE",
         "OTEL_EXPORTER_OTLP_METRICS_COMPRESSION",
         "OTEL_EXPORTER_OTLP_METRICS_INSECURE",
+        "OTEL_PYTHON_EXPORTER_OTLP_HTTP_TRACES_CREDENTIAL_PROVIDER",
+        "OTEL_PYTHON_EXPORTER_OTLP_GRPC_METRICS_CREDENTIAL_PROVIDER",
     ],
 )
 def test_a_per_signal_connection_setting_means_no_metrics(monkeypatch, setting):
@@ -129,6 +127,9 @@ def test_a_per_signal_connection_setting_means_no_metrics(monkeypatch, setting):
 def test_shared_connection_settings_keep_metrics(monkeypatch):
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "https://collector-a")
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_HEADERS", "authorization=secret")
+    monkeypatch.setenv(
+        "OTEL_PYTHON_EXPORTER_OTLP_HTTP_CREDENTIAL_PROVIDER", "auth_plugin"
+    )
 
     assert span_metric_destination() == (
         "http/protobuf",

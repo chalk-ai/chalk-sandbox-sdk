@@ -83,19 +83,32 @@ _PER_SIGNAL_CONNECTION_SETTINGS = (
 )
 
 
+def _per_signal_connection_variables() -> list[str]:
+    """Environment variables that configure one signal's connection, for traces or metrics."""
+    return [
+        name
+        for signal in ("TRACES", "METRICS")
+        for name in (
+            *(
+                f"OTEL_EXPORTER_OTLP_{signal}_{setting}"
+                for setting in _PER_SIGNAL_CONNECTION_SETTINGS
+            ),
+            # Plugins that build an authenticated session or channel for one signal.
+            f"OTEL_PYTHON_EXPORTER_OTLP_HTTP_{signal}_CREDENTIAL_PROVIDER",
+            f"OTEL_PYTHON_EXPORTER_OTLP_GRPC_{signal}_CREDENTIAL_PROVIDER",
+        )
+    ]
+
+
 def span_metric_destination() -> MetricDestination | None:
     """The metrics endpoint beside the span exporter's destination, or None if it can't be derived.
 
     The self-metrics must reach the same collector as the spans they count, over the same
     connection. This ignores ``OTEL_EXPORTER_OTLP_METRICS_ENDPOINT``/``_PROTOCOL`` and gives
-    up when either signal sets its own headers, TLS files, compression or insecure flag, or
-    when an HTTP traces endpoint has a path other than ``/v1/traces``.
+    up when either signal sets its own headers, TLS files, compression, insecure flag or
+    credential provider, or when an HTTP traces endpoint has a path other than ``/v1/traces``.
     """
-    if any(
-        os.environ.get(f"OTEL_EXPORTER_OTLP_{signal}_{setting}")
-        for signal in ("TRACES", "METRICS")
-        for setting in _PER_SIGNAL_CONNECTION_SETTINGS
-    ):
+    if any(os.environ.get(name) for name in _per_signal_connection_variables()):
         return None
     protocol = _protocol("TRACES")
     traces_endpoint = os.environ.get("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
