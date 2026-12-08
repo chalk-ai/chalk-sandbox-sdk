@@ -55,4 +55,8 @@ def create_meter_provider(resource: Any) -> Any:
     reader = PeriodicExportingMetricReader(
         create_metric_exporter(), export_interval_millis=_EXPORT_INTERVAL_MILLIS
     )
-    return MeterProvider(resource=resource, metric_readers=[reader])
+    # The caller shuts it down after the tracer provider, with a short bound; the SDK's own
+    # exit hook would wait up to 30 seconds.
+    return MeterProvider(
+        resource=resource, metric_readers=[reader], shutdown_on_exit=False
+    )

@@ -24,6 +24,9 @@ F = TypeVar("F", bound=Callable[..., Any])
 
 _logger = logging.getLogger(__name__)
 _SESSION_FLUSH_TIMEOUT_MILLIS = 30000
+# Bounds the extra metric push at teardown and exit, so a collector outage can't hold a session
+# open noticeably longer than the span flush already does.
+_METRICS_FLUSH_TIMEOUT_MILLIS = 1000
 
 _TRACER_NAME = "chalkcompute"
 _DEFAULT_PUBLIC_SPAN_NAME = "chalkcompute.span"
@@ -86,6 +89,9 @@ SESSION_ROOT_SPAN_NAME = "chalkcompute.session"
 
 _initialized = False
 _provider: Any | None = None
+# The meter provider for the SDK self-metrics of the tracer provider this module built; None
+# for an adopted provider, an SDK older than 1.45.0, or when the switch is off.
+_meter_provider: Any | None = None
 _user_tracing_configured = False
 _ambient_context_adopted = False
 _tracer: Any | None = None
@@ -405,6 +411,24 @@ def flush_session_tracing() -> None:
         _logger.warning(
             "Failed to flush session telemetry at call teardown", exc_info=True
         )
+    _flush_sdk_metrics()
+
+
+def _flush_sdk_metrics() -> None:
+    """Push the span pipeline's self-metrics after its spans, so the counts cover them."""
+    if _meter_provider is None:
+        return
+    try:
+        _meter_provider.force_flush(_METRICS_FLUSH_TIMEOUT_MILLIS)
+    except Exception:
+        _logger.debug("Failed to flush SDK self-metrics", exc_info=True)
+
+
+def _shutdown_sdk_metrics(meter_provider: Any) -> None:
+    try:
+        meter_provider.shutdown(timeout_millis=_METRICS_FLUSH_TIMEOUT_MILLIS)
+    except Exception:
+        _logger.debug("Failed to shut down SDK self-metrics", exc_info=True)
 
 
 def _installed_provider(trace_api: Any) -> Any | None:
@@ -430,7 +454,7 @@ def _default_sample_rate() -> float | None:
 
 
 def _install_tracer_provider(sample_rate: float | None) -> None:
-    global _provider, _tracer
+    global _provider, _meter_provider, _tracer
     if _provider is not None:
         return
 
@@ -449,36 +473,65 @@ def _install_tracer_provider(sample_rate: float | None) -> None:
         _tracer = None
         return
 
-    from opentelemetry.sdk.resources import Resource
-    from opentelemetry.sdk.trace import TracerProvider
-    from opentelemetry.sdk.trace.sampling import ParentBased, TraceIdRatioBased
-
-    resource_attributes = {"service.name": "chalkcompute"}
-    if environment_id := os.environ.get("CHALK_ENVIRONMENT_ID"):
-        resource_attributes["chalk.environment_id"] = environment_id
-    resource = Resource.create(resource_attributes)
-    # ``sampler=None`` makes the SDK read the OTEL_TRACES_SAMPLER environment;
-    # see ``_default_sample_rate``.
-    sampler = (
-        None if sample_rate is None else ParentBased(TraceIdRatioBased(sample_rate))
-    )
-    provider = TracerProvider(resource=resource, sampler=sampler)
-
-    if _is_enabled():
-        from chalkcompute._telemetry_export import create_span_exporter
-        from opentelemetry.sdk.trace.export import BatchSpanProcessor
-
-        provider.add_span_processor(
-            BatchSpanProcessor(create_span_exporter(meter_provider=None))
-        )
+    provider, meter_provider = _build_tracer_provider(sample_rate)
 
     # Before set_tracer_provider, so no span can start unstamped.
     _install_session_processor(provider)
 
     trace_api.set_tracer_provider(provider)
     _provider = provider
+    _meter_provider = meter_provider
     _tracer = None
+    if meter_provider is not None:
+        # atexit runs handlers in reverse: the tracer provider shuts down first, so the final
+        # metric push includes its last export.
+        atexit.register(_shutdown_sdk_metrics, meter_provider)
     atexit.register(provider.shutdown)
+
+
+def _build_tracer_provider(sample_rate: float | None) -> tuple[Any, Any | None]:
+    """The tracer provider chalkcompute installs, and the meter provider for its self-metrics.
+
+    The meter provider exists only when the process exports SDK self-metrics; it is passed to
+    the provider, processor and exporter explicitly and never installed globally, and the
+    resource is marked so Chalk counts this process's spans against those metrics.
+    """
+    from opentelemetry.sdk.resources import Resource
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.sampling import ParentBased, TraceIdRatioBased
+
+    from chalkcompute import _sdk_metrics
+
+    exporting = _is_enabled()
+    sdk_metrics = exporting and _sdk_metrics.sdk_metrics_enabled()
+    resource_attributes = {"service.name": "chalkcompute"}
+    if environment_id := os.environ.get("CHALK_ENVIRONMENT_ID"):
+        resource_attributes["chalk.environment_id"] = environment_id
+    if sdk_metrics:
+        resource_attributes[_sdk_metrics.SDK_METRICS_RESOURCE_ATTRIBUTE] = "true"
+    resource = Resource.create(resource_attributes)
+    meter_provider = (
+        _sdk_metrics.create_meter_provider(resource) if sdk_metrics else None
+    )
+    # Older SDKs don't accept ``meter_provider``.
+    metrics = {} if meter_provider is None else {"meter_provider": meter_provider}
+    # ``sampler=None`` makes the SDK read the OTEL_TRACES_SAMPLER environment;
+    # see ``_default_sample_rate``.
+    sampler = (
+        None if sample_rate is None else ParentBased(TraceIdRatioBased(sample_rate))
+    )
+    provider = TracerProvider(resource=resource, sampler=sampler, **metrics)
+
+    if exporting:
+        from chalkcompute._telemetry_export import create_span_exporter
+        from opentelemetry.sdk.trace.export import BatchSpanProcessor
+
+        provider.add_span_processor(
+            BatchSpanProcessor(
+                create_span_exporter(meter_provider=meter_provider), **metrics
+            )
+        )
+    return provider, meter_provider
 
 
 def _configure_tracing(*, sample_rate: float | None = 1.0) -> None:
