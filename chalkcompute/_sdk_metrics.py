@@ -21,6 +21,8 @@ _MIN_SDK_VERSION = (1, 45, 0)
 # Matches OTEL_BSP_SCHEDULE_DELAY on Chalk AI workloads: a killed process hides at most about
 # one second of counts.
 _EXPORT_INTERVAL_MILLIS = 1000
+# Bounds each background push; a push lost to a slow collector is made up by the next one.
+_EXPORT_TIMEOUT_MILLIS = 1000
 
 
 def sdk_metrics_enabled() -> bool:
@@ -40,8 +42,8 @@ def _sdk_version() -> tuple[int, ...]:
     return tuple(int(part) for part in match.groups()) if match else ()
 
 
-def create_meter_provider(resource: Any) -> Any:
-    """A meter provider that pushes cumulative OTLP metrics every second.
+def create_meter_provider(resource: Any, destination: Any) -> Any:
+    """A meter provider that pushes cumulative OTLP metrics to ``destination`` every second.
 
     Pass it explicitly to the tracer provider, span processor and exporter, and never install
     it globally: processors and exporters a customer adds then report to the global provider,
@@ -53,7 +55,9 @@ def create_meter_provider(resource: Any) -> Any:
     from chalkcompute._telemetry_export import create_metric_exporter
 
     reader = PeriodicExportingMetricReader(
-        create_metric_exporter(), export_interval_millis=_EXPORT_INTERVAL_MILLIS
+        create_metric_exporter(destination),
+        export_interval_millis=_EXPORT_INTERVAL_MILLIS,
+        export_timeout_millis=_EXPORT_TIMEOUT_MILLIS,
     )
     # The caller shuts it down after the tracer provider, with a short bound; the SDK's own
     # exit hook would wait up to 30 seconds.

@@ -1,6 +1,7 @@
 import http.server
 import logging
 import threading
+import time
 
 import pytest
 from opentelemetry.sdk.metrics import MeterProvider
@@ -8,12 +9,19 @@ from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.metrics.export import (
     AggregationTemporality,
     InMemoryMetricReader,
+    MetricExporter,
     MetricExportResult,
+    PeriodicExportingMetricReader,
 )
 
 from chalkcompute import _sdk_metrics, _tracing
 from chalkcompute._sdk_metrics import SDK_METRICS_RESOURCE_ATTRIBUTE
-from chalkcompute._telemetry_export import create_metric_exporter
+from chalkcompute._telemetry_export import (
+    MetricDestination,
+    _QuietMetricExporter,
+    create_metric_exporter,
+    span_metric_destination,
+)
 
 
 @pytest.mark.parametrize(
@@ -42,13 +50,88 @@ def test_metrics_need_the_switch_and_an_sdk_that_counts_correctly(
     assert _sdk_metrics.sdk_metrics_enabled() is enabled
 
 
-@pytest.mark.parametrize("protocol", ["grpc", "http/protobuf"])
-def test_metric_exporter_is_cumulative_for_every_instrument(monkeypatch, protocol):
-    monkeypatch.setenv("OTEL_EXPORTER_OTLP_METRICS_PROTOCOL", protocol)
-    monkeypatch.setenv("OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE", "delta")
-    exporter = create_metric_exporter()
+@pytest.fixture(autouse=True)
+def no_otlp_environment(monkeypatch):
+    for name in (
+        "OTEL_EXPORTER_OTLP_ENDPOINT",
+        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+        "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT",
+        "OTEL_EXPORTER_OTLP_PROTOCOL",
+        "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL",
+        "OTEL_EXPORTER_OTLP_METRICS_PROTOCOL",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.mark.parametrize(
+    ("environment", "expected"),
+    [
+        (
+            {"OTEL_EXPORTER_OTLP_ENDPOINT": "http://10.0.0.7:4320"},
+            ("http/protobuf", "http://10.0.0.7:4320/v1/metrics"),
+        ),
+        (
+            {
+                "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "http://collector-a:4318/v1/traces/"
+            },
+            ("http/protobuf", "http://collector-a:4318/v1/metrics"),
+        ),
+        (
+            {
+                "OTEL_EXPORTER_OTLP_PROTOCOL": "grpc",
+                "OTEL_EXPORTER_OTLP_ENDPOINT": "unix:///run/chalk-otel/otlp.sock",
+            },
+            ("grpc", "unix:///run/chalk-otel/otlp.sock"),
+        ),
+        (
+            {
+                "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL": "grpc",
+                "OTEL_EXPORTER_OTLP_ENDPOINT": "http://10.0.0.7:4319",
+                "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "http://collector-a:4317",
+            },
+            ("grpc", "http://collector-a:4317"),
+        ),
+        # Spans to a path with no known metrics equivalent: no metrics, no marker.
+        ({"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "http://collector-a/ingest"}, None),
+        ({"OTEL_EXPORTER_OTLP_TRACES_PROTOCOL": "http/json"}, None),
+    ],
+)
+def test_metrics_go_where_the_spans_go(monkeypatch, environment, expected):
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+
+    assert span_metric_destination() == expected
+
+
+def test_metric_overrides_cannot_split_metrics_from_spans(monkeypatch):
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://10.0.0.7:4320")
+    monkeypatch.setenv(
+        "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "http://elsewhere/v1/metrics"
+    )
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_METRICS_PROTOCOL", "grpc")
+
+    destination = span_metric_destination()
+    exporter = create_metric_exporter(destination)
     try:
-        assert f".{protocol.split('/')[0]}." in type(exporter._exporter).__module__
+        assert destination == ("http/protobuf", "http://10.0.0.7:4320/v1/metrics")
+        assert exporter._exporter._endpoint == "http://10.0.0.7:4320/v1/metrics"
+    finally:
+        exporter.shutdown()
+
+
+@pytest.mark.parametrize(
+    "destination",
+    [
+        MetricDestination("grpc", "http://10.0.0.7:4319"),
+        MetricDestination("http/protobuf", "http://10.0.0.7:4320/v1/metrics"),
+    ],
+)
+def test_metric_exporter_is_cumulative_for_every_instrument(monkeypatch, destination):
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE", "delta")
+    exporter = create_metric_exporter(destination)
+    try:
+        protocol = destination.protocol.split("/")[0]
+        assert f".{protocol}." in type(exporter._exporter).__module__
         assert set(exporter._preferred_temporality.values()) == {
             AggregationTemporality.CUMULATIVE
         }
@@ -56,12 +139,10 @@ def test_metric_exporter_is_cumulative_for_every_instrument(monkeypatch, protoco
         exporter.shutdown()
 
 
-def test_unix_socket_grpc_metric_endpoint_pins_default_authority(monkeypatch):
-    monkeypatch.setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc")
-    monkeypatch.setenv(
-        "OTEL_EXPORTER_OTLP_ENDPOINT", "unix:///run/chalk-otel/otlp.sock"
+def test_unix_socket_grpc_metric_endpoint_pins_default_authority():
+    exporter = create_metric_exporter(
+        MetricDestination("grpc", "unix:///run/chalk-otel/otlp.sock")
     )
-    exporter = create_metric_exporter()
     try:
         assert (
             "grpc.default_authority",
@@ -72,8 +153,9 @@ def test_unix_socket_grpc_metric_endpoint_pins_default_authority(monkeypatch):
 
 
 def test_metric_export_failures_stay_out_of_application_logs(monkeypatch, caplog):
-    monkeypatch.setenv("OTEL_EXPORTER_OTLP_METRICS_PROTOCOL", "http/protobuf")
-    exporter = create_metric_exporter()
+    exporter = create_metric_exporter(
+        MetricDestination("http/protobuf", "http://10.0.0.7:4320/v1/metrics")
+    )
     implementation_logger = logging.getLogger(type(exporter._exporter).__module__)
 
     def failing_export(*_args, **_kwargs):
@@ -121,7 +203,7 @@ def chalk_workload(monkeypatch, collector):
     monkeypatch.setenv("OTEL_PYTHON_SDK_INTERNAL_METRICS_ENABLED", "true")
     readers = []
 
-    def in_memory_meter_provider(resource):
+    def in_memory_meter_provider(resource, _destination):
         reader = InMemoryMetricReader()
         readers.append(reader)
         return MeterProvider(resource=resource, metric_readers=[reader])
@@ -209,6 +291,43 @@ def test_without_the_switch_spans_are_unmarked_and_no_metrics_are_built(
         provider.shutdown()
 
 
+def test_spans_to_an_unknown_path_are_unmarked(chalk_workload, monkeypatch):
+    monkeypatch.setenv(
+        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "http://collector-a/ingest"
+    )
+
+    provider, meter_provider = _tracing._build_tracer_provider(1.0)
+    try:
+        assert meter_provider is None
+        assert chalk_workload == []
+        assert SDK_METRICS_RESOURCE_ATTRIBUTE not in provider.resource.attributes
+    finally:
+        provider.shutdown()
+
+
+def test_metrics_follow_spans_to_a_customer_collector(monkeypatch, collector):
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://10.0.0.7:4320")
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", f"{collector}/v1/traces")
+    monkeypatch.setenv("OTEL_PYTHON_SDK_INTERNAL_METRICS_ENABLED", "true")
+    destinations = []
+    monkeypatch.setattr(
+        _sdk_metrics,
+        "create_meter_provider",
+        lambda resource, destination: (
+            destinations.append(destination)
+            or MeterProvider(resource=resource, metric_readers=[InMemoryMetricReader()])
+        ),
+    )
+
+    provider, meter_provider = _tracing._build_tracer_provider(1.0)
+    try:
+        assert destinations == [("http/protobuf", f"{collector}/v1/metrics")]
+        assert provider.resource.attributes[SDK_METRICS_RESOURCE_ATTRIBUTE] == "true"
+    finally:
+        provider.shutdown()
+        meter_provider.shutdown()
+
+
 class _RecordingProvider:
     def __init__(self, name, calls):
         self._name = name
@@ -236,18 +355,79 @@ class _TraceApi:
         self.set = provider
 
 
-def test_session_teardown_flushes_spans_then_metrics(monkeypatch):
+class _StalledCollector(MetricExporter):
+    """A metric exporter whose export hangs, like a push to a collector that stopped answering."""
+
+    def __init__(self):
+        super().__init__(preferred_temporality={}, preferred_aggregation={})
+        self.exporting = threading.Event()
+        self.release = threading.Event()
+        self.shutdown_timeouts = []
+
+    def export(self, metrics_data, timeout_millis=10_000, **kwargs):
+        self.exporting.set()
+        self.release.wait(timeout=30)
+        return MetricExportResult.SUCCESS
+
+    def force_flush(self, timeout_millis=10_000):
+        return True
+
+    def shutdown(self, timeout_millis=30_000, **kwargs):
+        self.shutdown_timeouts.append(timeout_millis)
+
+
+@pytest.fixture
+def stalled_meter_provider():
+    """A meter provider whose background push is stuck in export."""
+    stalled = _StalledCollector()
+    reader = PeriodicExportingMetricReader(
+        _QuietMetricExporter(stalled),
+        export_interval_millis=10,
+        export_timeout_millis=1000,
+    )
+    meter_provider = MeterProvider(
+        resource=Resource.create({}), metric_readers=[reader], shutdown_on_exit=False
+    )
+    meter_provider.get_meter("test").create_counter("work").add(1)
+    assert stalled.exporting.wait(timeout=5)
+    try:
+        yield meter_provider, stalled
+    finally:
+        stalled.release.set()
+
+
+def test_a_stalled_metric_push_cannot_delay_session_teardown(
+    monkeypatch, stalled_meter_provider
+):
+    meter_provider, _ = stalled_meter_provider
     calls = []
     provider = _RecordingProvider("spans", calls)
     provider.add_span_processor = lambda _processor: None
     monkeypatch.setattr(_tracing, "_get_trace_api", lambda: _TraceApi(provider))
-    monkeypatch.setattr(
-        _tracing, "_meter_provider", _RecordingProvider("metrics", calls)
-    )
+    monkeypatch.setattr(_tracing, "_meter_provider", meter_provider)
 
+    started = time.monotonic()
     _tracing.flush_session_tracing()
 
-    assert calls == ["spans.force_flush", "metrics.force_flush"]
+    assert time.monotonic() - started < 0.5
+    assert calls == ["spans.force_flush"]
+
+
+def test_exit_returns_within_its_bound_while_a_metric_push_is_stalled(
+    stalled_meter_provider,
+):
+    meter_provider, stalled = stalled_meter_provider
+
+    started = time.monotonic()
+    _tracing._shutdown_sdk_metrics(meter_provider)
+
+    assert (
+        time.monotonic() - started
+        < 2 * _tracing._METRICS_SHUTDOWN_TIMEOUT_MILLIS / 1000
+    )
+    # The reader passes its remaining time as ``timeout``; the exporter gets it, not 30 s.
+    [timeout] = stalled.shutdown_timeouts
+    assert timeout <= _tracing._METRICS_SHUTDOWN_TIMEOUT_MILLIS
 
 
 def test_exit_shuts_down_spans_before_metrics(chalk_workload, monkeypatch):
@@ -296,7 +476,10 @@ def test_only_our_bounded_shutdown_stops_the_meter_provider(monkeypatch):
     registered = []
     monkeypatch.setattr("atexit.register", lambda fn, *args: registered.append(fn))
 
-    meter_provider = _sdk_metrics.create_meter_provider(Resource.create({}))
+    meter_provider = _sdk_metrics.create_meter_provider(
+        Resource.create({}),
+        MetricDestination("http/protobuf", "http://10.0.0.7:4320/v1/metrics"),
+    )
     try:
         assert registered == []
     finally:

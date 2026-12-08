@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import threading
-from typing import Any
+from typing import Any, NamedTuple
 
 from opentelemetry.sdk.metrics.export import (
     AggregationTemporality,
@@ -63,8 +63,38 @@ def create_span_exporter(*, meter_provider: Any | None) -> SpanExporter:
     return _DiagnosticExporter(OTLPSpanExporter(**metrics))
 
 
-def create_metric_exporter() -> MetricExporter:
-    """The exporter for SDK self-metrics, by the same endpoint and protocol rules as spans.
+class MetricDestination(NamedTuple):
+    """Where the span exporter sends spans, expressed as a metrics endpoint."""
+
+    protocol: str
+    endpoint: str
+
+
+def span_metric_destination() -> MetricDestination | None:
+    """The metrics endpoint beside the span exporter's destination, or None if it can't be derived.
+
+    The self-metrics must reach the same collector as the spans they count, so this ignores
+    ``OTEL_EXPORTER_OTLP_METRICS_*``. An HTTP traces endpoint with a path other than
+    ``/v1/traces`` has no known metrics equivalent.
+    """
+    protocol = _protocol("TRACES")
+    traces_endpoint = os.environ.get("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
+    base_endpoint = os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT")
+    if protocol == "grpc":
+        return MetricDestination(protocol, _grpc_endpoint("TRACES"))
+    if protocol != "http/protobuf":
+        return None
+    if traces_endpoint:
+        prefix, separator, rest = traces_endpoint.rstrip("/").rpartition("/v1/traces")
+        if not separator or rest:
+            return None
+        return MetricDestination(protocol, f"{prefix}/v1/metrics")
+    base = (base_endpoint or "http://localhost:4318").rstrip("/")
+    return MetricDestination(protocol, f"{base}/v1/metrics")
+
+
+def create_metric_exporter(destination: MetricDestination) -> MetricExporter:
+    """The exporter for SDK self-metrics, sending to ``destination``.
 
     Cumulative for every instrument, whatever the environment prefers, so a push lost to a
     collector outage is made up by the next one.
@@ -89,25 +119,32 @@ def create_metric_exporter() -> MetricExporter:
             ObservableGauge,
         )
     }
-    protocol = _protocol("METRICS")
-    if protocol == "grpc":
+    if destination.protocol == "grpc":
         from opentelemetry.exporter.otlp.proto.grpc.metric_exporter import (
             OTLPMetricExporter,
         )
 
+        channel_options = (
+            (("grpc.default_authority", "localhost"),)
+            if destination.endpoint.startswith("unix:")
+            else None
+        )
         return _QuietMetricExporter(
             OTLPMetricExporter(
-                channel_options=_grpc_channel_options("METRICS"),
+                endpoint=destination.endpoint,
+                channel_options=channel_options,
                 preferred_temporality=temporality,
             )
         )
-    elif protocol == "http/protobuf":
-        from opentelemetry.exporter.otlp.proto.http.metric_exporter import (
-            OTLPMetricExporter,
+    from opentelemetry.exporter.otlp.proto.http.metric_exporter import (
+        OTLPMetricExporter,
+    )
+
+    return _QuietMetricExporter(
+        OTLPMetricExporter(
+            endpoint=destination.endpoint, preferred_temporality=temporality
         )
-    else:
-        raise ValueError(f"Unsupported OTLP metrics protocol: {protocol!r}")
-    return _QuietMetricExporter(OTLPMetricExporter(preferred_temporality=temporality))
+    )
 
 
 def _exporter_loggers(exporter: object) -> list[logging.Logger]:
@@ -194,6 +231,8 @@ class _QuietMetricExporter(MetricExporter):
         return self._exporter.force_flush(timeout_millis)
 
     def shutdown(self, timeout_millis: float = 30_000, **kwargs: Any) -> None:
+        # PeriodicExportingMetricReader passes its remaining time as ``timeout``.
+        timeout_millis = kwargs.pop("timeout", timeout_millis)
         try:
             self._exporter.shutdown(timeout_millis=timeout_millis, **kwargs)
         finally:

@@ -24,9 +24,9 @@ F = TypeVar("F", bound=Callable[..., Any])
 
 _logger = logging.getLogger(__name__)
 _SESSION_FLUSH_TIMEOUT_MILLIS = 30000
-# Bounds the extra metric push at teardown and exit, so a collector outage can't hold a session
-# open noticeably longer than the span flush already does.
-_METRICS_FLUSH_TIMEOUT_MILLIS = 1000
+# Bounds the final metric push at exit. Session teardown never pushes metrics: the counters are
+# cumulative and pushed every second, and a flush there could wait on a stalled background push.
+_METRICS_SHUTDOWN_TIMEOUT_MILLIS = 1000
 
 _TRACER_NAME = "chalkcompute"
 _DEFAULT_PUBLIC_SPAN_NAME = "chalkcompute.span"
@@ -411,22 +411,11 @@ def flush_session_tracing() -> None:
         _logger.warning(
             "Failed to flush session telemetry at call teardown", exc_info=True
         )
-    _flush_sdk_metrics()
-
-
-def _flush_sdk_metrics() -> None:
-    """Push the span pipeline's self-metrics after its spans, so the counts cover them."""
-    if _meter_provider is None:
-        return
-    try:
-        _meter_provider.force_flush(_METRICS_FLUSH_TIMEOUT_MILLIS)
-    except Exception:
-        _logger.debug("Failed to flush SDK self-metrics", exc_info=True)
 
 
 def _shutdown_sdk_metrics(meter_provider: Any) -> None:
     try:
-        meter_provider.shutdown(timeout_millis=_METRICS_FLUSH_TIMEOUT_MILLIS)
+        meter_provider.shutdown(timeout_millis=_METRICS_SHUTDOWN_TIMEOUT_MILLIS)
     except Exception:
         _logger.debug("Failed to shut down SDK self-metrics", exc_info=True)
 
@@ -502,8 +491,13 @@ def _build_tracer_provider(sample_rate: float | None) -> tuple[Any, Any | None]:
 
     from chalkcompute import _sdk_metrics
 
+    from chalkcompute._telemetry_export import span_metric_destination
+
     exporting = _is_enabled()
-    sdk_metrics = exporting and _sdk_metrics.sdk_metrics_enabled()
+    # Unmarked when the spans' destination has no known metrics endpoint: the counts must
+    # reach the same collector as the spans they describe.
+    destination = span_metric_destination() if exporting else None
+    sdk_metrics = destination is not None and _sdk_metrics.sdk_metrics_enabled()
     resource_attributes = {"service.name": "chalkcompute"}
     if environment_id := os.environ.get("CHALK_ENVIRONMENT_ID"):
         resource_attributes["chalk.environment_id"] = environment_id
@@ -511,7 +505,9 @@ def _build_tracer_provider(sample_rate: float | None) -> tuple[Any, Any | None]:
         resource_attributes[_sdk_metrics.SDK_METRICS_RESOURCE_ATTRIBUTE] = "true"
     resource = Resource.create(resource_attributes)
     meter_provider = (
-        _sdk_metrics.create_meter_provider(resource) if sdk_metrics else None
+        _sdk_metrics.create_meter_provider(resource, destination)
+        if sdk_metrics
+        else None
     )
     # Older SDKs don't accept ``meter_provider``.
     metrics = {} if meter_provider is None else {"meter_provider": meter_provider}
