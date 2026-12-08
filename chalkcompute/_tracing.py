@@ -468,7 +468,9 @@ def _install_tracer_provider(sample_rate: float | None) -> None:
         from chalkcompute._telemetry_export import create_span_exporter
         from opentelemetry.sdk.trace.export import BatchSpanProcessor
 
-        provider.add_span_processor(BatchSpanProcessor(create_span_exporter()))
+        provider.add_span_processor(
+            BatchSpanProcessor(create_span_exporter(meter_provider=None))
+        )
 
     # Before set_tracer_provider, so no span can start unstamped.
     _install_session_processor(provider)

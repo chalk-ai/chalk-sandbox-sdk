@@ -1,0 +1,1 @@
+- add an OTLP metric exporter for OpenTelemetry SDK self-metrics (cumulative, by the same endpoint and protocol rules as spans, with export failures kept out of application logs) and lock OpenTelemetry 1.45.3 for development
