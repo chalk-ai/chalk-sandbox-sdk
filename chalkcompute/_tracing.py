@@ -494,21 +494,26 @@ def _build_tracer_provider(sample_rate: float | None) -> tuple[Any, Any | None]:
     from chalkcompute._telemetry_export import span_metric_destination
 
     exporting = _is_enabled()
-    # Unmarked when the spans' destination has no known metrics endpoint: the counts must
-    # reach the same collector as the spans they describe.
-    destination = span_metric_destination() if exporting else None
-    sdk_metrics = destination is not None and _sdk_metrics.sdk_metrics_enabled()
     resource_attributes = {"service.name": "chalkcompute"}
     if environment_id := os.environ.get("CHALK_ENVIRONMENT_ID"):
         resource_attributes["chalk.environment_id"] = environment_id
-    if sdk_metrics:
-        resource_attributes[_sdk_metrics.SDK_METRICS_RESOURCE_ATTRIBUTE] = "true"
     resource = Resource.create(resource_attributes)
-    meter_provider = (
-        _sdk_metrics.create_meter_provider(resource, destination)
-        if sdk_metrics
-        else None
-    )
+    meter_provider = None
+    # Unmarked when the spans' destination has no known metrics endpoint: the counts must
+    # reach the same collector as the spans they describe.
+    destination = span_metric_destination() if exporting else None
+    if destination is not None and _sdk_metrics.sdk_metrics_enabled():
+        marked = resource.merge(
+            Resource({_sdk_metrics.SDK_METRICS_RESOURCE_ATTRIBUTE: "true"})
+        )
+        try:
+            meter_provider = _sdk_metrics.create_meter_provider(marked, destination)
+            resource = marked
+        except Exception:
+            # Self-metrics are diagnostic: tracing proceeds unmarked if they can't be set up.
+            _logger.debug(
+                "Failed to set up OpenTelemetry SDK self-metrics", exc_info=True
+            )
     # Older SDKs don't accept ``meter_provider``.
     metrics = {} if meter_provider is None else {"meter_provider": meter_provider}
     # ``sampler=None`` makes the SDK read the OTEL_TRACES_SAMPLER environment;

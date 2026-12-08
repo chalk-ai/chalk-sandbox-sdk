@@ -17,6 +17,7 @@ from opentelemetry.sdk.metrics.export import (
 from chalkcompute import _sdk_metrics, _tracing
 from chalkcompute._sdk_metrics import SDK_METRICS_RESOURCE_ATTRIBUTE
 from chalkcompute._telemetry_export import (
+    _PER_SIGNAL_CONNECTION_SETTINGS,
     MetricDestination,
     _QuietMetricExporter,
     create_metric_exporter,
@@ -59,6 +60,11 @@ def no_otlp_environment(monkeypatch):
         "OTEL_EXPORTER_OTLP_PROTOCOL",
         "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL",
         "OTEL_EXPORTER_OTLP_METRICS_PROTOCOL",
+        *(
+            f"OTEL_EXPORTER_OTLP_{signal}_{setting}"
+            for signal in ("TRACES", "METRICS")
+            for setting in _PER_SIGNAL_CONNECTION_SETTINGS
+        ),
     ):
         monkeypatch.delenv(name, raising=False)
 
@@ -101,6 +107,33 @@ def test_metrics_go_where_the_spans_go(monkeypatch, environment, expected):
         monkeypatch.setenv(name, value)
 
     assert span_metric_destination() == expected
+
+
+@pytest.mark.parametrize(
+    "setting",
+    [
+        "OTEL_EXPORTER_OTLP_TRACES_HEADERS",
+        "OTEL_EXPORTER_OTLP_TRACES_CERTIFICATE",
+        "OTEL_EXPORTER_OTLP_METRICS_COMPRESSION",
+        "OTEL_EXPORTER_OTLP_METRICS_INSECURE",
+    ],
+)
+def test_a_per_signal_connection_setting_means_no_metrics(monkeypatch, setting):
+    """Spans and metrics could connect differently, so the counts might never arrive."""
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "https://collector-a")
+    monkeypatch.setenv(setting, "value")
+
+    assert span_metric_destination() is None
+
+
+def test_shared_connection_settings_keep_metrics(monkeypatch):
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "https://collector-a")
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_HEADERS", "authorization=secret")
+
+    assert span_metric_destination() == (
+        "http/protobuf",
+        "https://collector-a/v1/metrics",
+    )
 
 
 def test_metric_overrides_cannot_split_metrics_from_spans(monkeypatch):
@@ -291,6 +324,23 @@ def test_without_the_switch_spans_are_unmarked_and_no_metrics_are_built(
         provider.shutdown()
 
 
+def test_tracing_still_works_when_metric_setup_fails(
+    chalk_workload, monkeypatch, collector
+):
+    def broken_meter_provider(_resource, _destination):
+        raise ValueError("invalid compression")
+
+    monkeypatch.setattr(_sdk_metrics, "create_meter_provider", broken_meter_provider)
+
+    provider, meter_provider = _tracing._build_tracer_provider(1.0)
+    try:
+        assert meter_provider is None
+        assert SDK_METRICS_RESOURCE_ATTRIBUTE not in provider.resource.attributes
+        _end_one_span(provider)
+    finally:
+        provider.shutdown()
+
+
 def test_spans_to_an_unknown_path_are_unmarked(chalk_workload, monkeypatch):
     monkeypatch.setenv(
         "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "http://collector-a/ingest"
@@ -394,6 +444,10 @@ def stalled_meter_provider():
         yield meter_provider, stalled
     finally:
         stalled.release.set()
+        # Stops the reader's thread; a no-op if the test already shut it down.
+        reader.shutdown(timeout_millis=1000)
+        reader._daemon_thread.join(timeout=2)
+        assert not reader._daemon_thread.is_alive()
 
 
 def test_a_stalled_metric_push_cannot_delay_session_teardown(

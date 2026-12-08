@@ -70,13 +70,33 @@ class MetricDestination(NamedTuple):
     endpoint: str
 
 
+# Connection settings an OTLP exporter reads per signal. The span and metric exporters share
+# the generic OTEL_EXPORTER_OTLP_* forms, so they connect alike only when neither signal
+# overrides them.
+_PER_SIGNAL_CONNECTION_SETTINGS = (
+    "HEADERS",
+    "CERTIFICATE",
+    "CLIENT_KEY",
+    "CLIENT_CERTIFICATE",
+    "COMPRESSION",
+    "INSECURE",
+)
+
+
 def span_metric_destination() -> MetricDestination | None:
     """The metrics endpoint beside the span exporter's destination, or None if it can't be derived.
 
-    The self-metrics must reach the same collector as the spans they count, so this ignores
-    ``OTEL_EXPORTER_OTLP_METRICS_*``. An HTTP traces endpoint with a path other than
-    ``/v1/traces`` has no known metrics equivalent.
+    The self-metrics must reach the same collector as the spans they count, over the same
+    connection. This ignores ``OTEL_EXPORTER_OTLP_METRICS_ENDPOINT``/``_PROTOCOL`` and gives
+    up when either signal sets its own headers, TLS files, compression or insecure flag, or
+    when an HTTP traces endpoint has a path other than ``/v1/traces``.
     """
+    if any(
+        os.environ.get(f"OTEL_EXPORTER_OTLP_{signal}_{setting}")
+        for signal in ("TRACES", "METRICS")
+        for setting in _PER_SIGNAL_CONNECTION_SETTINGS
+    ):
+        return None
     protocol = _protocol("TRACES")
     traces_endpoint = os.environ.get("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
     base_endpoint = os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT")
