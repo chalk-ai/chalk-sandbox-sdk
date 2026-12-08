@@ -2002,6 +2002,32 @@ def test_write_stdin_rejects_non_bytes_at_call() -> None:
             client.close()
 
 
+@pytest.mark.parametrize("buffered", [False, True], ids=["live", "buffered"])
+def test_container_session_closes_writer_before_yielding_exit(buffered: bool) -> None:
+    from chalkcompute._container import ContainerSession
+
+    response = process_pb.OpenSessionResponse(
+        event=Oneof("process_exited", process_pb.ProcessExited(exit_code=0)),
+    )
+    session = ContainerSession(
+        _client=MagicMock(),
+        _container_id="container-123",
+        _request_queue=queue.Queue(),
+        _response_iterator=iter([] if buffered else [response]),
+    )
+    if buffered:
+        session._pending_events.append(
+            ContainerSession.ExitedEvent(
+                status=ContainerSession.Status(
+                    state=ContainerSession.Status.State.EXITED, exit_code=0
+                )
+            )
+        )
+    events = session.events()
+    assert isinstance(next(events), ContainerSession.ExitedEvent)
+    assert session._request_queue.get_nowait() is None
+
+
 def test_container_session_write_rejects_non_bytes_at_call() -> None:
     from chalkcompute._container import ContainerSession
 

@@ -395,9 +395,9 @@ class ContainerSession:
         """Iterate over events from this session stream."""
         while self._pending_events:
             event = self._pending_events.popleft()
-            yield event
             match event:
                 case ContainerSession.ErrorEvent():
+                    yield event
                     return
                 case (
                     ContainerSession.DetachedEvent()
@@ -406,7 +406,9 @@ class ContainerSession:
                     | ContainerSession.TimedOutEvent()
                 ):
                     self._close_request_stream()
+                    yield event
                     return
+            yield event
 
         try:
             for response in self._response_iterator:
@@ -414,9 +416,9 @@ class ContainerSession:
                 match event:
                     case ContainerSession.AttachedEvent(session_id=session_id):
                         self._id = session_id
-                yield event
                 match event:
                     case ContainerSession.ErrorEvent():
+                        yield event
                         return
                     case (
                         ContainerSession.DetachedEvent()
@@ -425,7 +427,9 @@ class ContainerSession:
                         | ContainerSession.TimedOutEvent()
                     ):
                         self._close_request_stream()
+                        yield event
                         return
+                yield event
         except ConnectRpcError as e:
             _handle_container_rpc_error(e, self._container_id, self._id)
 
