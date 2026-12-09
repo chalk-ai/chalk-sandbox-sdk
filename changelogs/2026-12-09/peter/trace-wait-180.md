@@ -1,0 +1,1 @@
+- Raise the default `Trace` wait from 60s to 180s so trace reads survive a trace-writer cold start
