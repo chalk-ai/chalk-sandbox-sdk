@@ -277,7 +277,7 @@ class Trace:
 
     # All three reads take the same four settling arguments:
     #   wait: bool = True            default: wait for ingest to settle
-    #   timeout: float = 60.0        raises TimeoutError if still unsettled
+    #   timeout: float = 180.0       raises TimeoutError if still unsettled
     #   poll_interval: float = 2.0
     #   expect_min: int | None = None
 
@@ -351,7 +351,8 @@ you get for free:
 
 - `wait=True` (default) polls until the span count is stable across two
   consecutive polls, then returns.
-- `timeout=60.0` bounds that; exceeding it raises `TimeoutError` rather than
+- `timeout=180.0` bounds that, long enough to outlast a trace-writer cold
+  start (a span can take 35-80s to land after the writer scales to zero); exceeding it raises `TimeoutError` rather than
   returning a partial list. Failing an evaluation row is recoverable; a silently
   wrong score is not.
 - `wait=False` is the explicit opt-out, for callers reading a long-finished
