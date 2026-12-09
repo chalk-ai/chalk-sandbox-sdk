@@ -118,10 +118,10 @@ from chalkcompute._remote_function_tracing import (
 from chalkcompute._retry import RetryPolicy
 from chalkcompute._tracing import _instrumented
 from chalkcompute._volume import (
-    Volume,
     VolumeClient,
     VolumeMount,
     VolumeMountType,
+    Volumes,
     cleanup_owned_volumes,
 )
 
@@ -790,7 +790,7 @@ class RemoteClass:
         gpu: str | None = None,
         env: Mapping[str, str | _Secret] | None = None,
         secrets: list[_Secret] | None = None,
-        volumes: list[tuple[str | Volume, str] | Volume | VolumeMount] | None = None,
+        volumes: Volumes | None = None,
         tags: dict[str, str] | None = None,
         chalk_identity: bool | ChalkIdentity = False,
         authenticated: bool = False,
@@ -1687,7 +1687,7 @@ def cls(
     name: str | None = None,
     env: Mapping[str, str | _Secret] | None = None,
     secrets: list[_Secret] | None = None,
-    volumes: list[tuple[str | Volume, str] | Volume | VolumeMount] | None = None,
+    volumes: Volumes | None = None,
     tags: dict[str, str] | None = None,
     chalk_identity: bool | ChalkIdentity = False,
     authenticated: bool = False,
@@ -1728,7 +1728,7 @@ def cls(
     name: str | None = None,
     env: Mapping[str, str | _Secret] | None = None,
     secrets: list[_Secret] | None = None,
-    volumes: list[tuple[str | Volume, str] | Volume | VolumeMount] | None = None,
+    volumes: Volumes | None = None,
     tags: dict[str, str] | None = None,
     chalk_identity: bool | ChalkIdentity = False,
     authenticated: bool = False,
@@ -1770,7 +1770,7 @@ def cls(
     name: str | None = None,
     env: Mapping[str, str | _Secret] | None = None,
     secrets: list[_Secret] | None = None,
-    volumes: list[tuple[str | Volume, str] | Volume | VolumeMount] | None = None,
+    volumes: Volumes | None = None,
     tags: dict[str, str] | None = None,
     chalk_identity: bool | ChalkIdentity = False,
     authenticated: bool = False,
@@ -1852,8 +1852,8 @@ def cls(
         List of :class:`~chalkcompute.Secret` references to inject.
     volumes
         List of ``Volume`` handles, ``VolumeMount`` specifications, or
-        ``(name_or_volume, mount_path)`` tuples for persistent storage.
-        Volume handles preserve their selected ref or pinned version.
+        ``(name_or_volume, mount_path)`` tuples for persistent storage, or a
+        ``{mount_path: name_or_volume}`` mapping. Volume handles preserve their selected ref or pinned version.
     min_replicas
         Minimum number of replicas per method. Defaults to 1; normally omit.
         Set to 0 only when deliberately choosing scale-to-zero behavior.

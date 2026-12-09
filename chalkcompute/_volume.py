@@ -23,12 +23,19 @@ import tempfile
 import time
 import uuid
 import weakref
-from collections.abc import Callable, Generator, Iterable, Iterator, Sequence
+from collections.abc import (
+    Callable,
+    Generator,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from contextlib import contextmanager
 from dataclasses import KW_ONLY, dataclass
 from enum import Enum
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Any, NoReturn, TypeAlias
+from typing import TYPE_CHECKING, Any, NoReturn, TypeAlias, cast
 
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError as ConnectRpcError
@@ -2380,16 +2387,27 @@ class _BatchUpload:
 # ---------------------------------------------------------------------------
 
 
-def normalize_volume_refs(
-    volumes: Iterable[tuple[str | Volume, str] | Volume | VolumeMount] | None,
-) -> builtins.list[VolumeMount]:
+VolumeRef: TypeAlias = tuple[str | Volume, str] | Volume | VolumeMount
+"""One ``volumes`` list entry: ``(name_or_volume, mount_path)``, a
+:class:`Volume` handle (mounted at ``/volumes/<name>``), or a
+:class:`VolumeMount`."""
+
+Volumes: TypeAlias = Iterable[VolumeRef] | Mapping[str, str | Volume]
+"""What every ``volumes=`` parameter accepts: a list of :data:`VolumeRef`
+entries, or a mapping from absolute mount path to volume name or handle."""
+
+
+def normalize_volume_refs(volumes: Volumes | None) -> builtins.list[VolumeMount]:
     """Validate and normalize caller-supplied volume references.
 
-    Shared by every surface that accepts ``volumes=[...]`` so the accepted
-    shape can't drift between sandboxes, containers, functions, classes, and
+    Shared by every surface that accepts ``volumes=`` so the accepted shape
+    can't drift between sandboxes, containers, functions, classes, and
     scaling groups. Existence is checked later, at run/deploy time, by
     :func:`referenced_volume_mount`.
     """
+    if isinstance(volumes, Mapping):
+        # Narrowing an Iterable | Mapping union can't recover the key type.
+        volumes = _mapping_volume_refs(cast("Mapping[str, str | Volume]", volumes))
     refs: builtins.list[VolumeMount] = []
     for item in volumes or []:
         if isinstance(item, Volume):
@@ -2414,6 +2432,45 @@ def normalize_volume_refs(
             refs.append(volume.mount(mount_path))
         else:
             refs.append(VolumeMount(name=volume, mount_path=mount_path))
+    return refs
+
+
+def volume_ref(name: str | Volume, mount_path: str | None = None) -> VolumeRef:
+    """The ``volumes`` entry for a ``mount_volume(name, mount_path)`` call.
+
+    Without a path, the volume mounts at ``/volumes/<volume-name>``, as
+    :meth:`Volume.mount` does.
+    """
+    if mount_path is not None:
+        return (name, mount_path)
+    if isinstance(name, Volume):
+        return name
+    return (name, f"/volumes/{name}")
+
+
+def _mapping_volume_refs(
+    volumes: Mapping[str, str | Volume],
+) -> builtins.list[tuple[str | Volume, str]]:
+    """Turn ``{mount_path: name_or_volume}`` into ``(name_or_volume, mount_path)`` pairs."""
+    refs: builtins.list[tuple[str | Volume, str]] = []
+    for mount_path, volume in volumes.items():
+        if not isinstance(mount_path, str) or not isinstance(volume, (str, Volume)):
+            raise ValueError(
+                "A volumes mapping maps an absolute mount path to a volume name or "
+                f"Volume, got {mount_path!r}: {volume!r}. "
+                "Example: volumes={'/data': 'my-volume'}"
+            )
+        if not mount_path.startswith("/"):
+            hint = (
+                f" Did you mean {{{volume!r}: {mount_path!r}}}?"
+                if isinstance(volume, str) and volume.startswith("/")
+                else ""
+            )
+            raise ValueError(
+                "Keys of a volumes mapping are absolute mount paths, "
+                f"got {mount_path!r}.{hint}"
+            )
+        refs.append((volume, mount_path))
     return refs
 
 

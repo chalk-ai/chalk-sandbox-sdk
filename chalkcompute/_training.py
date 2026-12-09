@@ -43,8 +43,7 @@ from chalkcompute._containerspec import (
     NetworkPolicy,
 )
 from chalkcompute._volume import (
-    Volume,
-    VolumeMount,
+    Volumes,
     normalize_volume_refs,
     referenced_volume_mount,
 )
@@ -318,8 +317,7 @@ class TrainingFunction:
         network_policy: NetworkPolicy | None = None,
         env: Mapping[str, str | _Secret] | None = None,
         secrets: list[_Secret] | None = None,
-        volumes: Iterable[tuple[str | Volume, str] | Volume | VolumeMount]
-        | None = None,
+        volumes: Volumes | None = None,
         metadata: dict[str, Any] | None = None,
         reward_metadata: Mapping[Callable[..., Any], float]
         | Iterable[Callable[..., Any]]
@@ -726,7 +724,7 @@ def training(
     network_policy: NetworkPolicy | None = None,
     env: Mapping[str, str | _Secret] | None = None,
     secrets: list[_Secret] | None = None,
-    volumes: Iterable[tuple[str | Volume, str] | Volume | VolumeMount] | None = None,
+    volumes: Volumes | None = None,
     metadata: dict[str, Any] | None = None,
     reward_metadata: Mapping[Callable[..., Any], float]
     | Iterable[Callable[..., Any]]
@@ -751,7 +749,7 @@ def training(
     network_policy: NetworkPolicy | None = None,
     env: Mapping[str, str | _Secret] | None = None,
     secrets: list[_Secret] | None = None,
-    volumes: Iterable[tuple[str | Volume, str] | Volume | VolumeMount] | None = None,
+    volumes: Volumes | None = None,
     metadata: dict[str, Any] | None = None,
     reward_metadata: Mapping[Callable[..., Any], float]
     | Iterable[Callable[..., Any]]
@@ -777,7 +775,7 @@ def training(
     network_policy: NetworkPolicy | None = None,
     env: Mapping[str, str | _Secret] | None = None,
     secrets: list[_Secret] | None = None,
-    volumes: Iterable[tuple[str | Volume, str] | Volume | VolumeMount] | None = None,
+    volumes: Volumes | None = None,
     metadata: dict[str, Any] | None = None,
     reward_metadata: Mapping[Callable[..., Any], float]
     | Iterable[Callable[..., Any]]
