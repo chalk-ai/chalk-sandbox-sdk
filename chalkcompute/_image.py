@@ -114,6 +114,7 @@ class Image:
         self._volume_mounts: tuple[VolumeMount, ...] = ()
         self._built = False
         self._materialized = False
+        self._image_name: str | None = None
 
     def publish(
         self,
@@ -183,7 +184,8 @@ class Image:
 
         Accepts ``analytics`` or ``analytics:v1``. An omitted tag defaults
         to latest. The returned image pins the resolved artifact and
-        works with every ``image=`` parameter.
+        works with every ``image=`` parameter. The selected name is retained
+        for display; workloads continue to use the pinned artifact.
         """
         name = normalize_image_name(name)
         from chalkcompute._connect import ConnectClient, ConnectError
@@ -200,7 +202,7 @@ class Image:
             client.close()
         if response.build is None or not response.build.image_ref:
             raise ConnectError("Named image response has no built image reference")
-        return cls._from_built(response.build.image_ref, ())
+        return cls._from_built(response.build.image_ref, (), image_name=name)
 
     @staticmethod
     def remove_tags(
@@ -385,6 +387,7 @@ class Image:
                     self._base_image,
                     self._volume_mounts,
                     materialized=self._materialized,
+                    image_name=self._image_name,
                 )
                 if publish_names:
                     image.publish(*publish_names, chalk_client=chalk_client)
@@ -404,7 +407,12 @@ class Image:
 
     @classmethod
     def _from_built(
-        cls, uri: str, volumes: Iterable[VolumeMount], *, materialized: bool = True
+        cls,
+        uri: str,
+        volumes: Iterable[VolumeMount],
+        *,
+        materialized: bool = True,
+        image_name: str | None = None,
     ) -> Image:
         """Create a built image from an image URI and pinned volumes.
 
@@ -418,6 +426,8 @@ class Image:
         materialized
             Whether the URI is registered as a Chalk image artifact.
             False indicates a plain registry URI returned by the build shortcut.
+        image_name
+            Selected published name, retained only as display provenance.
 
         Returns
         -------
@@ -428,6 +438,7 @@ class Image:
         image._volume_mounts = tuple(volumes)
         image._built = True
         image._materialized = materialized
+        image._image_name = image_name
         return image
 
     def to_json(self) -> str:
@@ -462,6 +473,8 @@ class Image:
             "image_uri": self._base_image,
             "volumes": volumes,
         }
+        if self._image_name is not None:
+            data["image_name"] = self._image_name
         if not self._materialized:
             data["materialized"] = False
         return json.dumps(data, sort_keys=True)
@@ -496,6 +509,11 @@ class Image:
                 raise ValueError("Unsupported built image schema version")
             if not isinstance(data["image_uri"], str):
                 raise ValueError("image_uri must be a string")
+            image_name = data.get("image_name")
+            if image_name is not None:
+                if not isinstance(image_name, str):
+                    raise ValueError("image_name must be a string")
+                image_name = normalize_image_name(image_name)
             if not isinstance(data["volumes"], list):
                 raise ValueError("volumes must be a list")
             materialized = data.get("materialized", True)
@@ -530,7 +548,10 @@ class Image:
                     raise ValueError("Invalid pinned image mount")
                 mounts.append(mount)
             return cls._from_built(
-                data["image_uri"], merge_mounts(mounts), materialized=materialized
+                data["image_uri"],
+                merge_mounts(mounts),
+                materialized=materialized,
+                image_name=image_name,
             )
         except (TypeError, KeyError) as exc:
             raise ValueError("Invalid built image spec") from exc

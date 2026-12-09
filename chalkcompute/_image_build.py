@@ -17,6 +17,11 @@ from chalkcompute._volume import (
 )
 
 
+def selected_image_name(image: Image | str | None) -> str | None:
+    """Return display provenance without resolving or guessing an alias."""
+    return image._image_name if isinstance(image, Image) else None
+
+
 def merge_mounts(mounts: Iterable[VolumeMount]) -> list[VolumeMount]:
     """Normalize volume mount paths and reject conflicting destinations.
 
@@ -135,7 +140,12 @@ def build_image_snapshot(
                     timeout=timeout,
                 )
             )
-    return Image._from_built(uri, pinned, materialized=materialized)
+    return Image._from_built(
+        uri,
+        pinned,
+        materialized=materialized,
+        image_name=image._image_name if uri == image._base_image else None,
+    )
 
 
 def normalize_image_volumes(
@@ -178,5 +188,6 @@ def normalize_image_volumes(
     if image._volume_mounts:
         plain = image._copy()
         plain._volume_mounts = ()
+        plain._image_name = image._image_name
         return plain, mounts
     return image, mounts

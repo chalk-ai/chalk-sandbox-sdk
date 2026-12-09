@@ -67,7 +67,7 @@ from chalkcompute._naming import (
     validate_env,
     validate_exec_command,
 )
-from chalkcompute._image_build import normalize_image_volumes
+from chalkcompute._image_build import normalize_image_volumes, selected_image_name
 from chalkcompute._quota_error import QuotaExceededError, _translate_quota_error
 from chalkcompute._rpc import RPC_READ_MAX_BYTES, rpc_interceptors
 from chalkcompute._remote_function_tracing import (
@@ -1145,6 +1145,7 @@ class Container:
             spec = ContainerSpec(
                 name=container_name,
                 image=self._built_image_uri,
+                image_name=selected_image_name(self._image),
                 entrypoint=(
                     self._entrypoint
                     if self._entrypoint is not None

@@ -1,0 +1,1 @@
+- Retain the selected name from Image.from_name() alongside pinned image references when creating sandboxes, containers, and scaling groups, including after built-image JSON round-trips. Derived image recipes do not inherit the original alias.

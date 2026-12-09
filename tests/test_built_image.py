@@ -14,9 +14,11 @@ from chalkcompute._container import Container
 from chalkcompute._function import RemoteFunction
 from chalkcompute._gen.chalk.container.v1 import service_pb as container_pb
 from chalkcompute._gen.chalk.sandbox.v1 import service_pb as image_pb
+from chalkcompute._gen.chalk.sandbox.v2 import service_pb as sandbox_pb
 from chalkcompute._gen.chalk.scalinggroup.v1 import service_pb as sg_pb
-from chalkcompute._sandbox import Sandbox
+from chalkcompute._sandbox import Sandbox, SandboxClient
 from chalkcompute._scaling_group import ScalingGroup
+from tests._fakes import FakeConnectClient, ScalingGroupClient
 
 
 @pytest.mark.parametrize("inspection_fails", [False, True])
@@ -133,6 +135,8 @@ def test_round_trip_without_services(size_limit, volume_type):
         {"schema_version": 2},
         {"materialized": "false"},
         {"image_uri": ""},
+        {"image_name": 7},
+        {"image_name": ":v1"},
         {"volumes": {}},
         {"volumes": [None]},
         {"volumes": [{"name": "scratch", "mount_path": "/tmp", "type": "unknown"}]},
@@ -649,20 +653,31 @@ def test_publish_rejects_unbuilt_or_volume_backed_image_before_auth(image, monke
     factory.assert_not_called()
 
 
-def test_from_name_returns_pinned_image(image_client):
+@pytest.mark.parametrize("name", ["analytics", "analytics:v1"])
+def test_from_name_returns_pinned_image(name, image_client, image_build_driver):
     image_client.call.return_value = image_pb.GetCustomImageBuildResponse(
         build=image_pb.CustomImageBuildSummary(
             content_hash="hash", image_ref="registry/image:pinned"
         )
     )
-    image = Image.from_name("analytics")
+    image = Image.from_name(name)
+    canonical = name if ":" in name else f"{name}:latest"
     assert image._built
     assert image.as_image_uri_if_possible() == "registry/image:pinned"
     method, request = image_client.call.call_args.args
     assert method == image_client.stub.return_value.get_custom_image_build
     assert request.identifier.field == "published_name"
-    assert request.identifier.value == "analytics:latest"
+    assert request.identifier.value == canonical
     image_client.close.assert_called_once()
+    for retained in [
+        image.build(),
+        Image.from_json(image.to_json()),
+        image.build(volumes=[VolumeMount("assets", "/assets", 7)]),
+    ]:
+        normalized, _ = _image_build.normalize_image_volumes(retained, None)
+        assert _image_build.selected_image_name(normalized) == canonical
+        assert retained.as_image_uri_if_possible() == "registry/image:pinned"
+    assert _image_build.selected_image_name(image.run_commands("echo derived")) is None
 
 
 @pytest.mark.parametrize("moved", [False, True])
@@ -901,3 +916,40 @@ def test_build_publish_failure_can_retry_completed_artifact(image_client, monkey
     assert retried.as_image_uri_if_possible() == "registry/image:built"
     build.assert_not_called()
     assert image_client.call.call_count == image_client.close.call_count == 2
+
+
+@pytest.mark.parametrize("factory", [Sandbox, Container, ScalingGroup])
+def test_workload_creation_retains_selected_name_and_pinned_ref(factory, image_client):
+    image_client.call.return_value = image_pb.GetCustomImageBuildResponse(
+        build=image_pb.CustomImageBuildSummary(image_ref="registry/image:pinned")
+    )
+    image = Image.from_json(Image.from_name("analytics").build().to_json())
+    # Moving the alias after resolution must not change the launch or trigger a lookup.
+    image_client.call.return_value = image_pb.GetCustomImageBuildResponse(
+        build=image_pb.CustomImageBuildSummary(image_ref="registry/image:moved")
+    )
+    if factory is Sandbox:
+        with SandboxClient() as client:
+            stub = MagicMock()
+            stub.create_sandbox.return_value = sandbox_pb.CreateSandboxResponse(
+                sandbox=sandbox_pb.SandboxInfo(id="sandbox-1")
+            )
+            client._stub = stub
+            client.create(image=image, wait=False)
+        spec = stub.create_sandbox.call_args.args[0].source.value
+    else:
+        resource = factory(image=image, name="named-image-test")
+        if factory is ScalingGroup:
+            client = ScalingGroupClient()
+            resource._client = client
+            resource.deploy()
+            spec = client.requests[0].spec.container_spec
+        else:
+            client = FakeConnectClient()
+            resource._client = client
+            resource.run()
+            spec = client.calls[0].request.container.spec
+    decoded = container_pb.ChalkContainerSpec.from_binary(spec.to_binary())
+    assert decoded.image == "registry/image:pinned"
+    assert decoded.image_name == "analytics:latest"
+    image_client.call.assert_called_once()
