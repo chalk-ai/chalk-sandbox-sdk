@@ -902,6 +902,18 @@ def test_get_spans_raises_when_expect_min_is_never_reached(
         )
 
 
+def test_get_spans_default_wait_outlasts_a_trace_writer_cold_start(
+    clock: list[float],
+) -> None:
+    """A span that lands ~80s late, as after a trace-writer cold start, is still read."""
+    empty = [_response({"spans": []}) for _ in range(41)]
+    landed = [_response({"spans": [_span_dict("span-1")]}) for _ in range(5)]
+    client, _ = _client({"list_span": empty + landed})
+    spans = Trace("session-1", _client=client).get_spans()
+    assert [span.span_id for span in spans] == ["span-1"]
+    assert clock[0] >= 80
+
+
 def test_get_spans_without_waiting_makes_exactly_one_pass() -> None:
     client, connect = _client({"list_span": [_response({"spans": []})]})
     assert Trace("session-1", _client=client).get_spans(wait=False) == []

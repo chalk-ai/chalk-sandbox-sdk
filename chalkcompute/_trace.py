@@ -69,6 +69,9 @@ _T = TypeVar("_T")
 _logger = logging.getLogger(__name__)
 
 _MAX_PAGE_SIZE = 1000
+# Covers a trace-writer cold start: a span can take 35-80s to become readable
+# after the writer has scaled to zero.
+_DEFAULT_TRACE_WAIT_SECONDS = 180.0
 
 # Chalk router metadata for bodies that are externalized, omitted or truncated.
 _CONTENT_METADATA = ("content_uri", "content_bytes", "upload_omitted", "truncation")
@@ -342,7 +345,8 @@ class Trace:
         Poll until the span count holds steady across two consecutive reads.
         Pass ``False`` to read once, for a session that finished long ago.
     ``timeout``
-        Seconds to wait for that. Exceeding it raises :class:`TimeoutError`
+        Seconds to wait for that; defaults to 180, enough to outlast a
+        trace-writer cold start. Exceeding it raises :class:`TimeoutError`
         rather than returning a knowingly incomplete result.
     ``poll_interval``
         Seconds between polls.
@@ -423,7 +427,7 @@ class Trace:
         attribute_filters: Mapping[str, str | None] | None = None,
         limit: int | None = None,
         wait: bool = True,
-        timeout: float = 60.0,
+        timeout: float = _DEFAULT_TRACE_WAIT_SECONDS,
         poll_interval: float = 2.0,
         expect_min: int | None = None,
         quiet_for: float | None = None,
@@ -509,7 +513,7 @@ class Trace:
         self,
         *,
         wait: bool = True,
-        timeout: float = 60.0,
+        timeout: float = _DEFAULT_TRACE_WAIT_SECONDS,
         poll_interval: float = 2.0,
         expect_min: int | None = None,
         quiet_for: float | None = None,
@@ -590,7 +594,7 @@ class Trace:
         *,
         limit: int | None = None,
         wait: bool = True,
-        timeout: float = 60.0,
+        timeout: float = _DEFAULT_TRACE_WAIT_SECONDS,
         poll_interval: float = 2.0,
         expect_min: int | None = None,
         quiet_for: float | None = None,
@@ -655,7 +659,7 @@ class Trace:
         max_chars_per_tool_result: int = 2000,
         require_content: bool = False,
         wait: bool = True,
-        timeout: float = 60.0,
+        timeout: float = _DEFAULT_TRACE_WAIT_SECONDS,
         poll_interval: float = 2.0,
         expect_min: int | None = None,
         quiet_for: float | None = None,
