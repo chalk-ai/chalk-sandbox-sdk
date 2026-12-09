@@ -11,7 +11,12 @@ from typing import TYPE_CHECKING
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError as ConnectRpcError
 
-from chalkcompute._connect import ConnectClient, ConnectError, wait_for_image_build
+from chalkcompute._connect import (
+    ConnectClient,
+    ConnectError,
+    publish_image_names,
+    wait_for_image_build,
+)
 from chalkcompute._gen.chalk.externalfunctioncatalog.v1 import (
     service_connect,
     service_pb,
@@ -158,6 +163,7 @@ def ensure_external_function(
     poll_interval: float,
     timeout: float,
     progress_parent: str | None = None,
+    image_ref: str | None = None,
 ) -> service_pb.EnsuredExternalFunction:
     stub = client.stub(service_connect.ExternalFunctionCatalogServiceClientSync)
     deadline = time.monotonic() + timeout
@@ -166,7 +172,7 @@ def ensure_external_function(
     prepared_by_content: dict[str, PreparedFiles] = {}
     spec = service_pb.DesiredFunctionSpec(
         version_spec=version_spec,
-        image=image.to_proto(),
+        image=Image.base(image_ref).to_proto() if image_ref else image.to_proto(),
         local_secrets=local_secrets,
         sources=sources,
     )
@@ -194,7 +200,22 @@ def ensure_external_function(
         if response.result is None:
             raise ConnectError("Ensure response omitted its result")
         if response.result.field == "complete":
-            return response.result.value
+            result = response.result.value
+            if image._publish_names:
+                group = result.scaling_group
+                published_ref = (
+                    group.spec.container_spec.image
+                    if group is not None
+                    and group.spec is not None
+                    and group.spec.container_spec is not None
+                    else ""
+                )
+                if not published_ref:
+                    raise ConnectError(
+                        "Deployment omitted the image reference needed to publish its names"
+                    )
+                publish_image_names(client, published_ref, image._publish_names)
+            return result
         if response.result.field == "missing_inputs":
             missing = response.result.value
             if manifests is None and missing.upload_volume is None:

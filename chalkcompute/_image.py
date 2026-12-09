@@ -115,6 +115,25 @@ class Image:
         self._built = False
         self._materialized = False
         self._image_name: str | None = None
+        self._publish_names: tuple[str, ...] = ()
+
+    def with_name(self, name: str, *additional_names: str) -> Image:
+        """Name the image produced by the next build or Function/Class deployment.
+
+        Names are published atomically only after the final image is ready.
+        A bare name defaults to :latest. This method performs no network
+        calls and leaves the original image unchanged. Calling it again replaces
+        the pending names. To name an existing artifact immediately, use publish().
+        """
+        image = self._copy()
+        image._built = self._built
+        image._materialized = self._materialized
+        image._publish_names = tuple(
+            dict.fromkeys(
+                normalize_image_name(value) for value in (name, *additional_names)
+            )
+        )
+        return image
 
     def publish(
         self,
@@ -157,19 +176,11 @@ class Image:
                 "Publishing an image with pinned volume mounts would lose its files. "
                 'Use strategy="copy" for local files and pass volumes to the workload instead.'
             )
-        from chalkcompute._connect import ConnectClient
-        from chalkcompute._gen.chalk.sandbox.v1 import service_connect
+        from chalkcompute._connect import ConnectClient, publish_image_names
 
         client = ConnectClient(chalk_client=chalk_client)
         try:
-            stub = client.stub(service_connect.CustomImageServiceClientSync)
-            client.call(
-                stub.publish_image_tags,
-                pb.PublishImageTagsRequest(
-                    image=Oneof("image_ref", self._base_image),
-                    names=names,
-                ),
-            )
+            publish_image_names(client, self._base_image, tuple(names))
         finally:
             client.close()
 
@@ -367,7 +378,14 @@ class Image:
             raise TypeError(
                 'publish_as must be a sequence of names, e.g. ["analytics:v1"]'
             )
-        publish_names = [normalize_image_name(value) for value in publish_as or ()]
+        publish_names = list(
+            dict.fromkeys(
+                (
+                    *self._publish_names,
+                    *(normalize_image_name(value) for value in publish_as or ()),
+                )
+            )
+        )
         materialize = materialize or bool(publish_names)
         if publish_names:
             volumes = list(volumes) if volumes is not None else []
@@ -392,8 +410,14 @@ class Image:
                 if publish_names:
                     image.publish(*publish_names, chalk_client=chalk_client)
                 return image
+        recipe = self
+        if self._publish_names:
+            recipe = self._copy()
+            recipe._built = self._built
+            recipe._materialized = self._materialized
+            recipe._publish_names = ()
         image = build_image_snapshot(
-            self,
+            recipe,
             volumes=volumes,
             name=name,
             materialize=materialize,
@@ -691,6 +715,7 @@ class Image:
         new._env = dict(self._env)
         new._lazy_local_files = set(self._lazy_local_files)
         new._volume_mounts = self._volume_mounts
+        new._publish_names = self._publish_names
         return new
 
     def run_commands(self, *commands: str) -> Image:
@@ -1208,6 +1233,7 @@ class Image:
             )
         new = self._copy()
         if strategy == "volume":
+            new._materialized = self._materialized
             _validate_lazy_local_file_destination(dest)
             src_path = Path(src).resolve()
             if not src_path.exists():
@@ -1304,6 +1330,8 @@ class Image:
         )
 
         new = self._copy()
+        if strategy == "volume":
+            new._materialized = self._materialized
         src_path = Path(src)
         ignore_patterns = collect_ignore_patterns(src_path)
         _extra_exclude = exclude or []

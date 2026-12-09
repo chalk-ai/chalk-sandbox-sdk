@@ -1302,7 +1302,9 @@ class RemoteClass:
                 container_spec = ContainerSpec(
                     name=sg_name,
                     image="",
-                    entrypoint=_local_install_entrypoint(handler_cmd),
+                    entrypoint=_local_install_entrypoint(
+                        handler_cmd, image=self._image
+                    ),
                     env=_remote_call_container_env(
                         self._env, deploy_image._env.get("PYTHONPATH", "/app")
                     ),
@@ -1370,6 +1372,11 @@ class RemoteClass:
                     self._client,
                     function_name=func_name,
                     image=deploy_image,
+                    image_ref=(
+                        self._image._base_image
+                        if self._image is not None and self._image._materialized
+                        else None
+                    ),
                     local_secrets=local_secrets,
                     force_new_version=force_new_version,
                     poll_interval=poll_interval,

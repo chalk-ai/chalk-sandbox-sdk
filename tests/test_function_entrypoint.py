@@ -247,3 +247,45 @@ def test_local_sdk_overlay_runtime_requirements_match_project(
     # The wheel overlay uses --no-deps, so its image must resolve every
     # runtime requirement against the same constraints as a normal install.
     assert set(packages) == set(project["dependencies"])
+
+
+@pytest.mark.parametrize("installed", [False, True])
+def test_materialized_image_checks_dependencies_without_installing(
+    tmp_path, monkeypatch, installed
+):
+    from chalkcompute import Image
+
+    monkeypatch.setenv(_LOCAL_WHEEL_ENV_VAR, "/unused/local-wheel.whl")
+    monkeypatch.setenv("CHALK_FUNCTION_STRIP_SOURCE", "0")
+    (tmp_path / "chalkcompute.py").write_text(
+        "version = '2.15.1'\n"
+        if installed
+        else "raise ImportError('chalkcompute missing')\n"
+    )
+    (tmp_path / "chalk_remote_call.py").write_text("")
+    entrypoint = _local_install_entrypoint(
+        [
+            sys.executable,
+            "-c",
+            "import chalkcompute; print('handler started', chalkcompute.version)",
+        ],
+        image=Image._from_built("registry/image:built", ()),
+    )
+    assert "pip install" not in entrypoint[2]
+    entrypoint[2] = entrypoint[2].replace("python -c", f"{sys.executable} -c", 1)
+    result = subprocess.run(
+        entrypoint,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        env={**os.environ, "PYTHONPATH": str(tmp_path)},
+    )
+    if installed:
+        assert result.returncode == 0, result.stderr
+        assert "handler started 2.15.1" in result.stdout
+    else:
+        assert result.returncode != 0
+        assert (
+            "Materialized Function/Class images must already include" in result.stderr
+        )
+        assert "handler started" not in result.stdout

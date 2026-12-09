@@ -953,3 +953,58 @@ def test_workload_creation_retains_selected_name_and_pinned_ref(factory, image_c
     assert decoded.image == "registry/image:pinned"
     assert decoded.image_name == "analytics:latest"
     image_client.call.assert_called_once()
+
+@pytest.mark.parametrize("materialized", [False, True])
+def test_with_name_is_local_immutable_metadata(materialized, monkeypatch):
+    monkeypatch.setattr(
+        _connect,
+        "ConnectClient",
+        MagicMock(side_effect=AssertionError("unexpected auth")),
+    )
+    original = (
+        built_image("registry/image:pinned") if materialized else Image.debian_slim()
+    )
+    named = original.with_name("analytics", "analytics:v1", "analytics")
+    assert not original._publish_names
+    assert named._publish_names == ("analytics:latest", "analytics:v1")
+    assert named.to_proto() == original.to_proto()
+    assert named._materialized == original._materialized
+    assert named._built == original._built
+    assert named.pip_install(["pandas"])._publish_names == named._publish_names
+    with pytest.raises(ValueError):
+        original.with_name(":bad")
+
+
+def test_build_publishes_pending_and_explicit_names_in_one_batch(
+    image_build_driver, image_client
+):
+    recipe = Image.debian_slim().with_name("analytics")
+    built = recipe.build(publish_as=["analytics:v1"])
+    image_build_driver._connect.call.assert_called_once()
+    image_client.call.assert_called_once()
+    request = image_client.call.call_args.args[1]
+    assert request.image.value == built._base_image == "registry/custom:materialized"
+    assert request.names == ["analytics:latest", "analytics:v1"]
+    assert not built._publish_names
+
+
+@pytest.mark.parametrize("status", ["exists", "building", "failed"])
+def test_workload_build_publishes_pending_names_only_after_success(status, monkeypatch):
+    client = MagicMock()
+    client.call.return_value = image_pb.GetOrBuildCustomImageResponse(
+        status=status, image="registry/image:built", build_id="build", error="failed"
+    )
+    wait = MagicMock(return_value="registry/image:built")
+    monkeypatch.setattr(_connect, "wait_for_image_build", wait)
+    image = Image.debian_slim().with_name("analytics")
+    if status == "failed":
+        with pytest.raises(_connect.ConnectError, match="Image build failed"):
+            _connect.build_image(client, image)
+        assert client.call.call_count == 1
+    else:
+        assert _connect.build_image(client, image) == "registry/image:built"
+        assert client.call.call_count == 2
+        request = client.call.call_args.args[1]
+        assert request.image.value == "registry/image:built"
+        assert request.names == ["analytics:latest"]
+    assert wait.call_count == (status == "building")

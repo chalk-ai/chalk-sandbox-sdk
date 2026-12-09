@@ -19,6 +19,7 @@ from urllib.parse import urlparse
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError as ConnectRpcError
 from connectrpc.protocol import ProtocolType
+from protobuf import Oneof
 
 from chalkcompute._auth_config import (
     ArgumentSource,
@@ -718,8 +719,12 @@ def build_image(
         If the build fails or an explicitly configured timeout expires.
     """
     image_spec = image.to_proto()
-    image_uri = image.as_image_uri_if_possible()
+    image_uri = (
+        image._base_image if image._materialized else image.as_image_uri_if_possible()
+    )
+    materialize = materialize or bool(image._publish_names and not image._materialized)
     if image_uri is not None and not materialize:
+        publish_image_names(client, image_uri, image._publish_names)
         return image_uri
 
     stub = client.stub(image_connect.CustomImageServiceClientSync)
@@ -731,17 +736,33 @@ def build_image(
     )
     status = response.status
     if status in ("exists", "succeeded"):
+        publish_image_names(client, response.image, image._publish_names)
         return response.image
     if status == "failed":
         raise ConnectError(f"Image build failed: {response.error or 'unknown'}")
 
-    return wait_for_image_build(
+    image_uri = wait_for_image_build(
         client,
         response.build_id,
         poll_interval=poll_interval,
         timeout=timeout,
         progress_parent=progress_parent,
     )
+    publish_image_names(client, image_uri, image._publish_names)
+    return image_uri
+
+
+def publish_image_names(
+    client: ConnectClient, image_ref: str, names: tuple[str, ...]
+) -> None:
+    """Publish pending recipe names using the caller's authenticated connection."""
+    if names:
+        client.call(
+            client.stub(image_connect.CustomImageServiceClientSync).publish_image_tags,
+            image_pb.PublishImageTagsRequest(
+                image=Oneof("image_ref", image_ref), names=list(names)
+            ),
+        )
 
 
 def wait_for_image_build(

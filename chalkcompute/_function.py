@@ -40,6 +40,7 @@ import linecache
 import logging
 import os
 import random
+import shlex
 import shutil
 import sys
 import tempfile
@@ -1783,19 +1784,38 @@ def _assert_strip_mode_self_contained(func: Callable[..., Any], *, label: str) -
 # ---------------------------------------------------------------------------
 
 
-def _local_install_entrypoint(handler_cmd: list[str]) -> list[str]:
-    """Wrap ``handler_cmd`` with a local SDK install when requested.
+def _local_install_entrypoint(
+    handler_cmd: list[str], *, image: _Image | None = None
+) -> list[str]:
+    """Check materialized runtimes, or apply the requested local SDK overlay.
 
     Parameters
     ----------
     handler_cmd
         Original handler command to wrap.
+    image
+        Supplied image; materialized images must already contain the runtime.
 
     Returns
     -------
     list of str
         Possibly-wrapped entrypoint command.
     """
+    if image is not None and image._materialized:
+        check = (
+            "try:\n"
+            "    import chalkcompute, chalk_remote_call\n"
+            "except ImportError as exc:\n"
+            "    raise SystemExit("
+            "'Materialized Function/Class images must already include chalkcompute "
+            "and chalk-remote-call-python with their dependencies. "
+            "Install them before building/publishing the image. ' + str(exc))\n"
+        )
+        return [
+            "sh",
+            "-c",
+            f"python -c {shlex.quote(check)} && exec {shlex.join(handler_cmd)}",
+        ]
     return _local_dev.wrap_entrypoint_for_local_dev(handler_cmd)
 
 
@@ -1821,8 +1841,9 @@ def _make_base_image(
     user_image: _Image | None,
     *,
     remote_call_runtime_package: str = _REMOTE_CALL_RUNTIME_PACKAGE,
+    preserve_materialized: bool = True,
 ) -> _Image:
-    """Create the base deploy image with SDK packages and optional local overlay."""
+    """Preserve materialized inputs; add runtime packages only to recipes."""
     from chalkcompute._image import Image
 
     if user_image is not None and user_image._base_image_source is not None:
@@ -1830,6 +1851,8 @@ def _make_base_image(
             "Image.notebook() recipes cannot be used to deploy Functions or Classes. "
             "Use Image.debian_slim() or another concrete base image instead."
         )
+    if preserve_materialized and user_image is not None and user_image._materialized:
+        return user_image
     base = user_image if user_image is not None else Image.debian_slim()
     return typing.cast(
         "_Image",
@@ -3092,7 +3115,7 @@ class RemoteFunction:
             container_spec = ContainerSpec(
                 name=sg_name,
                 image="",
-                entrypoint=_local_install_entrypoint(handler_cmd),
+                entrypoint=_local_install_entrypoint(handler_cmd, image=self._image),
                 env=_remote_call_container_env(
                     self._env, deploy_image._env.get("PYTHONPATH", "/app")
                 ),
@@ -3163,6 +3186,11 @@ class RemoteFunction:
                 self._client,
                 function_name=self._explicit_name or self._func_name,
                 image=deploy_image,
+                image_ref=(
+                    self._image._base_image
+                    if self._image is not None and self._image._materialized
+                    else None
+                ),
                 local_secrets=local_secrets,
                 force_new_version=force_new_version,
                 poll_interval=poll_interval,

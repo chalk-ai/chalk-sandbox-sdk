@@ -290,8 +290,9 @@ img = Image.from_dockerfile("Dockerfile").pip_install(["extra-dep"])
 
 ### Published image names
 
-Build images explicitly and publish one reference at a time. A missing tag
-means `latest`; publishing a version does not also update `latest`.
+Publish a built image under one or more references, or attach a pending name
+to a recipe before deployment. A missing tag means `latest`; publishing a
+version does not also update `latest`.
 
 ```python
 from chalkcompute import Image, SandboxClient
@@ -325,6 +326,31 @@ the built artifact. Publishing itself requires a built image and never builds
 implicitly. Images carrying pinned volume mounts cannot be published as container
 image content; bake local files with `strategy="copy"` and attach volumes when
 creating a workload instead.
+
+To name the final runtime image produced by a Function or Class deployment,
+attach a pending name to its recipe:
+
+```python
+import chalkcompute as cc
+
+image = cc.Image.debian_slim().with_name("function:latest")
+
+@cc.function(image=image)
+def add_7(a: int, b: int) -> int:
+    return a + b
+```
+
+`with_name()` makes no API calls and creates no Images catalog entry. Deployment
+adds the usual runtime dependencies, builds or reuses the resulting image, then
+publishes the name on that final artifact. Explicit `image.build()` and other
+workload image builds also honor pending names.
+
+An already-materialized image, including `Image.from_name(...)`, is used exactly
+as supplied by Functions and Classes. Its packages are not replaced and no
+derived runtime image is built. Install `chalkcompute` and
+`chalk-remote-call-python` before building/publishing that image; missing
+dependencies fail the startup check. Code mounts and runtime environment settings
+are supplied separately. With scale-to-zero, this check runs on the first start.
 
 For notebook-compatible images, use the server-selected Chalk notebook base:
 

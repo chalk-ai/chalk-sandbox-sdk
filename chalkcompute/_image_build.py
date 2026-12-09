@@ -189,5 +189,7 @@ def normalize_image_volumes(
         plain = image._copy()
         plain._volume_mounts = ()
         plain._image_name = image._image_name
+        plain._built = image._built
+        plain._materialized = image._materialized
         return plain, mounts
     return image, mounts
