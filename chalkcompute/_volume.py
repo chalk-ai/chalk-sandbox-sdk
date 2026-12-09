@@ -231,14 +231,6 @@ def _read_file_from_signed_uri(signed_download_uri: str) -> bytes:
     return response.content
 
 
-_CHUNK_SIZE_BYTES: int = 8 * 1024 * 1024
-_MAX_PACK_BYTES: int = 64 * 1024 * 1024
-_COMMIT_MAX_REBASE_RETRIES: int = 3
-_TRANSFER_MAX_WORKERS: int = 32
-_FILE_CONCURRENCY: int = _TRANSFER_MAX_WORKERS
-_CHUNK_CONCURRENCY: int = _TRANSFER_MAX_WORKERS
-_CHUNK_MAX_RETRIES: int = 3
-_RATE_LIMIT_MAX_RETRIES: int = 8
 _BATCH_MAX_FILES: int = 200
 _DATASET_INGEST_MAX_FILES: int = 500
 _DATASET_INGEST_MAX_BYTES: int = 4 * 1024 * 1024 * 1024
@@ -292,19 +284,6 @@ def _prepare_source_files(image: Image) -> builtins.list[tuple[str, PreparedFile
         except _native_error_types() as exc:
             _raise_volume_error(exc, mount_path)
     return prepared
-
-
-def _default_upload_config() -> dict[str, int]:
-    return {
-        "chunk_size": _CHUNK_SIZE_BYTES,
-        "max_pack_bytes": _MAX_PACK_BYTES,
-        "file_concurrency": _FILE_CONCURRENCY,
-        "chunk_concurrency": _CHUNK_CONCURRENCY,
-        "batch_size": _BATCH_MAX_FILES,
-        "max_chunk_retries": _CHUNK_MAX_RETRIES,
-        "max_rate_limit_retries": _RATE_LIMIT_MAX_RETRIES,
-        "max_commit_retries": _COMMIT_MAX_REBASE_RETRIES,
-    }
 
 
 _native: Any | None
@@ -779,7 +758,6 @@ class Volume:
         status = self._client._remove_files(
             self._name,
             [(path, False)],
-            max_commit_retries=_COMMIT_MAX_REBASE_RETRIES,
             ref_name=self._selector_ref(),
         )
         self._update_version_from_statuses([status])
@@ -1023,9 +1001,7 @@ class Volume:
             status = self._client._inner.commit_staged(
                 self._name,
                 staged,
-                None,
-                _COMMIT_MAX_REBASE_RETRIES,
-                self._selector_ref(),
+                ref_name=self._selector_ref(),
             )
         except _native_error_types() as exc:
             _raise_volume_error(exc, self._name)
@@ -1288,9 +1264,7 @@ class Volume:
         if response.volume.name != self._name:
             raise VolumeError("GetVolume returned a different volume name")
         try:
-            staged = self._client._inner.stage(
-                self._name, builtins.list(files), _default_upload_config()
-            )
+            staged = self._client._inner.stage(self._name, builtins.list(files))
             serialized = self._client._inner.staged_intent(self._name, staged, ref)
         except _native_error_types() as exc:
             _raise_volume_error(exc, self._name)
@@ -1735,11 +1709,7 @@ class VolumeClient:
             self._raise_if_closed()
             removes = [("/", True)] if existed else []
             try:
-                staged = self._inner.stage(
-                    vol.name,
-                    source,
-                    _default_upload_config(),
-                )
+                staged = self._inner.stage(vol.name, source)
                 intent_bytes = self._inner.staged_intent(
                     vol.name,
                     staged,
@@ -1762,7 +1732,7 @@ class VolumeClient:
         try:
             for prepared, digests in groups.items():
                 batch = self._inner.stage_prepared_files(
-                    volume, prepared.select_by_digest(digests), _default_upload_config()
+                    volume, prepared.select_by_digest(digests)
                 )
                 if staged is None:
                     staged = batch
@@ -1794,7 +1764,6 @@ class VolumeClient:
                 "source_code",
                 prepared,
                 {
-                    "upload": _default_upload_config(),
                     "timeout_ms": max(1, int(timeout * 1_000)),
                     "poll_interval_ms": max(1, int(poll_interval * 1_000)),
                 },
@@ -2033,8 +2002,7 @@ class VolumeClient:
             statuses = self._inner.upload(
                 volume,
                 builtins.list(files),
-                _default_upload_config(),
-                ref_name,
+                ref_name=ref_name,
             )
         except _native_error_types() as exc:
             _raise_volume_error(exc, volume)
@@ -2045,7 +2013,6 @@ class VolumeClient:
         volume: str,
         paths: builtins.list[tuple[str, bool]],
         *,
-        max_commit_retries: int,
         ref_name: str | None = None,
     ) -> CommitStatus:
         self._raise_if_closed()
@@ -2053,8 +2020,7 @@ class VolumeClient:
             status = self._inner.remove_files(
                 volume,
                 paths,
-                max_commit_retries,
-                ref_name,
+                ref_name=ref_name,
             )
         except _native_error_types() as exc:
             _raise_volume_error(exc, volume)

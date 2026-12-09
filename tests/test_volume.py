@@ -30,13 +30,6 @@ from chalkcompute._volume import (
     VolumeClient,
     VolumeMount,
     _BATCH_MAX_FILES,
-    _CHUNK_MAX_RETRIES,
-    _CHUNK_CONCURRENCY,
-    _CHUNK_SIZE_BYTES,
-    _COMMIT_MAX_REBASE_RETRIES,
-    _FILE_CONCURRENCY,
-    _MAX_PACK_BYTES,
-    _RATE_LIMIT_MAX_RETRIES,
     _dataset_output_path,
     pinned_volume_mount,
     _read_file_response,
@@ -454,17 +447,7 @@ def test_put_file_delegates_to_native_upload(monkeypatch: pytest.MonkeyPatch) ->
     client._inner.upload.assert_called_once_with(
         "models",
         [("models/latest.bin", b"hello")],
-        {
-            "chunk_size": _CHUNK_SIZE_BYTES,
-            "max_pack_bytes": _MAX_PACK_BYTES,
-            "file_concurrency": _FILE_CONCURRENCY,
-            "chunk_concurrency": _CHUNK_CONCURRENCY,
-            "batch_size": _BATCH_MAX_FILES,
-            "max_chunk_retries": _CHUNK_MAX_RETRIES,
-            "max_rate_limit_retries": _RATE_LIMIT_MAX_RETRIES,
-            "max_commit_retries": _COMMIT_MAX_REBASE_RETRIES,
-        },
-        None,
+        ref_name=None,
     )
     client._rpc.commit_version.assert_not_called()
     assert vol.version == VersionInfo(id=11, ref="main", commit_id="commit-11")
@@ -487,11 +470,6 @@ def test_batch_upload_microbatches_by_file_count(
         [("data/0.txt", b"value-0"), ("data/1.txt", b"value-1")],
         [("data/2.txt", b"value-2"), ("data/3.txt", b"value-3")],
         [("data/4.txt", b"value-4")],
-    ]
-    assert [call.args[2]["batch_size"] for call in calls] == [
-        _BATCH_MAX_FILES,
-        _BATCH_MAX_FILES,
-        _BATCH_MAX_FILES,
     ]
 
 
@@ -609,9 +587,7 @@ def test_load_dataset_retries_and_commits_once(
     client._inner.commit_staged.assert_called_once_with(
         "models",
         first_staged,
-        None,
-        _COMMIT_MAX_REBASE_RETRIES,
-        None,
+        ref_name=None,
     )
     assert progress == [(2, 3), (3, 6)]
 
@@ -792,7 +768,7 @@ def test_fork_writes_and_lists_versions_on_its_ref(
     fork.put_file("result.txt", b"done")
     versions = fork.versions()
 
-    assert client._inner.upload.call_args.args[-1] == "sandbox-a"
+    assert client._inner.upload.call_args.kwargs["ref_name"] == "sandbox-a"
     versions_request = client._rpc.list_volume_versions.call_args.args[0]
     assert versions_request.ref == "sandbox-a"
     assert [version.id for version in versions] == [8]
@@ -1263,8 +1239,7 @@ def test_remove_file_delegates_to_native_remove_files(
     client._inner.remove_files.assert_called_once_with(
         "models",
         [("old/model.bin", False)],
-        _COMMIT_MAX_REBASE_RETRIES,
-        None,
+        ref_name=None,
     )
 
 
@@ -1304,7 +1279,6 @@ def test_stage_lazy_files_creates_source_code_volume_and_returns_intent(
     client._inner.stage.assert_called_once_with(
         "fn-src-add-app",
         [("f.txt", src, {"mode": 0o755})],
-        vv._default_upload_config(),
     )
     client._inner.staged_intent.assert_called_once_with(
         "fn-src-add-app",
@@ -1401,7 +1375,7 @@ def test_resolve_lazy_files_prepares_and_pins_each_mount(
     for index, name in enumerate(("predict", "predict-models")):
         args = client._inner.resolve_prepared_files.call_args_list[index].args
         assert args[:3] == (name, "source_code", prepared[index])
-        assert args[3]["upload"] == vv._default_upload_config()
+        assert "upload" not in args[3]
         assert args[3]["poll_interval_ms"] == 250
         assert 0 < args[3]["timeout_ms"] <= 5_000
 
