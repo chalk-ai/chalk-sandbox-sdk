@@ -1,10 +1,11 @@
 """Turn LangSmith, Braintrust and Langfuse exports into evaluation dataset rows.
 
-One row per root trace. Each row holds what the replay task needs to re-emit the
+One row per root trace (Langfuse: one row per trace). Each row holds what the replay task needs to re-emit the
 recorded spans (``trajectory``, ``trajectory_format``) and what scorers need to
 grade the run (``input``, ``recorded_output``, optional ``vendor_score_<name>``).
-A trace with several roots (spans whose parent is absent from the export) yields
-one row per root, each carrying only that root's subtree.
+A LangSmith or Braintrust trace with several roots (spans whose parent is absent
+from the export) yields one row per root, each carrying only that root's subtree.
+A Langfuse trace yields one row holding all of its observations.
 """
 
 from __future__ import annotations
@@ -12,12 +13,14 @@ from __future__ import annotations
 import json
 import math
 import re
+import statistics
 from collections.abc import Iterable, Mapping
 from typing import Any
 
 from chalkcompute._connect import ConnectClient
 from chalkcompute._dataset import DatasetClient
 from chalkcompute._evaluation import DatasetRevisionRef
+from chalkcompute.imports import _json
 
 _SCORE_PREFIX = "vendor_score_"
 _SCORE_SLUG = re.compile(r"[^0-9a-z]+")
@@ -36,7 +39,7 @@ def rows_from_langsmith_runs(
     ``feedback`` (LangSmith feedback records with ``run_id``, ``key`` and ``score``)
     adds ``vendor_score_<key>`` to the row of the root run it names.
     """
-    scores: dict[str, dict[str, float]] = {}
+    scores: dict[str, dict[str, list[float]]] = {}
     for item in _records(feedback) if feedback is not None else []:
         _add_score(scores, item.get("run_id"), item.get("key"), item.get("score"))
     return _rows(
@@ -48,7 +51,6 @@ def rows_from_langsmith_runs(
         output_of=lambda r: r.get("outputs"),
         scores_of=lambda r: scores.get(_text(r.get("id")), {}),
         fmt="langsmith",
-        vendor_id=lambda root, trace: trace,
     )
 
 
@@ -65,12 +67,12 @@ def rows_from_braintrust_rows(
         parents = span.get("span_parents") or []
         return _text(parents[0]) if parents else ""
 
-    def scores_of(span: Mapping[str, Any]) -> dict[str, float]:
-        found: dict[str, dict[str, float]] = {}
+    def scores_of(span: Mapping[str, Any]) -> dict[str, list[float]]:
+        found: dict[str, list[float]] = {}
         raw = span.get("scores")
         for name, value in raw.items() if isinstance(raw, Mapping) else []:
-            _add_score(found, "r", name, value)
-        return found.get("r", {})
+            _put_score(found, name, value)
+        return found
 
     return _rows(
         _records(rows),
@@ -81,7 +83,6 @@ def rows_from_braintrust_rows(
         output_of=lambda r: r.get("output"),
         scores_of=scores_of,
         fmt="braintrust",
-        vendor_id=lambda root, trace: trace,
     )
 
 
@@ -91,15 +92,17 @@ def rows_from_langfuse_observations(
     *,
     scores: Iterable[Mapping[str, Any]] | str | bytes | None = None,
 ) -> list[dict[str, Any]]:
-    """Rows from Langfuse observations, grouped by ``traceId``.
+    """Rows from Langfuse observations: one row per ``traceId``, holding all its observations.
 
-    ``traces`` (Langfuse trace records) supplies a root's input and output when the
-    root observation recorded none. ``scores`` (Langfuse score records naming a trace
-    by ``traceId`` or ``subject.id``) adds ``vendor_score_<name>``. Langfuse exports
-    inputs and outputs as JSON text; that text is used as is.
+    ``traces`` (Langfuse trace records) supplies the row's input and output; when a
+    trace has no record, or the record has none, the earliest top-level observation
+    (one with no parent in the export) supplies it. ``scores`` (Langfuse score
+    records naming a trace by ``traceId`` or ``subject.id``) adds
+    ``vendor_score_<name>``. Langfuse exports inputs and outputs as JSON text; that
+    text is used as is.
     """
     by_trace = {_text(t.get("id")): t for t in _records(traces)} if traces else {}
-    found: dict[str, dict[str, float]] = {}
+    found: dict[str, dict[str, list[float]]] = {}
     for item in _records(scores) if scores is not None else []:
         subject = item.get("subject")
         trace_id = item.get("traceId") or (
@@ -107,29 +110,42 @@ def rows_from_langfuse_observations(
         )
         _add_score(found, trace_id, item.get("name"), item.get("value"))
 
-    def input_of(obs: Mapping[str, Any]) -> Any:
-        value = _present(obs.get("input"))
-        if value is None:
-            value = (by_trace.get(_text(obs.get("traceId"))) or {}).get("input")
-        return _Json(value)
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for obs in _records(observations):
+        grouped.setdefault(_text(obs.get("traceId")), []).append(obs)
 
-    def output_of(obs: Mapping[str, Any]) -> Any:
-        value = _present(obs.get("output"))
-        if value is None:
-            value = (by_trace.get(_text(obs.get("traceId"))) or {}).get("output")
-        return _Json(value)
-
-    return _rows(
-        _records(observations),
-        id_of=lambda r: _text(r.get("id")),
-        parent_of=lambda r: _text(r.get("parentObservationId")),
-        trace_of=lambda r: _text(r.get("traceId")),
-        input_of=input_of,
-        output_of=output_of,
-        scores_of=lambda r: found.get(_text(r.get("traceId")), {}),
-        fmt="langfuse",
-        vendor_id=lambda root, trace: trace,
-    )
+    rows: list[dict[str, Any]] = []
+    for trace_id, spans in grouped.items():
+        ids = {_text(o.get("id")) for o in spans}
+        top_level = [
+            o
+            for o in spans
+            if _text(o.get("parentObservationId")) not in ids
+            or _text(o.get("parentObservationId")) == _text(o.get("id"))
+        ]
+        # Missing start times sort last; min() keeps the first of equal keys, so ties keep export order.
+        earliest = min(
+            top_level or spans,
+            key=lambda o: (not o.get("startTime"), _text(o.get("startTime"))),
+        )
+        record = by_trace.get(trace_id) or {}
+        value_in = _present(record.get("input"))
+        value_out = _present(record.get("output"))
+        rows.append(
+            _row(
+                input_value=_Json(
+                    value_in if value_in is not None else earliest.get("input")
+                ),
+                output_value=_Json(
+                    value_out if value_out is not None else earliest.get("output")
+                ),
+                spans=spans,
+                fmt="langfuse",
+                trace_id=trace_id,
+                scores=found.get(trace_id, {}),
+            )
+        )
+    return rows
 
 
 def upload_import_dataset(
@@ -183,7 +199,6 @@ def _rows(
     output_of: Any,
     scores_of: Any,
     fmt: str,
-    vendor_id: Any,
 ) -> list[dict[str, Any]]:
     traces: dict[str, list[dict[str, Any]]] = {}
     for record in records:
@@ -202,19 +217,39 @@ def _rows(
                 roots.append(span)
         for root in roots:
             subtree = _subtree(root, children, id_of)
-            row: dict[str, Any] = {
-                "input": _json_text(input_of(root)),
-                "recorded_output": _output_text(output_of(root)),
-                "trajectory": "\n".join(
-                    json.dumps(s, ensure_ascii=False, default=str) for s in subtree
-                ),
-                "trajectory_format": fmt,
-                "vendor_trace_id": vendor_id(root, trace_id),
-            }
-            for name, value in scores_of(root).items():
-                row[_SCORE_PREFIX + name] = value
-            rows.append(row)
+            rows.append(
+                _row(
+                    input_value=input_of(root),
+                    output_value=output_of(root),
+                    spans=subtree,
+                    fmt=fmt,
+                    trace_id=trace_id,
+                    scores=scores_of(root),
+                )
+            )
     return rows
+
+
+def _row(
+    *,
+    input_value: Any,
+    output_value: Any,
+    spans: list[dict[str, Any]],
+    fmt: str,
+    trace_id: str,
+    scores: Mapping[str, list[float]],
+) -> dict[str, Any]:
+    row: dict[str, Any] = {
+        "input": _json_text(input_value),
+        "recorded_output": _output_text(output_value),
+        "trajectory": "\n".join(_json.dumps(s) for s in spans),
+        "trajectory_format": fmt,
+        "vendor_trace_id": trace_id,
+    }
+    for name, values in scores.items():
+        # Several annotators on one key, or two names slugging to one column.
+        row[_SCORE_PREFIX + name] = statistics.fmean(values)
+    return row
 
 
 def _subtree(
@@ -232,14 +267,20 @@ def _subtree(
 
 
 def _add_score(
-    store: dict[str, dict[str, float]], owner: Any, name: Any, value: Any
+    store: dict[str, dict[str, list[float]]], owner: Any, name: Any, value: Any
 ) -> None:
     owner_id = _text(owner)
+    if owner_id:
+        _put_score(store.setdefault(owner_id, {}), name, value)
+
+
+def _put_score(scores: dict[str, list[float]], name: Any, value: Any) -> None:
+    """Add one score to ``scores``; repeated keys accumulate and are averaged per row."""
     number = _number(value)
-    if not owner_id or not isinstance(name, str) or number is None:
+    if not isinstance(name, str) or number is None:
         return
     slug = _SCORE_SLUG.sub("_", name.lower()).strip("_") or "unnamed"
-    store.setdefault(owner_id, {})[slug] = number
+    scores.setdefault(slug, []).append(number)
 
 
 def _number(value: Any) -> float | None:
@@ -264,7 +305,7 @@ def _json_text(value: Any) -> str:
                 return value
             except ValueError:
                 pass
-    return json.dumps(value, ensure_ascii=False, default=str)
+    return _json.dumps(value)
 
 
 def _output_text(value: Any) -> str:
@@ -280,7 +321,7 @@ def _output_text(value: Any) -> str:
         return ""
     if isinstance(value, str):
         return value
-    return json.dumps(value, ensure_ascii=False, default=str)
+    return _json.dumps(value)
 
 
 def _present(value: Any) -> Any:
@@ -297,16 +338,41 @@ def _records(data: Any) -> list[dict[str, Any]]:
     if isinstance(data, (bytes, bytearray)):
         data = bytes(data).decode("utf-8")
     if isinstance(data, str):
-        text = data.strip()
-        if not text:
-            return []
-        if text.startswith("["):
-            parsed = json.loads(text)
-        else:
-            parsed = [json.loads(line) for line in text.splitlines() if line.strip()]
-        data = parsed
-    records = [dict(item) for item in data]
-    for record in records:
-        if not isinstance(record, dict):
-            raise TypeError("each record must be a JSON object")
+        data = _parse_json_text(data)
+    if isinstance(data, Mapping):
+        data = _unwrap_envelope(data)
+    records: list[dict[str, Any]] = []
+    for item in data:
+        if not isinstance(item, Mapping):
+            raise TypeError(
+                f"each record must be a JSON object; got {type(item).__name__}"
+            )
+        records.append(dict(item))
     return records
+
+
+def _parse_json_text(text: str) -> Any:
+    """A JSON array, or one or more JSON values in sequence (JSONL or pretty-printed)."""
+    decoder = json.JSONDecoder()
+    values: list[Any] = []
+    index = 0
+    while True:
+        while index < len(text) and text[index].isspace():
+            index += 1
+        if index >= len(text):
+            break
+        value, index = decoder.raw_decode(text, index)
+        values.append(value)
+    if len(values) == 1:
+        return values[0]  # an array, or a lone object for the caller to unwrap
+    return values
+
+
+def _unwrap_envelope(data: Mapping[str, Any]) -> Any:
+    inner = data.get("data")
+    if isinstance(inner, list):
+        return inner
+    raise ValueError(
+        "expected a JSON array of records or an API envelope with a 'data' array; "
+        "got a single JSON object (wrap one record in a list)"
+    )

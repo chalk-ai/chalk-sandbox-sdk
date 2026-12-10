@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 from typing import Any
+from uuid import UUID
 
 import pytest
 from connectrpc.code import Code
@@ -337,3 +338,115 @@ def test_replay_function_deploys_as_an_evaluation_function(no_deploy: None) -> N
     """Catches a replay task deployed with ordinary-function replicas instead of 0/1."""
     task = imports.replay_function()
     assert getattr(task._func, "__chalk_eval_function__", False) is True
+
+
+def test_langfuse_trace_with_several_top_level_observations_is_one_row() -> None:
+    """Catches one row per parentless observation, each copying the trace's scores."""
+    observations = [
+        {"id": f"g{n}", "traceId": "T", "startTime": f"2026-01-01T00:00:0{n}Z"}
+        for n in (3, 1, 2)
+    ] + [{"id": "child", "traceId": "T", "parentObservationId": "g1"}]
+    traces = [{"id": "T", "input": {"q": "hi"}, "output": "bye"}]
+    scores = [{"traceId": "T", "name": "quality", "value": 0.8}]
+    (row,) = imports.rows_from_langfuse_observations(
+        observations, traces, scores=scores
+    )
+    assert [o["id"] for o in _jsonl(row["trajectory"])] == ["g3", "g1", "g2", "child"]
+    assert json.loads(row["input"]) == {"q": "hi"}
+    assert row["recorded_output"] == "bye"
+    assert row["vendor_score_quality"] == 0.8
+
+
+def test_langfuse_falls_back_to_the_earliest_top_level_observation() -> None:
+    """Catches the trace-less fallback taking a later or nested observation's input."""
+    observations = [
+        {
+            "id": "late",
+            "traceId": "T",
+            "startTime": "2026-01-01T00:00:09Z",
+            "input": '"b"',
+        },
+        {
+            "id": "early",
+            "traceId": "T",
+            "startTime": "2026-01-01T00:00:01Z",
+            "input": '"a"',
+        },
+        {
+            "id": "nested",
+            "traceId": "T",
+            "parentObservationId": "early",
+            "startTime": "2026-01-01T00:00:00Z",
+            "input": '"c"',
+        },
+    ]
+    (row,) = imports.rows_from_langfuse_observations(observations)
+    assert row["input"] == '"a"'
+
+
+def test_records_rejects_non_object_items_with_a_clear_error() -> None:
+    """Catches `dict("abc")` raising an unhelpful ValueError for a list of strings."""
+    with pytest.raises(TypeError, match="JSON object"):
+        imports.rows_from_langsmith_runs(["abc", "def"])  # ty: ignore[invalid-argument-type]
+
+
+def test_records_unwraps_data_envelope_and_rejects_other_objects() -> None:
+    """Catches a top-level object being iterated as its keys."""
+    envelope = json.dumps({"data": LANGSMITH_RUNS})
+    assert len(imports.rows_from_langsmith_runs(envelope)) == 2
+    with pytest.raises(ValueError, match="envelope"):
+        imports.rows_from_langsmith_runs(json.dumps({"id": "a", "trace_id": "t"}))
+
+
+def test_records_accepts_pretty_printed_json() -> None:
+    """Catches parsing only one-line JSONL, so indented exports failed."""
+    as_array = json.dumps(LANGSMITH_RUNS, indent=2)
+    as_objects = "\n".join(json.dumps(r, indent=2) for r in LANGSMITH_RUNS)
+    for text in (as_array, as_objects):
+        assert [
+            r["vendor_trace_id"] for r in imports.rows_from_langsmith_runs(text)
+        ] == [
+            "t1",
+            "t2",
+        ]
+
+
+def test_repeated_score_keys_are_averaged() -> None:
+    """Catches last-wins when annotators repeat a key or two names map to one column."""
+    runs = [{"id": "a", "trace_id": "t", "parent_run_id": None}]
+    feedback = [
+        {"run_id": "a", "key": "ok", "score": 1},
+        {"run_id": "a", "key": "ok", "score": 0},
+        {"run_id": "a", "key": "OK!", "score": 0},
+    ]
+    (row,) = imports.rows_from_langsmith_runs(runs, feedback=feedback)
+    assert row["vendor_score_ok"] == pytest.approx(1 / 3)
+    spans = [
+        {
+            "span_id": "r",
+            "root_span_id": "r",
+            "scores": {"Fact Check": 1, "fact-check": 0, "fact check": 0},
+        }
+    ]
+    (bt,) = imports.rows_from_braintrust_rows(spans)
+    assert bt["vendor_score_fact_check"] == pytest.approx(1 / 3)
+
+
+def test_datetimes_and_uuids_are_encoded_in_the_payload_and_in_rows(
+    rpc: type[_FakeConnect],
+) -> None:
+    """Catches TypeError on datetimes/UUIDs, and a space-separated (non-RFC3339) time."""
+    when = datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
+    ident = UUID("12345678-1234-5678-1234-567812345678")
+    record = {"id": ident, "start_time": when}
+    rpc.outcomes.append(_ok())
+    imports.insert_trajectory_trace("s", [record], format="langsmith")
+    sent = rpc.instances[0].calls[0][1].trajectory.value.runs_json
+    assert json.loads(sent) == {
+        "id": "12345678-1234-5678-1234-567812345678",
+        "start_time": "2026-01-02T03:04:05+00:00",
+    }
+    (row,) = imports.rows_from_langsmith_runs(
+        [{"id": "a", "trace_id": "t", "parent_run_id": None, "started": when}]
+    )
+    assert _jsonl(row["trajectory"])[0]["started"] == "2026-01-02T03:04:05+00:00"

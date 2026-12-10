@@ -24,7 +24,7 @@ Run the loading, upload and evaluation steps under `if __name__ == "__main__":` 
 below). The replay pod imports your module, and anything at module level would run
 again there.
 
-One row per root trace. Columns:
+One row per root trace (Langfuse: one row per trace). Columns:
 
 | column | contents |
 | --- | --- |
@@ -35,8 +35,14 @@ One row per root trace. Columns:
 | `vendor_trace_id` | the vendor's trace id |
 | `vendor_score_<name>` | the vendor's feedback or score, when the export has it |
 
-A trace with several roots (spans whose parent is not in the export) becomes one row
-per root, each with only that root's subtree.
+A LangSmith or Braintrust trace with several roots (spans whose parent is not in the
+export) becomes one row per root, each with only that root's subtree. A Langfuse trace
+is always one row with all its observations; its input, output and scores come from
+the trace record, falling back to the earliest top-level observation for input and
+output. Scores that repeat a key for one row are averaged.
+
+Loaders accept a list of record dicts, a JSON array, JSONL or pretty-printed JSON text,
+or an API response `{"data": [...]}`; any other single JSON object raises `ValueError`.
 
 ## 2. Deploy the replay task
 

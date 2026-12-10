@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -23,6 +22,7 @@ from chalkcompute._connect import ConnectClient
 from chalkcompute._gen.chalk.evaluation.v1 import service_connect as evaluation_connect
 from chalkcompute._gen.chalk.evaluation.v1 import service_pb as evaluation_pb
 from chalkcompute._tracing import _instrumented
+from chalkcompute.imports import _json
 
 TrajectoryFormat = Literal["langsmith", "braintrust", "langfuse"]
 _FORMATS = ("langsmith", "braintrust", "langfuse")
@@ -167,9 +167,9 @@ def _trajectory_bytes(trajectory: bytes | str | list[dict[str, Any]]) -> bytes:
     elif isinstance(trajectory, str):
         payload = trajectory.encode("utf-8")
     elif isinstance(trajectory, list):
-        payload = "\n".join(
-            json.dumps(record, ensure_ascii=False) for record in trajectory
-        ).encode("utf-8")
+        payload = "\n".join(_json.dumps(record) for record in trajectory).encode(
+            "utf-8"
+        )
     else:
         raise TypeError("trajectory must be bytes, str or a list of dicts")
     if not payload.strip():
