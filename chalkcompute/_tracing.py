@@ -20,6 +20,8 @@ import weakref
 from collections.abc import Callable, Generator
 from typing import Any, NamedTuple, TypeVar, cast, overload
 
+from chalkcompute import _online_eval
+
 F = TypeVar("F", bound=Callable[..., Any])
 
 _logger = logging.getLogger(__name__)
@@ -618,7 +620,10 @@ def _request_tracing_intent() -> None:
 
 
 def _is_remote_tracing_off() -> bool:
-    return os.environ.get(_REMOTE_FUNCTION_TRACE_POLICY_ENV_VAR) == "always_off"
+    return (
+        _online_eval.origin.get() is not None
+        or os.environ.get(_REMOTE_FUNCTION_TRACE_POLICY_ENV_VAR) == "always_off"
+    )
 
 
 def get_tracer() -> Any:
@@ -632,6 +637,8 @@ def get_tracer() -> Any:
     opentelemetry.trace.Tracer
         The configured or no-op tracer.
     """
+    if _online_eval.origin.get() is not None:
+        return _require_trace_api().NoOpTracer()
     global _tracer
     _ensure_initialized()
     if _tracer is None:
