@@ -24,7 +24,8 @@ def test_queued_scorer_signs_only_trusted_gateway_attempts(monkeypatch):
     seed = bytes([0x42] * 32)
     scope = set_call_scope(
         {
-            "traceparent": parent,
+            "traceparent": "00-673a961cc500acc5cf45b3860fb2b393-0dd6a7dcdd8acc0b-01",
+            "x-chalk-online-eval-traceparent": parent,
             _online_eval.CERTIFICATE: "test-certificate",
             _online_eval.SIGNING_SEED: seed.hex(),
         },
