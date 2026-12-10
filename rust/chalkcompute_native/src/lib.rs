@@ -521,6 +521,17 @@ fn notebook_source_dependencies(sources: Vec<String>) -> PyResult<Vec<usize>> {
     Ok(selected)
 }
 
+#[pyfunction]
+fn sign_online_eval_request<'py>(
+    py: Python<'py>,
+    seed: &[u8],
+    message: &[u8],
+) -> PyResult<Bound<'py, PyBytes>> {
+    let key = ring::signature::Ed25519KeyPair::from_seed_unchecked(seed)
+        .map_err(|_| PyValueError::new_err("Invalid online eval signing seed"))?;
+    Ok(PyBytes::new(py, key.sign(message).as_ref()))
+}
+
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyRemoteCallClient>()?;
@@ -529,6 +540,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.py().get_type::<RemoteCallCancelledError>(),
     )?;
     m.add_function(wrap_pyfunction!(notebook_source_dependencies, m)?)?;
+    m.add_function(wrap_pyfunction!(sign_online_eval_request, m)?)?;
     m.add(
         "RemoteCallStatusError",
         m.py().get_type::<RemoteCallStatusError>(),
