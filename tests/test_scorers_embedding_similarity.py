@@ -108,7 +108,7 @@ def test_the_endpoint_and_its_secret_are_passed_through(embeddings) -> None:
     assert embeddings["options"]["api_key"] == "vk-test"
 
 
-def test_the_image_carries_the_openai_client_and_signing_dependency() -> None:
+def test_the_image_carries_the_openai_client() -> None:
     scorer = scorers.embedding_similarity()
 
     installed = [
@@ -117,7 +117,7 @@ def test_the_image_carries_the_openai_client_and_signing_dependency() -> None:
         if step.step.field == "pip_install"
         for package in step.step.value.packages
     ]
-    assert installed == ["openai", "cryptography"]
+    assert installed == ["openai"]
 
 
 def test_cosine_of_a_zero_vector_is_zero() -> None:
