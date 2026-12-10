@@ -142,6 +142,14 @@ class RetryInterceptor:
             and ctx.method.name == "SuspendSandbox"
         ):
             return call_next(request, ctx)
+        # Inserting a trajectory writes spans with no idempotency key. A lost
+        # response replayed would insert them twice and trace scorers would
+        # double-count.
+        if (
+            ctx.method.service_name == "chalk.evaluation.v1.EvaluationService"
+            and ctx.method.name == "InsertTrajectoryTrace"
+        ):
+            return call_next(request, ctx)
         delay = RPC_RETRY_INITIAL_BACKOFF_SECONDS
         last_error: ConnectError | None = None
         for attempt in range(1, RPC_RETRY_MAX_ATTEMPTS + 1):
