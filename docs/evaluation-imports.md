@@ -42,7 +42,8 @@ the trace record, falling back to the earliest top-level observation for input a
 output. Scores that repeat a key for one row are averaged.
 
 Loaders accept a list of record dicts, a JSON array, JSONL or pretty-printed JSON text,
-or an API response `{"data": [...]}`; any other single JSON object raises `ValueError`.
+or an API response `{"data": [...]}`. Any other single JSON object is one record (a
+one-run LangSmith or one-row Braintrust export); a lone scalar or string raises `TypeError`.
 
 ## 2. Deploy the replay task
 

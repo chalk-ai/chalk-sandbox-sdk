@@ -390,12 +390,26 @@ def test_records_rejects_non_object_items_with_a_clear_error() -> None:
         imports.rows_from_langsmith_runs(["abc", "def"])  # ty: ignore[invalid-argument-type]
 
 
-def test_records_unwraps_data_envelope_and_rejects_other_objects() -> None:
-    """Catches a top-level object being iterated as its keys."""
+def test_records_unwraps_data_envelope_and_accepts_a_single_record() -> None:
+    """Catches a top-level object being iterated as its keys, or a one-record export rejected."""
     envelope = json.dumps({"data": LANGSMITH_RUNS})
     assert len(imports.rows_from_langsmith_runs(envelope)) == 2
-    with pytest.raises(ValueError, match="envelope"):
-        imports.rows_from_langsmith_runs(json.dumps({"id": "a", "trace_id": "t"}))
+    single = json.dumps({"id": "a", "trace_id": "t", "parent_run_id": None})
+    rows = imports.rows_from_langsmith_runs(single + "\n")
+    assert [r["vendor_trace_id"] for r in rows] == ["t"]
+    with pytest.raises(TypeError):
+        imports.rows_from_langsmith_runs("42")
+    with pytest.raises(TypeError):
+        imports.rows_from_langsmith_runs('"abc"')
+
+
+def test_json_encoder_stringifies_unknown_types() -> None:
+    """Catches Decimal/Enum values in vendor exports raising TypeError."""
+    from decimal import Decimal
+
+    from chalkcompute.imports import _json
+
+    assert json.loads(_json.dumps({"cost": Decimal("1.50")})) == {"cost": "1.50"}
 
 
 def test_records_accepts_pretty_printed_json() -> None:

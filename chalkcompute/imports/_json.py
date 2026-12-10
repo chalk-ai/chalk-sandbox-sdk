@@ -9,13 +9,13 @@ from uuid import UUID
 
 
 def _default(value: Any) -> Any:
-    # Vendor SDK exports hold datetimes and UUIDs. isoformat() gives the
+    # Vendor SDK exports hold datetimes and UUIDs; isoformat() gives the
     # RFC3339 "T"-separated form the server parses; str() would give a space.
     if isinstance(value, (datetime, date, time)):
         return value.isoformat()
     if isinstance(value, UUID):
         return str(value)
-    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+    return str(value)  # Decimal, Enum, etc.
 
 
 def dumps(value: Any) -> str:

@@ -341,6 +341,10 @@ def _records(data: Any) -> list[dict[str, Any]]:
         data = _parse_json_text(data)
     if isinstance(data, Mapping):
         data = _unwrap_envelope(data)
+    elif not isinstance(data, list):
+        raise TypeError(
+            f"expected a JSON array or object of records; got {type(data).__name__}"
+        )
     records: list[dict[str, Any]] = []
     for item in data:
         if not isinstance(item, Mapping):
@@ -369,10 +373,8 @@ def _parse_json_text(text: str) -> Any:
 
 
 def _unwrap_envelope(data: Mapping[str, Any]) -> Any:
+    """A ``{"data": [...]}`` envelope yields its array; any other object is one record."""
     inner = data.get("data")
     if isinstance(inner, list):
         return inner
-    raise ValueError(
-        "expected a JSON array of records or an API envelope with a 'data' array; "
-        "got a single JSON object (wrap one record in a list)"
-    )
+    return [data]
