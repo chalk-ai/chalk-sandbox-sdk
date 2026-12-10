@@ -115,7 +115,9 @@ def set_call_scope(
     resolved = dict(_headers_from_context(context))
     certificate = resolved.pop(_online_eval.CERTIFICATE, None)
     seed = resolved.pop(_online_eval.SIGNING_SEED, None)
-    traceparent = resolved.get("traceparent", "")
+    traceparent = resolved.pop("x-chalk-online-eval-traceparent", "") or resolved.get(
+        "traceparent", ""
+    )
     origin = (
         (certificate, seed, traceparent)
         if certificate and seed and traceparent
