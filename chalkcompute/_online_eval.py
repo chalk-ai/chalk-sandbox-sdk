@@ -35,17 +35,18 @@ def _sign(request: httpx.Request) -> None:
         request.headers.pop(name, None)
     target = urlsplit(str(request.url))
     api_server = urlsplit(os.environ.get("CHALK_API_SERVER", "").rstrip("/"))
-    gateway = (target.scheme, target.netloc)
-    if gateway != ("https", "api.chalk.ai") and (
-        api_server.scheme != "https"
-        or gateway != (api_server.scheme, api_server.netloc)
-    ):
-        return
     prefix, separator, endpoint = target.path.partition("/v1/router/")
-    if not separator or prefix not in ("", api_server.path):
+    gateway = (target.scheme, target.netloc, prefix)
+    trusted = {("https", "api.chalk.ai", "")}
+    if api_server.scheme == "https":
+        trusted.add((api_server.scheme, api_server.netloc, api_server.path))
+    if not separator or gateway not in trusted:
         return
     endpoint = endpoint.removeprefix("v1/")
-    if endpoint not in ("embeddings", "chat/completions", "completions"):
+    destination = request.headers.get("x-chalk-env-id") or os.environ.get(
+        "CHALK_ENVIRONMENT_ID", ""
+    )
+    if endpoint == "systemone" and not destination:
         return
 
     certificate, seed, invocation_parent = credentials
@@ -57,6 +58,8 @@ def _sign(request: httpx.Request) -> None:
     message = (
         f"chalk.online-eval.v1\n{request.method}\n/v1/{endpoint}\n{parent}\n{nonce}"
     )
+    if endpoint == "systemone":
+        message += f"\n{destination}"
     request.headers["traceparent"] = parent
     request.headers[CERTIFICATE] = certificate
     request.headers[NONCE] = nonce
