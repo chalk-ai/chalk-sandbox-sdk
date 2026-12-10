@@ -94,3 +94,32 @@ def test_custom_scorer_signs_gateway_attempts_and_strips_proof_on_redirect():
             reset_call_scope(scope)
         client.embeddings.create(model="test-model", input="ordinary again")
     assert len(nonces) == 3
+
+
+def test_preserves_explicit_gateway_api_version(monkeypatch):
+    monkeypatch.setenv("CHALK_API_SERVER", "https://api.example.invalid")
+    key = Ed25519PrivateKey.from_private_bytes(bytes([0x42]) * 32)
+    parent = "00-f10c607403153b12f938f15c8942d4e7-0dd6a7dcdd8acc0b-01"
+    path = "/v1beta/models/test:generateContent"
+
+    def handler(request):
+        nonce = request.headers[_online_eval.NONCE]
+        message = f"chalk.online-eval.v1\nPOST\n{path}\n{parent}\n{nonce}"
+        key.public_key().verify(
+            bytes.fromhex(request.headers[_online_eval.SIGNATURE]), message.encode()
+        )
+        return httpx.Response(200)
+
+    scope = set_call_scope(
+        {
+            "traceparent": parent,
+            _online_eval.CERTIFICATE: "test-certificate",
+            _online_eval.SIGNING_SEED: (bytes([0x42]) * 32).hex(),
+        },
+        None,
+    )
+    try:
+        with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+            client.post("https://api.example.invalid/v1/router" + path)
+    finally:
+        reset_call_scope(scope)

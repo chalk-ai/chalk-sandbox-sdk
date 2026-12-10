@@ -42,11 +42,13 @@ def _sign(request: httpx.Request) -> None:
         trusted.add((api_server.scheme, api_server.netloc, api_server.path))
     if not separator or gateway not in trusted:
         return
-    endpoint = endpoint.removeprefix("v1/")
+    # Use the path the metadata-plane router proxy forwards.
+    version = endpoint.split("/", 1)[0]
+    path = f"/{endpoint}" if version in ("v1", "v1beta") else f"/v1/{endpoint}"
     destination = request.headers.get("x-chalk-env-id") or os.environ.get(
         "CHALK_ENVIRONMENT_ID", ""
     )
-    if endpoint == "systemone" and not destination:
+    if path == "/v1/systemone" and not destination:
         return
 
     certificate, seed, invocation_parent = credentials
@@ -55,10 +57,8 @@ def _sign(request: httpx.Request) -> None:
     if parent[3:35] != invocation_parent[3:35]:
         parent = invocation_parent
     nonce = secrets.token_hex(16)
-    message = (
-        f"chalk.online-eval.v1\n{request.method}\n/v1/{endpoint}\n{parent}\n{nonce}"
-    )
-    if endpoint == "systemone":
+    message = f"chalk.online-eval.v1\n{request.method}\n{path}\n{parent}\n{nonce}"
+    if path == "/v1/systemone":
         message += f"\n{destination}"
     request.headers["traceparent"] = parent
     request.headers[CERTIFICATE] = certificate
