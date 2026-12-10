@@ -249,45 +249,51 @@ def test_local_sdk_overlay_runtime_requirements_match_project(
     assert set(packages) == set(project["dependencies"])
 
 
-@pytest.mark.parametrize("installed", [False, True])
-def test_materialized_image_checks_dependencies_without_installing(
-    tmp_path, monkeypatch, installed
+@pytest.mark.parametrize("setup", ["missing-executable", "missing-import", "installed"])
+def test_materialized_image_uses_runtime_executable_without_python_on_path(
+    tmp_path, monkeypatch, setup
 ):
     from chalkcompute import Image
 
     monkeypatch.setenv(_LOCAL_WHEEL_ENV_VAR, "/unused/local-wheel.whl")
     monkeypatch.setenv("CHALK_FUNCTION_STRIP_SOURCE", "0")
+    binaries = tmp_path / "bin"
+    binaries.mkdir()
+    (binaries / "sh").symlink_to("/bin/sh")
     (tmp_path / "chalkcompute.py").write_text(
-        "version = '2.15.1'\n"
-        if installed
-        else "raise ImportError('chalkcompute missing')\n"
+        "raise ImportError('chalkcompute missing')\n"
+        if setup == "missing-import"
+        else "version = '2.15.1'\n"
     )
-    (tmp_path / "chalk_remote_call.py").write_text("")
+    if setup != "missing-executable":
+        runtime = binaries / "chalk-remote-call"
+        runtime.write_text(
+            f"#!{sys.executable}\n"
+            "import chalkcompute; print('handler started', chalkcompute.version)\n"
+        )
+        runtime.chmod(0o755)
     entrypoint = _local_install_entrypoint(
-        [
-            sys.executable,
-            "-c",
-            "import chalkcompute; print('handler started', chalkcompute.version)",
-        ],
+        ["chalk-remote-call"],
         image=Image._from_built("registry/image:built", ()),
     )
     assert "pip install" not in entrypoint[2]
-    entrypoint[2] = entrypoint[2].replace("python -c", f"{sys.executable} -c", 1)
     result = subprocess.run(
         entrypoint,
         cwd=tmp_path,
         capture_output=True,
         text=True,
-        env={**os.environ, "PYTHONPATH": str(tmp_path)},
+        env={**os.environ, "PATH": str(binaries), "PYTHONPATH": str(tmp_path)},
     )
-    if installed:
+    if setup == "installed":
         assert result.returncode == 0, result.stderr
         assert "handler started 2.15.1" in result.stdout
     else:
         assert result.returncode != 0
         assert (
-            "Materialized Function/Class images must already include" in result.stderr
-        )
+            "Materialized Function/Class image is missing chalk-remote-call"
+            if setup == "missing-executable"
+            else "chalkcompute missing"
+        ) in result.stderr
         assert "handler started" not in result.stdout
 
 
@@ -323,13 +329,23 @@ def test_materialized_entrypoint_preserves_pythonpath_and_adds_handler_directory
         image=image,
         pythonpath=str(source),
     )
-    entrypoint[2] = entrypoint[2].replace("python -c", f"{sys.executable} -c", 1)
+    binaries = tmp_path / "bin"
+    binaries.mkdir()
+    (binaries / "sh").symlink_to("/bin/sh")
+    runtime = binaries / "chalk-remote-call"
+    runtime.write_text("#!/bin/sh\nexit 0\n")
+    runtime.chmod(0o755)
     result = subprocess.run(
         entrypoint,
         cwd=tmp_path,
         capture_output=True,
         text=True,
-        env={**os.environ, "PYTHONPATH": str(libraries["image"]), **runtime_env},
+        env={
+            **os.environ,
+            "PATH": str(binaries),
+            "PYTHONPATH": str(libraries["image"]),
+            **runtime_env,
+        },
     )
     selected = "user" if override else "image"
     assert result.returncode == 0, result.stderr

@@ -677,7 +677,12 @@ def test_from_name_returns_pinned_image(name, image_client, image_build_driver):
     assert request.identifier.field == "published_name"
     assert request.identifier.value == canonical
     image_client.close.assert_called_once()
+    renamed = image.with_name("copy:v1")
+    assert renamed._publish_names == ("copy:v1",)
+    assert not image._publish_names
     for retained in [
+        renamed,
+        Image.from_json(renamed.to_json()),
         image.build(),
         Image.from_json(image.to_json()),
         image.build(volumes=[VolumeMount("assets", "/assets", 7)]),
@@ -961,6 +966,7 @@ def test_workload_creation_retains_selected_name_and_pinned_ref(factory, image_c
     assert decoded.image == "registry/image:pinned"
     assert decoded.image_name == "analytics:latest"
     image_client.call.assert_called_once()
+
 
 @pytest.mark.parametrize("materialized", [False, True])
 def test_with_name_is_local_immutable_metadata(materialized, monkeypatch):

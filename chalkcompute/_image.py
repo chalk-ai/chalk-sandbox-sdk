@@ -128,6 +128,7 @@ class Image:
         image = self._copy()
         image._built = self._built
         image._materialized = self._materialized
+        image._image_name = self._image_name
         image._publish_names = tuple(
             dict.fromkeys(
                 normalize_image_name(value) for value in (name, *additional_names)

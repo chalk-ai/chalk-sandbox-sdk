@@ -1809,20 +1809,19 @@ def _local_install_entrypoint(
         Possibly-wrapped entrypoint command.
     """
     if image is not None and image._materialized:
-        check = (
-            "try:\n"
-            "    import chalkcompute, chalk_remote_call\n"
-            "except ImportError as exc:\n"
-            "    raise SystemExit("
-            "'Materialized Function/Class images must already include chalkcompute "
-            "and chalk-remote-call-python with their dependencies. "
-            "Install them before building/publishing the image. ' + str(exc))\n"
+        message = (
+            "Materialized Function/Class image is missing chalk-remote-call. "
+            "The workload could not start. Install chalkcompute and "
+            "chalk-remote-call-python with their dependencies before "
+            "building/publishing the image."
         )
         return [
             "sh",
             "-c",
+            "if ! command -v chalk-remote-call >/dev/null 2>&1; then "
+            f"echo {shlex.quote(message)} >&2; exit 127; fi; "
             f'export PYTHONPATH={shlex.quote(pythonpath)}${{PYTHONPATH:+":$PYTHONPATH"}}; '
-            f"python -c {shlex.quote(check)} && exec {shlex.join(handler_cmd)}",
+            f"exec {shlex.join(handler_cmd)}",
         ]
     return _local_dev.wrap_entrypoint_for_local_dev(handler_cmd)
 
