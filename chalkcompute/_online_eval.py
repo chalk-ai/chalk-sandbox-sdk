@@ -34,9 +34,7 @@ def client_options(
         return {}
 
     # These libraries are installed in scorer images, outside the SDK's public dependencies.
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import (  # ty: ignore[import-not-found]
-        Ed25519PrivateKey,
-    )
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     from openai import DefaultHttpxClient  # ty: ignore[import-not-found]
 
     certificate, seed, invocation_parent = credentials
