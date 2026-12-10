@@ -18,7 +18,7 @@ from dataclasses import dataclass, is_dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from chalkcompute import _dataclass_model, _tracing
+from chalkcompute import _dataclass_model, _online_eval, _tracing
 from chalkcompute._evaluation import EvaluationScorerResult, SqlExpression
 from chalkcompute._function import FunctionBuildError, RemoteFunction, _NoOpFunction
 from chalkcompute._function import function as _function
@@ -35,7 +35,7 @@ _TRACE_INPUT = "trace"
 _NO_TRACE_NOTE = "(no trace was recorded for this row)"
 # In the judge's image, not the SDK's. Unbounded, so a user's own image keeps
 # the versions it has.
-_JUDGE_PACKAGES = ["pydantic", "openai"]
+_JUDGE_PACKAGES = ["pydantic", "openai", "cryptography"]
 _IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 # Chalk's AI router, under the environment's own API server.
 _ROUTER_PATH = "/v1/router"
@@ -447,6 +447,7 @@ def _client_options(spec: _JudgeSpec | _EmbeddingSpec) -> dict[str, Any]:
     headers = _client_headers(_environment_id())
     if headers:
         options["default_headers"] = headers
+    options.update(_online_eval.client_options(base_url))
     return options
 
 
@@ -471,9 +472,11 @@ def _router_client_options() -> dict[str, Any]:
     api_server = (connection._api_server or "").rstrip("/")
     if not token or not api_server:
         raise RuntimeError(_ROUTER_UNREACHABLE)
+    base_url = f"{api_server}{_ROUTER_PATH}"
     return {
         "api_key": token,
-        "base_url": f"{api_server}{_ROUTER_PATH}",
+        "base_url": base_url,
+        **_online_eval.client_options(base_url, metadata_api=api_server),
         "default_headers": _client_headers(
             connection._env_id or _environment_id() or ""
         ),
@@ -1613,7 +1616,7 @@ def json_match(
     )
 
 
-_EMBEDDING_PACKAGES = ["openai"]
+_EMBEDDING_PACKAGES = ["openai", "cryptography"]
 
 
 def _cosine(a: Sequence[float], b: Sequence[float]) -> float:
