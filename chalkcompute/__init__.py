@@ -305,8 +305,8 @@ _LAZY_MAP: dict[str, tuple[str, str]] = {
 
 
 def __getattr__(name: str) -> object:
-    if name == "scorers":
-        return importlib.import_module("chalkcompute.scorers")
+    if name in ("scorers", "imports"):
+        return importlib.import_module(f"chalkcompute.{name}")
     if name in _LAZY_MAP:
         module_path, attr_name = _LAZY_MAP[name]
         mod = importlib.import_module(module_path)
@@ -314,4 +314,4 @@ def __getattr__(name: str) -> object:
     raise AttributeError(f"module 'chalkcompute' has no attribute {name}")
 
 
-__all__ = [*_LAZY_MAP.keys(), "scorers"]
+__all__ = [*_LAZY_MAP.keys(), "imports", "scorers"]

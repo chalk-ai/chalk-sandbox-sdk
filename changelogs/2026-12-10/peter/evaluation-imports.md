@@ -1,0 +1,1 @@
+- Add `chalkcompute.imports` to evaluate recorded LangSmith, Braintrust and Langfuse traces: loaders turn an export into dataset rows, `replay_function()` deploys a task that re-inserts each recorded trajectory into the row's session through `InsertTrajectoryTrace`, so `trace` scorers read it like a live run

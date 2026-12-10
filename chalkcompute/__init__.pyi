@@ -16,6 +16,7 @@ from chalkcompute._sql import SQLJob as SQLJob
 from chalkcompute._sql import SQLJobStatus as SQLJobStatus
 from chalkcompute._sql import SQLError as SQLError
 from chalkcompute import scorers as scorers
+from chalkcompute import imports as imports
 from chalkcompute._artifact import Artifact as Artifact
 from chalkcompute._artifact import ArtifactClient as ArtifactClient
 from chalkcompute._artifact import ArtifactError as ArtifactError
@@ -266,6 +267,7 @@ __all__ = [
     "SQLJob",
     "SQLJobStatus",
     "SQLError",
+    "imports",
     "scorers",
     "Artifact",
     "ArtifactClient",
