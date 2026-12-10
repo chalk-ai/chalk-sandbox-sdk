@@ -112,18 +112,24 @@ class Worker:
         return value
 
 
+@pytest.mark.parametrize("materialized", [False, True])
 @pytest.mark.parametrize("size_limit", [None, "64Mi"])
 @pytest.mark.parametrize(
     "volume_type", [VolumeMountType.EMPTY_DIR, VolumeMountType.SHARED_MEMORY]
 )
-def test_round_trip_without_services(size_limit, volume_type):
+def test_round_trip_without_services(size_limit, volume_type, materialized):
     legacy = built_image("engine:1", (VolumeMount("assets", "/assets", 7),))
     assert json.loads(legacy.to_json())["volumes"] == [
         {"name": "assets", "mount_path": "/assets", "version_id": 7}
     ]
     scratch = VolumeMount("scratch", "/tmp", type=volume_type, size_limit=size_limit)
-    spec = Image._from_built("engine:1", [*legacy.volumes, scratch])
-    assert Image.from_json(spec.to_json()).to_json() == spec.to_json()
+    spec = Image._from_built(
+        "engine:1", [*legacy.volumes, scratch], materialized=materialized
+    ).with_name("analytics", "analytics:v1")
+    restored = Image.from_json(spec.to_json())
+    assert restored.to_json() == spec.to_json()
+    assert restored._publish_names == ("analytics:latest", "analytics:v1")
+    assert restored._materialized == materialized
     assert Sandbox(image=Image.from_json(spec.to_json()))._referenced_volumes == list(
         spec.volumes
     )
@@ -134,6 +140,9 @@ def test_round_trip_without_services(size_limit, volume_type):
     [
         {"schema_version": 2},
         {"materialized": "false"},
+        {"publish_names": "analytics"},
+        {"publish_names": [123]},
+        {"publish_names": [":v1"]},
         {"image_uri": ""},
         {"image_name": 7},
         {"image_name": ":v1"},
@@ -604,9 +613,8 @@ def test_deploy_with_pinned_content(factory, monkeypatch, mount_path):
     )
     assert not client.requests[1].supplied_inputs
     driver._resolve_lazy_files.assert_not_called()
-    assert container.env_vars["PYTHONPATH"] == (
-        "/__chalk_source:/app:/custom" if relocated else "/custom"
-    )
+    assert container.env_vars["PYTHONPATH"] == "/custom"
+    assert f"export PYTHONPATH={root}" in " ".join(container.entrypoint)
     assert sources and all(path.startswith(root + "/") for path in sources)
     for path, source in sources.items():
         if path.endswith(".py"):
@@ -669,7 +677,12 @@ def test_from_name_returns_pinned_image(name, image_client, image_build_driver):
     assert request.identifier.field == "published_name"
     assert request.identifier.value == canonical
     image_client.close.assert_called_once()
+    renamed = image.with_name("copy:v1")
+    assert renamed._publish_names == ("copy:v1",)
+    assert not image._publish_names
     for retained in [
+        renamed,
+        Image.from_json(renamed.to_json()),
         image.build(),
         Image.from_json(image.to_json()),
         image.build(volumes=[VolumeMount("assets", "/assets", 7)]),
@@ -953,3 +966,59 @@ def test_workload_creation_retains_selected_name_and_pinned_ref(factory, image_c
     assert decoded.image == "registry/image:pinned"
     assert decoded.image_name == "analytics:latest"
     image_client.call.assert_called_once()
+
+
+@pytest.mark.parametrize("materialized", [False, True])
+def test_with_name_is_local_immutable_metadata(materialized, monkeypatch):
+    monkeypatch.setattr(
+        _connect,
+        "ConnectClient",
+        MagicMock(side_effect=AssertionError("unexpected auth")),
+    )
+    original = (
+        built_image("registry/image:pinned") if materialized else Image.debian_slim()
+    )
+    named = original.with_name("analytics", "analytics:v1", "analytics")
+    assert not original._publish_names
+    assert named._publish_names == ("analytics:latest", "analytics:v1")
+    assert named.to_proto() == original.to_proto()
+    assert named._materialized == original._materialized
+    assert named._built == original._built
+    assert named.pip_install(["pandas"])._publish_names == named._publish_names
+    with pytest.raises(ValueError):
+        original.with_name(":bad")
+
+
+def test_build_publishes_pending_and_explicit_names_in_one_batch(
+    image_build_driver, image_client
+):
+    recipe = Image.debian_slim().with_name("analytics")
+    built = recipe.build(publish_as=["analytics:v1"])
+    image_build_driver._connect.call.assert_called_once()
+    image_client.call.assert_called_once()
+    request = image_client.call.call_args.args[1]
+    assert request.image.value == built._base_image == "registry/custom:materialized"
+    assert request.names == ["analytics:latest", "analytics:v1"]
+    assert not built._publish_names
+
+
+@pytest.mark.parametrize("status", ["exists", "building", "failed"])
+def test_workload_build_publishes_pending_names_only_after_success(status, monkeypatch):
+    client = MagicMock()
+    client.call.return_value = image_pb.GetOrBuildCustomImageResponse(
+        status=status, image="registry/image:built", build_id="build", error="failed"
+    )
+    wait = MagicMock(return_value="registry/image:built")
+    monkeypatch.setattr(_connect, "wait_for_image_build", wait)
+    image = Image.debian_slim().with_name("analytics")
+    if status == "failed":
+        with pytest.raises(_connect.ConnectError, match="Image build failed"):
+            _connect.build_image(client, image)
+        assert client.call.call_count == 1
+    else:
+        assert _connect.build_image(client, image) == "registry/image:built"
+        assert client.call.call_count == 2
+        request = client.call.call_args.args[1]
+        assert request.image.value == "registry/image:built"
+        assert request.names == ["analytics:latest"]
+    assert wait.call_count == (status == "building")

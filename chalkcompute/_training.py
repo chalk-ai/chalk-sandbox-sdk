@@ -476,7 +476,7 @@ class TrainingFunction:
                 exclude=_local_dev._LOCAL_SDK_COPY_EXCLUDES,
             )
         else:
-            deploy_image = _make_base_image(self._image)
+            deploy_image = _make_base_image(self._image, preserve_materialized=False)
 
         if self._notebook_source is not None:
             source_file = _write_temp(self._notebook_source)
