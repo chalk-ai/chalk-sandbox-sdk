@@ -123,6 +123,8 @@ def set_call_scope(
         if certificate and seed and traceparent
         else None
     )
+    if origin is not None:
+        _online_eval.install_httpx_signing()
     return CallScopeToken(
         context=_CALL_CONTEXT.set(MappingProxyType(resolved)),
         online_eval=_online_eval.origin.set(origin),
