@@ -16,5 +16,6 @@ chalk_remote_call = { package = "chalk_remote_call_client", git = "https://githu
 chalk_notebook_analysis = { git = "https://github.com/chalk-ai/chalk-private.git", rev = "dc85a4fc270c2107393a8357ea0f6fdff836a630" }
 chalk_volume_client = { git = "https://github.com/chalk-ai/chalk-private.git", rev = "cc746b21b8e415d5a5068a15c221fdc85d86ed95", features = ["py-extension"] }
 
+ring = "0.17"
 pyo3 = { version = "0.26.0", features = ["extension-module"] }
 tonic = { version = "0.9.2", default-features = false }
