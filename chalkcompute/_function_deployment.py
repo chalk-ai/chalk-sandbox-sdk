@@ -210,11 +210,21 @@ def ensure_external_function(
                     and group.spec.container_spec is not None
                     else ""
                 )
-                if not published_ref:
+                try:
+                    if not published_ref:
+                        raise ConnectError(
+                            "Deployment response omitted the image reference"
+                        )
+                    publish_image_names(client, published_ref, image._publish_names)
+                except Exception as exc:
                     raise ConnectError(
-                        "Deployment omitted the image reference needed to publish its names"
-                    )
-                publish_image_names(client, published_ref, image._publish_names)
+                        f"Function {function_name!r} was registered, but publishing image "
+                        f"names {', '.join(image._publish_names)} failed. "
+                        "The registered version was not rolled back; readiness has not "
+                        "been checked. Retry deployment to reuse completed artifacts "
+                        "and retry publishing. "
+                        f"Image reference: {published_ref or 'missing from response'}. {exc}"
+                    ) from exc
             return result
         if response.result.field == "missing_inputs":
             missing = response.result.value

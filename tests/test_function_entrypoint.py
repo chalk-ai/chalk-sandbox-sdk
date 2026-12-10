@@ -289,3 +289,51 @@ def test_materialized_image_checks_dependencies_without_installing(
             "Materialized Function/Class images must already include" in result.stderr
         )
         assert "handler started" not in result.stdout
+
+
+@pytest.mark.parametrize("override", [False, True])
+def test_materialized_entrypoint_preserves_pythonpath_and_adds_handler_directory(
+    tmp_path, override
+):
+    from chalkcompute import Image
+    from chalkcompute._function import _remote_call_container_env
+
+    source = tmp_path / "function source"
+    source.mkdir()
+    (source / "handler_source.py").write_text("value = 'handler found'\n")
+    libraries = {}
+    for label in ("image", "user"):
+        directory = tmp_path / f"{label} libraries"
+        directory.mkdir()
+        (directory / "chalkcompute.py").write_text(f"version = {label!r}\n")
+        (directory / "chalk_remote_call.py").write_text("")
+        libraries[label] = directory
+
+    image = Image._from_built("registry/image:built", ())
+    user_env = {"PYTHONPATH": str(libraries["user"])} if override else {}
+    runtime_env = _remote_call_container_env(user_env, image=image)
+    assert runtime_env.get("PYTHONPATH") == user_env.get("PYTHONPATH")
+    entrypoint = _local_install_entrypoint(
+        [
+            sys.executable,
+            "-c",
+            "import chalkcompute, handler_source, os; "
+            "print(chalkcompute.version, handler_source.value, os.environ['PYTHONPATH'])",
+        ],
+        image=image,
+        pythonpath=str(source),
+    )
+    entrypoint[2] = entrypoint[2].replace("python -c", f"{sys.executable} -c", 1)
+    result = subprocess.run(
+        entrypoint,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        env={**os.environ, "PYTHONPATH": str(libraries["image"]), **runtime_env},
+    )
+    selected = "user" if override else "image"
+    assert result.returncode == 0, result.stderr
+    assert (
+        result.stdout.strip()
+        == f"{selected} handler found {source}:{libraries[selected]}"
+    )

@@ -350,7 +350,13 @@ as supplied by Functions and Classes. Its packages are not replaced and no
 derived runtime image is built. Install `chalkcompute` and
 `chalk-remote-call-python` before building/publishing that image; missing
 dependencies fail the startup check. Code mounts and runtime environment settings
-are supplied separately. With scale-to-zero, this check runs on the first start.
+are supplied separately. Handler directories are prepended to the inherited
+Python path, preserving image settings and explicit runtime overrides. Pending
+names survive built-image JSON serialization. With scale-to-zero, the dependency
+check runs on the first start. If name publication fails after registration, the
+error identifies the image and names and explains that the registered Function
+was not rolled back; retry deployment to reuse completed artifacts and publish
+again.
 
 For notebook-compatible images, use the server-selected Chalk notebook base:
 

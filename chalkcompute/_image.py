@@ -471,7 +471,7 @@ class Image:
         Returns
         -------
         str
-            JSON containing the image URI and pinned volumes.
+            JSON containing the image URI, pinned volumes, and pending names.
 
         Raises
         ------
@@ -501,6 +501,8 @@ class Image:
             data["image_name"] = self._image_name
         if not self._materialized:
             data["materialized"] = False
+        if self._publish_names:
+            data["publish_names"] = list(self._publish_names)
         return json.dumps(data, sort_keys=True)
 
     @classmethod
@@ -543,6 +545,11 @@ class Image:
             materialized = data.get("materialized", True)
             if type(materialized) is not bool:
                 raise ValueError("materialized must be a boolean")
+            publish_names = data.get("publish_names", [])
+            if not isinstance(publish_names, list) or any(
+                not isinstance(name, str) for name in publish_names
+            ):
+                raise ValueError("publish_names must be a list of image names")
             mounts = []
             for volume in data["volumes"]:
                 if not isinstance(volume, dict):
@@ -571,12 +578,13 @@ class Image:
                 ):
                     raise ValueError("Invalid pinned image mount")
                 mounts.append(mount)
-            return cls._from_built(
+            image = cls._from_built(
                 data["image_uri"],
                 merge_mounts(mounts),
                 materialized=materialized,
                 image_name=image_name,
             )
+            return image.with_name(*publish_names) if publish_names else image
         except (TypeError, KeyError) as exc:
             raise ValueError("Invalid built image spec") from exc
 

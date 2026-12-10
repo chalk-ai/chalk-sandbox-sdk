@@ -531,6 +531,9 @@ def test_deploy_preserves_materialized_image_or_names_final_runtime(
     if materialized:
         assert _make_base_image(image) is image
         assert request.spec.image == Image.base("registry/input:built").to_proto()
+        assert (
+            "PYTHONPATH" not in request.spec.version_spec.spec.container_spec.env_vars
+        )
     else:
         assert request.spec.image.steps
         assert request.spec.image.env["CHALK_REMOTE_FUNCTION"] == "1"
@@ -545,3 +548,36 @@ def test_deploy_preserves_materialized_image_or_names_final_runtime(
         == response.result.value.scaling_group.spec.container_spec.image
     )
     assert not original._publish_names
+
+
+def test_name_publish_failure_reports_registered_function_and_can_retry():
+    response = complete()
+    response.result.value.scaling_group.spec = sg.ScalingGroupSpec(
+        container_spec=container_pb.ChalkContainerSpec(image="registry/runtime:built")
+    )
+    error = RpcError(Code.PERMISSION_DENIED, "image publishing denied")
+
+    class PublishClient(Client):
+        publications = 0
+
+        def call(self, rpc, request, **kwargs):
+            if rpc.name == "publish_image_tags":
+                self.publications += 1
+                if self.publications == 1:
+                    raise error
+                return sandbox.PublishImageTagsResponse()
+            return super().call(rpc, request, **kwargs)
+
+    client = PublishClient([response, response])
+    image = Image("python").with_name("function")
+    with pytest.raises(
+        deployment.ConnectError, match="Function 'test' was registered"
+    ) as raised:
+        run(client, image)
+    assert raised.value.__cause__ is error
+    message = str(raised.value)
+    assert "not rolled back" in message and "Retry deployment" in message
+    assert "function:latest" in message and "registry/runtime:built" in message
+    assert len(client.requests) == 1
+    assert run(client, image).reused_version
+    assert len(client.requests) == client.publications == 2

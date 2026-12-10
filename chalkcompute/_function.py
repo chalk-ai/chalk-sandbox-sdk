@@ -193,7 +193,7 @@ _CALL_VIA_API_ENV_VAR = "CHALK_FUNCTION_CALL_VIA_API"
 
 
 def _remote_call_container_env(
-    user_env: dict[str, str], pythonpath: str = "/app"
+    user_env: dict[str, str], pythonpath: str = "/app", *, image: _Image | None = None
 ) -> dict[str, str]:
     env = {
         "PYTHONPATH": "/app",
@@ -202,6 +202,11 @@ def _remote_call_container_env(
         _FNQ_CANCELLATION_SUPPORTED_ENV_VAR: "true",
         **user_env,
     }
+    if image is not None and image._materialized:
+        # The entrypoint prepends handler paths to the image's inherited value.
+        if "PYTHONPATH" not in user_env:
+            del env["PYTHONPATH"]
+        return env
     # Preserve legacy overrides unless relocated handlers need another path.
     if pythonpath != "/app":
         env["PYTHONPATH"] = ":".join(
@@ -1785,7 +1790,7 @@ def _assert_strip_mode_self_contained(func: Callable[..., Any], *, label: str) -
 
 
 def _local_install_entrypoint(
-    handler_cmd: list[str], *, image: _Image | None = None
+    handler_cmd: list[str], *, image: _Image | None = None, pythonpath: str = "/app"
 ) -> list[str]:
     """Check materialized runtimes, or apply the requested local SDK overlay.
 
@@ -1795,6 +1800,8 @@ def _local_install_entrypoint(
         Original handler command to wrap.
     image
         Supplied image; materialized images must already contain the runtime.
+    pythonpath
+        Function source directories to prepend to the inherited Python path.
 
     Returns
     -------
@@ -1814,6 +1821,7 @@ def _local_install_entrypoint(
         return [
             "sh",
             "-c",
+            f'export PYTHONPATH={shlex.quote(pythonpath)}${{PYTHONPATH:+":$PYTHONPATH"}}; '
             f"python -c {shlex.quote(check)} && exec {shlex.join(handler_cmd)}",
         ]
     return _local_dev.wrap_entrypoint_for_local_dev(handler_cmd)
@@ -3112,12 +3120,15 @@ class RemoteFunction:
 
             resolved_secrets, local_secrets = prepare_lazy_secrets(self._secrets)
 
+            pythonpath = deploy_image._env.get("PYTHONPATH", "/app")
             container_spec = ContainerSpec(
                 name=sg_name,
                 image="",
-                entrypoint=_local_install_entrypoint(handler_cmd, image=self._image),
+                entrypoint=_local_install_entrypoint(
+                    handler_cmd, image=self._image, pythonpath=pythonpath
+                ),
                 env=_remote_call_container_env(
-                    self._env, deploy_image._env.get("PYTHONPATH", "/app")
+                    self._env, pythonpath, image=self._image
                 ),
                 cpu=self._cpu,
                 compute_class=self._compute_class,
