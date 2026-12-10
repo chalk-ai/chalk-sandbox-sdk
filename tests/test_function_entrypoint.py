@@ -247,3 +247,109 @@ def test_local_sdk_overlay_runtime_requirements_match_project(
     # The wheel overlay uses --no-deps, so its image must resolve every
     # runtime requirement against the same constraints as a normal install.
     assert set(packages) == set(project["dependencies"])
+
+
+@pytest.mark.parametrize("setup", ["missing-executable", "missing-import", "installed"])
+def test_materialized_image_uses_runtime_executable_without_python_on_path(
+    tmp_path, monkeypatch, setup
+):
+    from chalkcompute import Image
+
+    monkeypatch.setenv(_LOCAL_WHEEL_ENV_VAR, "/unused/local-wheel.whl")
+    monkeypatch.setenv("CHALK_FUNCTION_STRIP_SOURCE", "0")
+    binaries = tmp_path / "bin"
+    binaries.mkdir()
+    (binaries / "sh").symlink_to("/bin/sh")
+    (tmp_path / "chalkcompute.py").write_text(
+        "raise ImportError('chalkcompute missing')\n"
+        if setup == "missing-import"
+        else "version = '2.15.1'\n"
+    )
+    if setup != "missing-executable":
+        runtime = binaries / "chalk-remote-call"
+        runtime.write_text(
+            f"#!{sys.executable}\n"
+            "import chalkcompute; print('handler started', chalkcompute.version)\n"
+        )
+        runtime.chmod(0o755)
+    entrypoint = _local_install_entrypoint(
+        ["chalk-remote-call"],
+        image=Image._from_built("registry/image:built", ()),
+    )
+    assert "pip install" not in entrypoint[2]
+    result = subprocess.run(
+        entrypoint,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        env={**os.environ, "PATH": str(binaries), "PYTHONPATH": str(tmp_path)},
+    )
+    if setup == "installed":
+        assert result.returncode == 0, result.stderr
+        assert "handler started 2.15.1" in result.stdout
+    else:
+        assert result.returncode != 0
+        assert (
+            "Materialized Function/Class image is missing chalk-remote-call"
+            if setup == "missing-executable"
+            else "chalkcompute missing"
+        ) in result.stderr
+        assert "handler started" not in result.stdout
+
+
+@pytest.mark.parametrize("override", [False, True])
+def test_materialized_entrypoint_preserves_pythonpath_and_adds_handler_directory(
+    tmp_path, override
+):
+    from chalkcompute import Image
+    from chalkcompute._function import _remote_call_container_env
+
+    source = tmp_path / "function source"
+    source.mkdir()
+    (source / "handler_source.py").write_text("value = 'handler found'\n")
+    libraries = {}
+    for label in ("image", "user"):
+        directory = tmp_path / f"{label} libraries"
+        directory.mkdir()
+        (directory / "chalkcompute.py").write_text(f"version = {label!r}\n")
+        (directory / "chalk_remote_call.py").write_text("")
+        libraries[label] = directory
+
+    image = Image._from_built("registry/image:built", ())
+    user_env = {"PYTHONPATH": str(libraries["user"])} if override else {}
+    runtime_env = _remote_call_container_env(user_env, image=image)
+    assert runtime_env.get("PYTHONPATH") == user_env.get("PYTHONPATH")
+    entrypoint = _local_install_entrypoint(
+        [
+            sys.executable,
+            "-c",
+            "import chalkcompute, handler_source, os; "
+            "print(chalkcompute.version, handler_source.value, os.environ['PYTHONPATH'])",
+        ],
+        image=image,
+        pythonpath=str(source),
+    )
+    binaries = tmp_path / "bin"
+    binaries.mkdir()
+    (binaries / "sh").symlink_to("/bin/sh")
+    runtime = binaries / "chalk-remote-call"
+    runtime.write_text("#!/bin/sh\nexit 0\n")
+    runtime.chmod(0o755)
+    result = subprocess.run(
+        entrypoint,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        env={
+            **os.environ,
+            "PATH": str(binaries),
+            "PYTHONPATH": str(libraries["image"]),
+            **runtime_env,
+        },
+    )
+    selected = "user" if override else "image"
+    assert result.returncode == 0, result.stderr
+    assert (
+        result.stdout.strip()
+        == f"{selected} handler found {source}:{libraries[selected]}"
+    )

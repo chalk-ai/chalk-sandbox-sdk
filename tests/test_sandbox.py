@@ -240,6 +240,8 @@ def test_create_resolves_only_explicit_named_images(published: bool) -> None:
     stub.create_sandbox.assert_called_once()
     request = stub.create_sandbox.call_args.args[0]
     assert request.source.field == "spec"
+    assert request.source.value.has_field("image_name") == published
+    assert request.source.value.image_name == ("analytics:stable" if published else "")
     assert request.source.value.image == (
         "registry/image:pinned" if published else "analytics:stable"
     )

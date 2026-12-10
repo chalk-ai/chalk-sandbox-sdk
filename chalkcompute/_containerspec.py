@@ -556,6 +556,7 @@ class ContainerSpec:
     allow_sandbox_identity: bool = False
     group_limits: SandboxGroupLimits | None = None
     trace_syscalls: Sequence[str] = ()
+    image_name: str | None = None
 
     def __post_init__(self) -> None:
         self.validate_fields(
@@ -741,6 +742,8 @@ class ContainerSpec:
 
     def to_dict(self) -> dict[str, Any]:
         spec: dict[str, Any] = {"image": self.image}
+        if self.image_name is not None:
+            spec["imageName"] = self.image_name
         if self.name is not None:
             spec["name"] = self.name
         if self.entrypoint is not None:
@@ -838,6 +841,7 @@ class ContainerSpec:
         )
         return container_pb.ChalkContainerSpec(
             image=self.image,
+            image_name=self.image_name,
             name=self.name or "",
             entrypoint=list(self.entrypoint or ()),
             resources=resources,
