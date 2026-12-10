@@ -5,7 +5,6 @@ from __future__ import annotations
 import os
 import secrets
 from contextvars import ContextVar
-from functools import wraps
 from threading import Lock
 from urllib.parse import urlsplit
 
@@ -78,17 +77,15 @@ def install_httpx_signing() -> None:
         send = httpx.Client._send_single_request
         send_async = httpx.AsyncClient._send_single_request
 
-        @wraps(send)
-        def signed_send(client: httpx.Client, request: httpx.Request) -> httpx.Response:
+        def signed_send(self: httpx.Client, request: httpx.Request) -> httpx.Response:
             _sign(request)
-            return send(client, request)
+            return send(self, request)
 
-        @wraps(send_async)
         async def signed_send_async(
-            client: httpx.AsyncClient, request: httpx.Request
+            self: httpx.AsyncClient, request: httpx.Request
         ) -> httpx.Response:
             _sign(request)
-            return await send_async(client, request)
+            return await send_async(self, request)
 
         httpx.Client._send_single_request = signed_send
         httpx.AsyncClient._send_single_request = signed_send_async
