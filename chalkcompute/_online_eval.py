@@ -6,10 +6,11 @@ import os
 import secrets
 from contextvars import ContextVar
 from threading import Lock
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
-import httpx
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+if TYPE_CHECKING:
+    import httpx
 
 CERTIFICATE = "x-chalk-online-eval-certificate"
 SIGNING_SEED = "x-chalk-online-eval-signing-seed"
@@ -50,8 +51,9 @@ def _sign(request: httpx.Request) -> None:
     if path == "/v1/systemone" and not destination:
         return
 
+    from chalkcompute._native import sign_online_eval_request
+
     certificate, seed, invocation_parent = credentials
-    key = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(seed))
     parent = request.headers.get("traceparent", "")
     if parent[3:35] != invocation_parent[3:35]:
         parent = invocation_parent
@@ -62,7 +64,9 @@ def _sign(request: httpx.Request) -> None:
     request.headers["traceparent"] = parent
     request.headers[CERTIFICATE] = certificate
     request.headers[NONCE] = nonce
-    request.headers[SIGNATURE] = key.sign(message.encode()).hex()
+    request.headers[SIGNATURE] = sign_online_eval_request(
+        bytes.fromhex(seed), message.encode()
+    ).hex()
 
 
 def install_httpx_signing() -> None:
@@ -70,6 +74,14 @@ def install_httpx_signing() -> None:
     global _installed
     with _install_lock:
         if _installed:
+            return
+
+        # Local deployment overlays can omit dependencies unused by the function.
+        try:
+            import httpx
+        except ModuleNotFoundError as exc:
+            if exc.name != "httpx":
+                raise
             return
 
         # Clients can be constructed before the scorer invocation. Hook the

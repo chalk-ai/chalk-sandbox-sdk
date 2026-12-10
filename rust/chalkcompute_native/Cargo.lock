@@ -346,6 +346,7 @@ dependencies = [
  "chalk_remote_call_client",
  "chalk_volume_client",
  "pyo3",
+ "ring 0.17.14",
  "tonic",
 ]
 
