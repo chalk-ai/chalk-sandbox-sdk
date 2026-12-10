@@ -137,7 +137,9 @@ def replay_function(**function_kwargs: Any) -> Any:
         replay_task = chalkcompute.imports.replay_function()
     """
     from chalkcompute._function import function as _function
+    from chalkcompute.scorers import _assert_deployable
 
+    _assert_deployable("cc.imports.replay_function")
     frame = sys._getframe(1)
     caller_module = frame.f_globals.get("__name__", "__main__")
     py_name = "chalk_replay_task"
@@ -148,7 +150,10 @@ def replay_function(**function_kwargs: Any) -> Any:
     )
     namespace: dict[str, Any] = {"__name__": caller_module, "__chalk_replay__": replay}
     exec(compile(source, frame.f_code.co_filename, "exec"), namespace)
-    deployed = _function(**function_kwargs)(namespace[py_name])
+    task = namespace[py_name]
+    # Deploys with the evaluation-function defaults (0/1 replicas), like scorers.
+    task.__chalk_eval_function__ = True
+    deployed = _function(**function_kwargs)(task)
     module = sys.modules.get(caller_module)
     if module is not None:
         # The pod re-imports the module and looks the function up by this name.

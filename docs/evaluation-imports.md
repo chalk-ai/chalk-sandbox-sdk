@@ -20,6 +20,10 @@ rows = cc.imports.rows_from_langsmith_runs(runs, feedback=feedback)
 dataset = cc.imports.upload_import_dataset(rows, name="support-agent-recorded")
 ```
 
+Run the loading, upload and evaluation steps under `if __name__ == "__main__":` (see the full module
+below). The replay pod imports your module, and anything at module level would run
+again there.
+
 One row per root trace. Columns:
 
 | column | contents |
@@ -48,13 +52,20 @@ else it raises `TrajectoryImportError`.
 ## 3. Evaluate the recordings
 
 ```python
-baseline = cc.Evaluation.create(
-    "support-agent-recorded",
-    dataset=dataset,
-    task=replay_task,
-    scorers=[my_scorer, my_trace_scorer],
-)
-baseline.run()
+import chalkcompute as cc
+
+replay_task = cc.imports.replay_function()
+
+if __name__ == "__main__":
+    rows = cc.imports.rows_from_langsmith_runs(runs, feedback=feedback)
+    dataset = cc.imports.upload_import_dataset(rows, name="support-agent-recorded")
+    baseline = cc.Evaluation.create(
+        "support-agent-recorded",
+        dataset=dataset,
+        task=replay_task,
+        scorers=[my_scorer, my_trace_scorer],
+    )
+    baseline.run()
 ```
 
 ## 4. Re-run and compare

@@ -9,9 +9,12 @@ from typing import Any
 import pytest
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError as ConnectRpcError
+from connectrpc.method import IdempotencyLevel, MethodInfo
+from connectrpc.request import Headers, RequestContext
 
 from chalkcompute import imports
 from chalkcompute._call_context import reset_call_scope, set_call_scope
+from chalkcompute._rpc import RetryInterceptor
 from chalkcompute._gen.chalk.evaluation.v1 import service_pb as evaluation_pb
 from chalkcompute.imports import _trajectory
 from tests._fakes import FakeMethod, StubbedConnectClient
@@ -259,15 +262,28 @@ def test_insert_rejects_bad_arguments_without_calling(
     assert not rpc.instances or not rpc.instances[0].calls
 
 
-def test_insert_is_attempted_once_even_when_the_rpc_fails(
-    rpc: type[_FakeConnect],
-) -> None:
-    """Catches an automatic retry, which would duplicate spans the failed attempt may have written."""
-    rpc.outcomes = [ConnectRpcError(Code.UNAVAILABLE, "boom"), _ok()]
-    with pytest.raises(imports.TrajectoryImportError, match="boom"):
-        imports.insert_trajectory_trace("s", "{}", format="langsmith")
-    assert sum(len(i.calls) for i in rpc.instances) == 1
-    assert len(rpc.outcomes) == 1  # the queued success was never consumed
+def test_insert_trajectory_trace_is_not_retried_by_the_retry_interceptor() -> None:
+    """Catches UNAVAILABLE retries, which would insert spans twice after a lost response."""
+    ctx = RequestContext(
+        method=MethodInfo(
+            name="InsertTrajectoryTrace",
+            service_name="chalk.evaluation.v1.EvaluationService",
+            input=object,
+            output=object,
+            idempotency_level=IdempotencyLevel.UNKNOWN,
+        ),
+        http_method="POST",
+        request_headers=Headers(),
+    )
+    attempts: list[object] = []
+
+    def call_next(request: object, _ctx: object) -> object:
+        attempts.append(request)
+        raise ConnectRpcError(Code.UNAVAILABLE, "response lost")
+
+    with pytest.raises(ConnectRpcError):
+        RetryInterceptor().intercept_unary_sync(call_next, "req", ctx)
+    assert attempts == ["req"]
 
 
 def test_replay_inserts_into_the_calls_session_and_returns_output_unchanged(
@@ -306,3 +322,18 @@ def test_replay_without_a_session_raises_and_inserts_nothing(
     with pytest.raises(imports.TrajectoryImportError, match="session"):
         imports.replay("{}", "langsmith", "o")
     assert not rpc.instances
+
+
+def test_replay_function_refuses_strip_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches a strip-mode deploy of a module that raises NameError on import."""
+    from chalkcompute import scorers
+
+    monkeypatch.setattr(scorers, "should_strip_source", lambda: True)
+    with pytest.raises(scorers.FunctionBuildError, match="replay_function"):
+        imports.replay_function()
+
+
+def test_replay_function_deploys_as_an_evaluation_function(no_deploy: None) -> None:
+    """Catches a replay task deployed with ordinary-function replicas instead of 0/1."""
+    task = imports.replay_function()
+    assert getattr(task._func, "__chalk_eval_function__", False) is True
