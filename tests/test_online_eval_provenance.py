@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from chalkcompute import _online_eval
+from chalkcompute import _online_eval, _tracing
 from chalkcompute._call_context import (
     get_call_context,
     reset_call_scope,
@@ -32,6 +32,10 @@ def test_queued_scorer_signs_only_trusted_gateway_attempts(monkeypatch):
         None,
     )
     try:
+        with _tracing.get_tracer().start_as_current_span(
+            "direct_scorer_ai_span"
+        ) as span:
+            assert not span.is_recording()
         assert _online_eval.SIGNING_SEED not in get_call_context()
         assert _online_eval.client_options("https://other.invalid/v1/router") == {}
         base = "https://api.chalk.ai/v1/router/v1"
