@@ -707,6 +707,7 @@ def _generate_handler_shim(
                 # would not follow them. The context also differs per caller, since the
                 # server coalesces several callers into one handler call.
                 work = []
+                rows_by_caller = []
                 for ci, event in enumerate(events):
                     context = contexts[ci] if ci < len(contexts) else None
                     row_metadata = event.get(_ROW_METADATA_COLUMN)
@@ -719,6 +720,7 @@ def _generate_handler_shim(
                         if k not in _RESERVED_COLUMNS
                     }}
                     n = _chalk_row_count(event)
+                    rows_by_caller.append([None] * n)
                     for ri in range(n):
                         work.append((
                             ci,
@@ -727,15 +729,7 @@ def _generate_handler_shim(
                             context,
                             row_metadata[ri] if row_metadata is not None else None,
                         ))
-                return work
-
-
-            def _regroup(work, flat_results, n_callers):
-                # asyncio.gather returns results in the same order as the work.
-                rows_by_caller = [[] for _ in range(n_callers)]
-                for (ci, _, _, _, _), val in zip(work, flat_results):
-                    rows_by_caller[ci].append(val)
-                return [_output_rows(rows) for rows in rows_by_caller]
+                return work, rows_by_caller
 
 
             def _scope(context, row_metadata):
@@ -779,35 +773,28 @@ def _generate_handler_shim(
 
             def handler(events, contexts):
                 contexts = contexts or []
-                work = _flatten_events(events, contexts)
+                work, rows_by_caller = _flatten_events(events, contexts)
                 if _is_coroutine:
                     import asyncio
                     async def _run_all():
                         coros = [_acall_one(kw, cx, rm) for _, _, kw, cx, rm in work]
-                        raw = await asyncio.gather(*coros)
-                        flat = (
-                            raw
-                            if _output_encoder is None
-                            else [_output_encoder(value) for value in raw]
-                        )
-                        return _regroup(work, flat, len(events))
-                    return asyncio.run(_run_all())
-                rows_by_caller = [{{}} for _ in events]
-                with ThreadPoolExecutor(max_workers=max(1, len(work))) as ex:
-                    # Pool threads start with an empty context, so each row runs in a copy of
-                    # the caller's: it carries the invocation span the runtime made current,
-                    # which spans opened in the function body must parent to.
-                    futures = {{
-                        ex.submit(contextvars.copy_context().run, _call_one, kw, cx, rm): (ci, ri)
-                        for ci, ri, kw, cx, rm in work
-                    }}
-                    for fut in as_completed(futures):
-                        ci, ri = futures[fut]
-                        value = fut.result()
-                        if _output_encoder is not None:
-                            value = _output_encoder(value)
-                        rows_by_caller[ci][ri] = value
-                return [_output_rows([rows[ri] for ri in sorted(rows)]) for rows in rows_by_caller]
+                        values = await asyncio.gather(*coros)
+                        for (ci, ri, _, _, _), value in zip(work, values):
+                            rows_by_caller[ci][ri] = value if _output_encoder is None else _output_encoder(value)
+                    asyncio.run(_run_all())
+                else:
+                    with ThreadPoolExecutor(max_workers=max(1, len(work))) as ex:
+                        # Pool threads start with an empty context. Copy the caller's
+                        # invocation span into each row's execution context.
+                        futures = {{
+                            ex.submit(contextvars.copy_context().run, _call_one, kw, cx, rm): (ci, ri)
+                            for ci, ri, kw, cx, rm in work
+                        }}
+                        for fut in as_completed(futures):
+                            ci, ri = futures[fut]
+                            value = fut.result()
+                            rows_by_caller[ci][ri] = value if _output_encoder is None else _output_encoder(value)
+                return [_output_rows(rows) for rows in rows_by_caller]
             """)
         )
     return (
