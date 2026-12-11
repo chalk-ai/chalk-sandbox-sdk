@@ -742,6 +742,45 @@ class TestShimViaRemoteCallLib:
         payloads = process_batches(request, shim["handler"], None, {})
         assert _decode_result_column(payloads) == [[1, 2]]
 
+    @pytest.mark.parametrize("row_count", [0, 1, 3])
+    @pytest.mark.parametrize("batched", [False, True], ids=["single", "coalesced"])
+    @pytest.mark.parametrize("target", ["function", "method"])
+    def test_columnless_request_rejected_before_invocation(
+        self, row_count, batched, target
+    ):
+        from chalk_remote_call.servicer import (
+            process_batches,
+            process_batches_coalesced,
+        )
+
+        def ping() -> int:
+            pytest.fail("A columnless request invoked user code")
+
+        class Probe:
+            def ping(self) -> int:
+                return ping()
+
+        _install_user_module(ping=ping, Probe=Probe)
+        if target == "function":
+            source = _generate_handler_shim("ping", batched=batched)
+        else:
+            source = _generate_class_handler_shim(
+                "Probe", "ping", True, None, False, None, False, batched=batched
+            )
+        handler = _load_shim(source)["handler"]
+
+        batch = pa.record_batch({"x": pa.nulls(row_count)}).select([])
+        request = encode_record_batch(batch)
+        (decoded,) = decode_ipc_stream(request)
+        assert (decoded.num_rows, decoded.num_columns) == (row_count, 0)
+        with pytest.raises(
+            ValueError, match=rf"zero columns.*{_NO_ARGS_SENTINEL_COLUMN}"
+        ):
+            if batched:
+                process_batches_coalesced([request, request], handler, None, [{}, {}])
+            else:
+                process_batches(request, handler, None, {})
+
     @pytest.mark.parametrize("func_name", ["ping", "async_ping"])
     def test_coalesced_no_arg_function_once_per_row(self, func_name):
         from chalk_remote_call.servicer import process_batches_coalesced
