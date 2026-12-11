@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 from connectrpc.client import ConnectClientSync
 from connectrpc.method import IdempotencyLevel, MethodInfo
 
-from .service_pb import CallExternalFunctionRequest, CallExternalFunctionResponse, CreateExternalFunctionRequest, CreateExternalFunctionResponse, CreateExternalFunctionVersionRequest, CreateExternalFunctionVersionResponse, DeleteExternalFunctionRequest, DeleteExternalFunctionResponse, DeleteExternalFunctionVersionRequest, DeleteExternalFunctionVersionResponse, EnsureExternalFunctionRequest, EnsureExternalFunctionResponse, GetExternalFunctionRequest, GetExternalFunctionResponse, GetExternalFunctionVersionRequest, GetExternalFunctionVersionResponse, GetExternalFunctionVersionSourceRequest, GetExternalFunctionVersionSourceResponse, ListExternalFunctionScheduledRunsRequest, ListExternalFunctionScheduledRunsResponse, ListExternalFunctionVersionsRequest, ListExternalFunctionVersionsResponse, ListExternalFunctionsRequest, ListExternalFunctionsResponse, UpdateExternalFunctionRequest, UpdateExternalFunctionResponse
+from .service_pb import CallExternalFunctionJsonRequest, CallExternalFunctionJsonResponse, CallExternalFunctionRequest, CallExternalFunctionResponse, CreateExternalFunctionRequest, CreateExternalFunctionResponse, CreateExternalFunctionVersionRequest, CreateExternalFunctionVersionResponse, DeleteExternalFunctionRequest, DeleteExternalFunctionResponse, DeleteExternalFunctionVersionRequest, DeleteExternalFunctionVersionResponse, DescribeExternalFunctionJsonRequest, DescribeExternalFunctionJsonResponse, EnsureExternalFunctionRequest, EnsureExternalFunctionResponse, GetExternalFunctionRequest, GetExternalFunctionResponse, GetExternalFunctionVersionRequest, GetExternalFunctionVersionResponse, GetExternalFunctionVersionSourceRequest, GetExternalFunctionVersionSourceResponse, ListExternalFunctionScheduledRunsRequest, ListExternalFunctionScheduledRunsResponse, ListExternalFunctionVersionsRequest, ListExternalFunctionVersionsResponse, ListExternalFunctionsRequest, ListExternalFunctionsResponse, UpdateExternalFunctionRequest, UpdateExternalFunctionResponse
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -185,6 +185,54 @@ class ExternalFunctionCatalogServiceClientSync(ConnectClientSync):
             headers=headers,
             timeout_ms=timeout_ms,
         )
+    def describe_external_function_json(
+        self,
+        request: DescribeExternalFunctionJsonRequest,
+        *,
+        headers: Headers | Mapping[str, str] | None = None,
+        timeout_ms: int | None = None,
+        use_get: bool = False,
+    ) -> DescribeExternalFunctionJsonResponse:
+        """
+        JSON-shaped counterpart of GetExternalFunctionVersion for callers that
+        expose functions as JSON tools (e.g. the MCP gateway).
+        """
+        return self.execute_unary(
+            request=request,
+            method=MethodInfo(
+                name="DescribeExternalFunctionJson",
+                service_name="chalk.externalfunctioncatalog.v1.ExternalFunctionCatalogService",
+                input=DescribeExternalFunctionJsonRequest,
+                output=DescribeExternalFunctionJsonResponse,
+                idempotency_level=IdempotencyLevel.NO_SIDE_EFFECTS,
+            ),
+            headers=headers,
+            timeout_ms=timeout_ms,
+            use_get=use_get,
+        )
+    def call_external_function_json(
+        self,
+        request: CallExternalFunctionJsonRequest,
+        *,
+        headers: Headers | Mapping[str, str] | None = None,
+        timeout_ms: int | None = None,
+    ) -> CallExternalFunctionJsonResponse:
+        """
+        JSON-shaped counterpart of CallExternalFunction: encodes `args` into the
+        version's input Arrow schema and decodes the output feather stream.
+        """
+        return self.execute_unary(
+            request=request,
+            method=MethodInfo(
+                name="CallExternalFunctionJson",
+                service_name="chalk.externalfunctioncatalog.v1.ExternalFunctionCatalogService",
+                input=CallExternalFunctionJsonRequest,
+                output=CallExternalFunctionJsonResponse,
+                idempotency_level=IdempotencyLevel.UNKNOWN,
+            ),
+            headers=headers,
+            timeout_ms=timeout_ms,
+        )
     def create_external_function_version(
         self,
         request: CreateExternalFunctionVersionRequest,
@@ -240,7 +288,7 @@ class ExternalFunctionCatalogServiceClientSync(ConnectClientSync):
     ) -> GetExternalFunctionVersionSourceResponse:
         """
         Resolves the source files for one immutable function version. The browser
-        calls this lazily and reads the selected file directly from the pinned
+        calls this lazily and reads the selected file directly from the returned
         volume version; source is intentionally absent from list responses.
         """
         return self.execute_unary(

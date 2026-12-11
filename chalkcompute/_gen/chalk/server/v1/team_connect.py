@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 from connectrpc.client import ConnectClientSync
 from connectrpc.method import IdempotencyLevel, MethodInfo
 
-from .team_pb import ArchiveEnvironmentRequest, ArchiveEnvironmentResponse, ArchiveProjectRequest, ArchiveProjectResponse, AssignEnvironmentRoleRequest, AssignEnvironmentRoleResponse, AssignScimGroupEnvironmentRoleRequest, AssignScimGroupEnvironmentRoleResponse, AssignTeamRoleRequest, AssignTeamRoleResponse, CreateCustomRoleRequest, CreateCustomRoleResponse, CreateEnvironmentRequest, CreateEnvironmentResponse, CreateProjectRequest, CreateProjectResponse, CreateServiceTokenRequest, CreateServiceTokenResponse, CreateServiceTokenTeamScopedRequest, CreateServiceTokenTeamScopedResponse, CreateTeamRequest, CreateTeamResponse, CreateVectorDBConfigurationRequest, CreateVectorDBConfigurationResponse, DeactivateUserRequest, DeactivateUserResponse, DeleteCustomRoleRequest, DeleteCustomRoleResponse, DeleteScimGroupRequest, DeleteScimGroupResponse, DeleteScimGroupUsersRequest, DeleteScimGroupUsersResponse, DeleteSelfSignupTeamRequest, DeleteSelfSignupTeamResponse, DeleteServiceTokenRequest, DeleteServiceTokenResponse, DeleteServiceTokenTeamScopedRequest, DeleteServiceTokenTeamScopedResponse, ExpireTeamInviteRequest, ExpireTeamInviteResponse, GetAgentRequest, GetAgentResponse, GetAvailablePermissionsRequest, GetAvailablePermissionsResponse, GetDisplayAgentRequest, GetDisplayAgentResponse, GetEnvIncludingArchivedRequest, GetEnvIncludingArchivedResponse, GetEnvRequest, GetEnvResponse, GetEnvironmentsRequest, GetEnvironmentsResponse, GetPermissionsForEnvironmentRequest, GetPermissionsForEnvironmentResponse, GetProjectRequest, GetProjectResponse, GetTeamPermissionsRequest, GetTeamPermissionsResponse, GetTeamRequest, GetTeamResponse, InviteTeamMemberRequest, InviteTeamMemberResponse, InviteTeamMemberWithTeamRoleRequest, InviteTeamMemberWithTeamRoleResponse, ListServiceTokensRequest, ListServiceTokensResponse, ListServiceTokensTeamScopedRequest, ListServiceTokensTeamScopedResponse, ListTeamInvitesRequest, ListTeamInvitesResponse, ReactivateUserRequest, ReactivateUserResponse, UpdateCustomRoleRequest, UpdateCustomRoleResponse, UpdateEnvironmentRequest, UpdateEnvironmentResponse, UpdateProjectRequest, UpdateProjectResponse, UpdateScimGroupSettingsRequest, UpdateScimGroupSettingsResponse, UpdateServiceTokenRequest, UpdateServiceTokenResponse, UpdateServiceTokenTeamScopedRequest, UpdateServiceTokenTeamScopedResponse, UpsertFeaturePermissionsRequest, UpsertFeaturePermissionsResponse
+from .team_pb import AddScimGroupMembersRequest, AddScimGroupMembersResponse, ArchiveEnvironmentRequest, ArchiveEnvironmentResponse, ArchiveProjectRequest, ArchiveProjectResponse, AssignEnvironmentRoleRequest, AssignEnvironmentRoleResponse, AssignScimGroupEnvironmentRoleRequest, AssignScimGroupEnvironmentRoleResponse, AssignTeamRoleRequest, AssignTeamRoleResponse, CreateCustomRoleRequest, CreateCustomRoleResponse, CreateEnvironmentRequest, CreateEnvironmentResponse, CreateProjectRequest, CreateProjectResponse, CreateScimGroupRequest, CreateScimGroupResponse, CreateServiceTokenRequest, CreateServiceTokenResponse, CreateServiceTokenTeamScopedRequest, CreateServiceTokenTeamScopedResponse, CreateTeamRequest, CreateTeamResponse, CreateVectorDBConfigurationRequest, CreateVectorDBConfigurationResponse, DeactivateUserRequest, DeactivateUserResponse, DeleteCustomRoleRequest, DeleteCustomRoleResponse, DeleteScimGroupRequest, DeleteScimGroupResponse, DeleteScimGroupUsersRequest, DeleteScimGroupUsersResponse, DeleteServiceTokenRequest, DeleteServiceTokenResponse, DeleteServiceTokenTeamScopedRequest, DeleteServiceTokenTeamScopedResponse, ExpireTeamInviteRequest, ExpireTeamInviteResponse, GetAgentRequest, GetAgentResponse, GetAvailablePermissionsRequest, GetAvailablePermissionsResponse, GetDisplayAgentRequest, GetDisplayAgentResponse, GetEnvIncludingArchivedRequest, GetEnvIncludingArchivedResponse, GetEnvRequest, GetEnvResponse, GetEnvironmentsRequest, GetEnvironmentsResponse, GetPermissionsForEnvironmentRequest, GetPermissionsForEnvironmentResponse, GetProjectRequest, GetProjectResponse, GetTeamPermissionsRequest, GetTeamPermissionsResponse, GetTeamRequest, GetTeamResponse, InviteTeamMemberRequest, InviteTeamMemberResponse, InviteTeamMemberWithTeamRoleRequest, InviteTeamMemberWithTeamRoleResponse, ListServiceTokensRequest, ListServiceTokensResponse, ListServiceTokensTeamScopedRequest, ListServiceTokensTeamScopedResponse, ListTeamInvitesRequest, ListTeamInvitesResponse, ListTeamMembersRequest, ListTeamMembersResponse, ReactivateUserRequest, ReactivateUserResponse, RemoveScimGroupMembersRequest, RemoveScimGroupMembersResponse, UpdateCustomRoleRequest, UpdateCustomRoleResponse, UpdateEnvironmentRequest, UpdateEnvironmentResponse, UpdateProjectRequest, UpdateProjectResponse, UpdateScimGroupRequest, UpdateScimGroupResponse, UpdateScimGroupSettingsRequest, UpdateScimGroupSettingsResponse, UpdateServiceTokenRequest, UpdateServiceTokenResponse, UpdateServiceTokenTeamScopedRequest, UpdateServiceTokenTeamScopedResponse, UpsertFeaturePermissionsRequest, UpsertFeaturePermissionsResponse
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -530,6 +530,27 @@ class TeamServiceClientSync(ConnectClientSync):
             headers=headers,
             timeout_ms=timeout_ms,
         )
+    def list_team_members(
+        self,
+        request: ListTeamMembersRequest,
+        *,
+        headers: Headers | Mapping[str, str] | None = None,
+        timeout_ms: int | None = None,
+        use_get: bool = False,
+    ) -> ListTeamMembersResponse:
+        return self.execute_unary(
+            request=request,
+            method=MethodInfo(
+                name="ListTeamMembers",
+                service_name="chalk.server.v1.TeamService",
+                input=ListTeamMembersRequest,
+                output=ListTeamMembersResponse,
+                idempotency_level=IdempotencyLevel.NO_SIDE_EFFECTS,
+            ),
+            headers=headers,
+            timeout_ms=timeout_ms,
+            use_get=use_get,
+        )
     def upsert_feature_permissions(
         self,
         request: UpsertFeaturePermissionsRequest,
@@ -622,33 +643,6 @@ class TeamServiceClientSync(ConnectClientSync):
                 service_name="chalk.server.v1.TeamService",
                 input=ArchiveEnvironmentRequest,
                 output=ArchiveEnvironmentResponse,
-                idempotency_level=IdempotencyLevel.UNKNOWN,
-            ),
-            headers=headers,
-            timeout_ms=timeout_ms,
-        )
-    def delete_self_signup_team(
-        self,
-        request: DeleteSelfSignupTeamRequest,
-        *,
-        headers: Headers | Mapping[str, str] | None = None,
-        timeout_ms: int | None = None,
-    ) -> DeleteSelfSignupTeamResponse:
-        """
-        Chalk-employee-only: PERMISSION_CHALK_ADMIN is injected into a user agent
-        only for an @chalk.ai address, and no role grants it, so a customer cannot
-        reach this even as the owner of their own team. A service token can only
-        carry it if a Chalk employee deliberately minted one with it --
-        CreateServiceToken requires the permission to be a subset of the caller's
-        own, and GetAvailablePermissions does not offer it in the UI.
-        """
-        return self.execute_unary(
-            request=request,
-            method=MethodInfo(
-                name="DeleteSelfSignupTeam",
-                service_name="chalk.server.v1.TeamService",
-                input=DeleteSelfSignupTeamRequest,
-                output=DeleteSelfSignupTeamResponse,
                 idempotency_level=IdempotencyLevel.UNKNOWN,
             ),
             headers=headers,
@@ -758,6 +752,29 @@ class TeamServiceClientSync(ConnectClientSync):
             headers=headers,
             timeout_ms=timeout_ms,
         )
+    def update_scim_group(
+        self,
+        request: UpdateScimGroupRequest,
+        *,
+        headers: Headers | Mapping[str, str] | None = None,
+        timeout_ms: int | None = None,
+    ) -> UpdateScimGroupResponse:
+        """
+        Renames a group on a team that does not provision groups through SCIM.
+        Same preconditions as CreateScimGroup, including team-scoped team.admin.
+        """
+        return self.execute_unary(
+            request=request,
+            method=MethodInfo(
+                name="UpdateScimGroup",
+                service_name="chalk.server.v1.TeamService",
+                input=UpdateScimGroupRequest,
+                output=UpdateScimGroupResponse,
+                idempotency_level=IdempotencyLevel.UNKNOWN,
+            ),
+            headers=headers,
+            timeout_ms=timeout_ms,
+        )
     def delete_scim_group(
         self,
         request: DeleteScimGroupRequest,
@@ -765,6 +782,11 @@ class TeamServiceClientSync(ConnectClientSync):
         headers: Headers | Mapping[str, str] | None = None,
         timeout_ms: int | None = None,
     ) -> DeleteScimGroupResponse:
+        """
+        Deletes a hand-managed group with its members and role assignments. Same
+        preconditions as CreateScimGroup; an identity provider deletes the groups it
+        provisions through the SCIM protocol endpoint instead.
+        """
         return self.execute_unary(
             request=request,
             method=MethodInfo(
@@ -784,6 +806,9 @@ class TeamServiceClientSync(ConnectClientSync):
         headers: Headers | Mapping[str, str] | None = None,
         timeout_ms: int | None = None,
     ) -> DeleteScimGroupUsersResponse:
+        """
+        Removes every member of a hand-managed group. Same preconditions as CreateScimGroup.
+        """
         return self.execute_unary(
             request=request,
             method=MethodInfo(
@@ -791,6 +816,75 @@ class TeamServiceClientSync(ConnectClientSync):
                 service_name="chalk.server.v1.TeamService",
                 input=DeleteScimGroupUsersRequest,
                 output=DeleteScimGroupUsersResponse,
+                idempotency_level=IdempotencyLevel.UNKNOWN,
+            ),
+            headers=headers,
+            timeout_ms=timeout_ms,
+        )
+    def create_scim_group(
+        self,
+        request: CreateScimGroupRequest,
+        *,
+        headers: Headers | Mapping[str, str] | None = None,
+        timeout_ms: int | None = None,
+    ) -> CreateScimGroupResponse:
+        """
+        Creates a group by hand on a team that does not provision groups through
+        SCIM. Requires the manual_scim_groups_enabled team flag. A group can hold roles
+        in any of the team's environments, so these RPCs need team-scoped team.admin:
+        an admin of one environment must not join a group that grants roles in another.
+        """
+        return self.execute_unary(
+            request=request,
+            method=MethodInfo(
+                name="CreateScimGroup",
+                service_name="chalk.server.v1.TeamService",
+                input=CreateScimGroupRequest,
+                output=CreateScimGroupResponse,
+                idempotency_level=IdempotencyLevel.UNKNOWN,
+            ),
+            headers=headers,
+            timeout_ms=timeout_ms,
+        )
+    def add_scim_group_members(
+        self,
+        request: AddScimGroupMembersRequest,
+        *,
+        headers: Headers | Mapping[str, str] | None = None,
+        timeout_ms: int | None = None,
+    ) -> AddScimGroupMembersResponse:
+        """
+        Adds team members to a group by hand. Same preconditions as CreateScimGroup.
+        """
+        return self.execute_unary(
+            request=request,
+            method=MethodInfo(
+                name="AddScimGroupMembers",
+                service_name="chalk.server.v1.TeamService",
+                input=AddScimGroupMembersRequest,
+                output=AddScimGroupMembersResponse,
+                idempotency_level=IdempotencyLevel.UNKNOWN,
+            ),
+            headers=headers,
+            timeout_ms=timeout_ms,
+        )
+    def remove_scim_group_members(
+        self,
+        request: RemoveScimGroupMembersRequest,
+        *,
+        headers: Headers | Mapping[str, str] | None = None,
+        timeout_ms: int | None = None,
+    ) -> RemoveScimGroupMembersResponse:
+        """
+        Removes members from a group by hand. Same preconditions as CreateScimGroup.
+        """
+        return self.execute_unary(
+            request=request,
+            method=MethodInfo(
+                name="RemoveScimGroupMembers",
+                service_name="chalk.server.v1.TeamService",
+                input=RemoveScimGroupMembersRequest,
+                output=RemoveScimGroupMembersResponse,
                 idempotency_level=IdempotencyLevel.UNKNOWN,
             ),
             headers=headers,

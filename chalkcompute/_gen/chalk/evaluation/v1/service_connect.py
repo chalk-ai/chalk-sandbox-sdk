@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 from connectrpc.client import ConnectClientSync
 from connectrpc.method import IdempotencyLevel, MethodInfo
 
-from .service_pb import ArchiveEvaluationRequest, ArchiveEvaluationResponse, ArchiveEvaluationRunRequest, ArchiveEvaluationRunResponse, ArchiveEvaluationSuiteRequest, ArchiveEvaluationSuiteResponse, CreateEvaluationRequest, CreateEvaluationResponse, CreateEvaluationRunRequest, CreateEvaluationRunResponse, CreateEvaluationSuiteRequest, CreateEvaluationSuiteResponse, CreateOnlineEvaluatorRequest, CreateOnlineEvaluatorResponse, DeleteOnlineEvaluatorRequest, DeleteOnlineEvaluatorResponse, GetEvaluationRequest, GetEvaluationResponse, GetEvaluationRunRequest, GetEvaluationRunResponse, GetOnlineEvaluatorRequest, GetOnlineEvaluatorResponse, ListEvaluationRunsRequest, ListEvaluationRunsResponse, ListEvaluationSuitesRequest, ListEvaluationSuitesResponse, ListEvaluationsRequest, ListEvaluationsResponse, ListOnlineEvaluatorsRequest, ListOnlineEvaluatorsResponse, MoveEvaluationRunRequest, MoveEvaluationRunResponse, RescoreEvaluationRunRequest, RescoreEvaluationRunResponse, SetEvaluationRunBaselineRequest, SetEvaluationRunBaselineResponse, UnarchiveEvaluationRequest, UnarchiveEvaluationResponse, UpdateEvaluationSuiteRequest, UpdateEvaluationSuiteResponse, UpdateOnlineEvaluatorRequest, UpdateOnlineEvaluatorResponse
+from .service_pb import ArchiveEvaluationRequest, ArchiveEvaluationResponse, ArchiveEvaluationRunRequest, ArchiveEvaluationRunResponse, ArchiveEvaluationSuiteRequest, ArchiveEvaluationSuiteResponse, CancelEvaluationRunRequest, CancelEvaluationRunResponse, CreateEvaluationRequest, CreateEvaluationResponse, CreateEvaluationRunRequest, CreateEvaluationRunResponse, CreateEvaluationSuiteRequest, CreateEvaluationSuiteResponse, CreateOnlineEvaluatorRequest, CreateOnlineEvaluatorResponse, DeleteOnlineEvaluatorRequest, DeleteOnlineEvaluatorResponse, GetEvaluationRequest, GetEvaluationResponse, GetEvaluationRunRequest, GetEvaluationRunResponse, GetOnlineEvaluatorRequest, GetOnlineEvaluatorResponse, GetOnlineEvaluatorScoreTimeSeriesRequest, GetOnlineEvaluatorScoreTimeSeriesResponse, InsertTrajectoryTraceRequest, InsertTrajectoryTraceResponse, ListEvaluationRunsRequest, ListEvaluationRunsResponse, ListEvaluationSuitesRequest, ListEvaluationSuitesResponse, ListEvaluationsRequest, ListEvaluationsResponse, ListOnlineEvaluatorResultsRequest, ListOnlineEvaluatorResultsResponse, ListOnlineEvaluatorsRequest, ListOnlineEvaluatorsResponse, MoveEvaluationRunRequest, MoveEvaluationRunResponse, RescoreEvaluationRunRequest, RescoreEvaluationRunResponse, SetEvaluationRunBaselineRequest, SetEvaluationRunBaselineResponse, SetEvaluationWorldViewerRequest, SetEvaluationWorldViewerResponse, UnarchiveEvaluationRequest, UnarchiveEvaluationResponse, UpdateEvaluationSuiteRequest, UpdateEvaluationSuiteResponse, UpdateOnlineEvaluatorRequest, UpdateOnlineEvaluatorResponse
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -159,6 +159,29 @@ class EvaluationServiceClientSync(ConnectClientSync):
             timeout_ms=timeout_ms,
             use_get=use_get,
         )
+    def set_evaluation_world_viewer(
+        self,
+        request: SetEvaluationWorldViewerRequest,
+        *,
+        headers: Headers | Mapping[str, str] | None = None,
+        timeout_ms: int | None = None,
+    ) -> SetEvaluationWorldViewerResponse:
+        """
+        Sets or clears an evaluation's world viewer. The rest of an evaluation is
+        immutable; the world viewer only changes how the dashboard presents it.
+        """
+        return self.execute_unary(
+            request=request,
+            method=MethodInfo(
+                name="SetEvaluationWorldViewer",
+                service_name="chalk.evaluation.v1.EvaluationService",
+                input=SetEvaluationWorldViewerRequest,
+                output=SetEvaluationWorldViewerResponse,
+                idempotency_level=IdempotencyLevel.IDEMPOTENT,
+            ),
+            headers=headers,
+            timeout_ms=timeout_ms,
+        )
     def archive_evaluation(
         self,
         request: ArchiveEvaluationRequest,
@@ -239,6 +262,25 @@ class EvaluationServiceClientSync(ConnectClientSync):
                 input=RescoreEvaluationRunRequest,
                 output=RescoreEvaluationRunResponse,
                 idempotency_level=IdempotencyLevel.UNKNOWN,
+            ),
+            headers=headers,
+            timeout_ms=timeout_ms,
+        )
+    def cancel_evaluation_run(
+        self,
+        request: CancelEvaluationRunRequest,
+        *,
+        headers: Headers | Mapping[str, str] | None = None,
+        timeout_ms: int | None = None,
+    ) -> CancelEvaluationRunResponse:
+        return self.execute_unary(
+            request=request,
+            method=MethodInfo(
+                name="CancelEvaluationRun",
+                service_name="chalk.evaluation.v1.EvaluationService",
+                input=CancelEvaluationRunRequest,
+                output=CancelEvaluationRunResponse,
+                idempotency_level=IdempotencyLevel.IDEMPOTENT,
             ),
             headers=headers,
             timeout_ms=timeout_ms,
@@ -378,6 +420,48 @@ class EvaluationServiceClientSync(ConnectClientSync):
             timeout_ms=timeout_ms,
             use_get=use_get,
         )
+    def list_online_evaluator_results(
+        self,
+        request: ListOnlineEvaluatorResultsRequest,
+        *,
+        headers: Headers | Mapping[str, str] | None = None,
+        timeout_ms: int | None = None,
+        use_get: bool = False,
+    ) -> ListOnlineEvaluatorResultsResponse:
+        return self.execute_unary(
+            request=request,
+            method=MethodInfo(
+                name="ListOnlineEvaluatorResults",
+                service_name="chalk.evaluation.v1.EvaluationService",
+                input=ListOnlineEvaluatorResultsRequest,
+                output=ListOnlineEvaluatorResultsResponse,
+                idempotency_level=IdempotencyLevel.NO_SIDE_EFFECTS,
+            ),
+            headers=headers,
+            timeout_ms=timeout_ms,
+            use_get=use_get,
+        )
+    def get_online_evaluator_score_time_series(
+        self,
+        request: GetOnlineEvaluatorScoreTimeSeriesRequest,
+        *,
+        headers: Headers | Mapping[str, str] | None = None,
+        timeout_ms: int | None = None,
+        use_get: bool = False,
+    ) -> GetOnlineEvaluatorScoreTimeSeriesResponse:
+        return self.execute_unary(
+            request=request,
+            method=MethodInfo(
+                name="GetOnlineEvaluatorScoreTimeSeries",
+                service_name="chalk.evaluation.v1.EvaluationService",
+                input=GetOnlineEvaluatorScoreTimeSeriesRequest,
+                output=GetOnlineEvaluatorScoreTimeSeriesResponse,
+                idempotency_level=IdempotencyLevel.NO_SIDE_EFFECTS,
+            ),
+            headers=headers,
+            timeout_ms=timeout_ms,
+            use_get=use_get,
+        )
     def list_online_evaluators(
         self,
         request: ListOnlineEvaluatorsRequest,
@@ -432,6 +516,29 @@ class EvaluationServiceClientSync(ConnectClientSync):
                 service_name="chalk.evaluation.v1.EvaluationService",
                 input=DeleteOnlineEvaluatorRequest,
                 output=DeleteOnlineEvaluatorResponse,
+                idempotency_level=IdempotencyLevel.IDEMPOTENT,
+            ),
+            headers=headers,
+            timeout_ms=timeout_ms,
+        )
+    def insert_trajectory_trace(
+        self,
+        request: InsertTrajectoryTraceRequest,
+        *,
+        headers: Headers | Mapping[str, str] | None = None,
+        timeout_ms: int | None = None,
+    ) -> InsertTrajectoryTraceResponse:
+        """
+        Insert a pre-recorded trajectory as trace spans in a session, typically from an
+        evaluation task that replays a recorded agent run for scoring.
+        """
+        return self.execute_unary(
+            request=request,
+            method=MethodInfo(
+                name="InsertTrajectoryTrace",
+                service_name="chalk.evaluation.v1.EvaluationService",
+                input=InsertTrajectoryTraceRequest,
+                output=InsertTrajectoryTraceResponse,
                 idempotency_level=IdempotencyLevel.IDEMPOTENT,
             ),
             headers=headers,

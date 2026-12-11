@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 from connectrpc.client import ConnectClientSync
 from connectrpc.method import IdempotencyLevel, MethodInfo
 
-from .model_route_pb import CreateModelRouteRequest, CreateModelRouteResponse, DeleteModelRouteRequest, DeleteModelRouteResponse, GetRouteJudgeDefaultsRequest, GetRouteJudgeDefaultsResponse, ListModelRoutesRequest, ListModelRoutesResponse, UpdateModelRouteRequest, UpdateModelRouteResponse, ValidateRouteJudgeBackendRequest, ValidateRouteJudgeBackendResponse
+from .model_route_pb import CreateModelRouteRequest, CreateModelRouteResponse, DeleteModelRouteRequest, DeleteModelRouteResponse, GetModelRouteRequest, GetModelRouteResponse, GetRouteJudgeDefaultsRequest, GetRouteJudgeDefaultsResponse, ListModelRoutesRequest, ListModelRoutesResponse, UpdateModelRouteRequest, UpdateModelRouteResponse, ValidateRouteJudgeBackendRequest, ValidateRouteJudgeBackendResponse
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -27,6 +27,25 @@ class ModelRouteServiceClientSync(ConnectClientSync):
     model id. connection_id is a soft reference (no FK); resolution status is
     reported per route as a diagnostic.
     """
+    def get_model_route(
+        self,
+        request: GetModelRouteRequest,
+        *,
+        headers: Headers | Mapping[str, str] | None = None,
+        timeout_ms: int | None = None,
+    ) -> GetModelRouteResponse:
+        return self.execute_unary(
+            request=request,
+            method=MethodInfo(
+                name="GetModelRoute",
+                service_name="chalk.router.v1.ModelRouteService",
+                input=GetModelRouteRequest,
+                output=GetModelRouteResponse,
+                idempotency_level=IdempotencyLevel.UNKNOWN,
+            ),
+            headers=headers,
+            timeout_ms=timeout_ms,
+        )
     def get_route_judge_defaults(
         self,
         request: GetRouteJudgeDefaultsRequest,

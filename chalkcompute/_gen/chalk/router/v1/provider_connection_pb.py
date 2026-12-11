@@ -14,6 +14,7 @@ from protobuf.wkt.google.protobuf import duration_pb, field_mask_pb, struct_pb, 
 
 from ...auth.v1 import permissions_pb
 from ...flags.v1 import flags_pb
+from ...utils.v1 import sensitive_pb
 
 if TYPE_CHECKING:
     from protobuf import DescFile, Oneof
@@ -63,7 +64,7 @@ class ConnectionState(Message[_ConnectionStateFields]):
         unreadable: bool
         healthy: bool
 
-_ProviderConnectionFields: TypeAlias = Literal["id", "name", "provider_kind", "base_url", "prefix", "exposure", "routing_enabled", "state", "created_at", "updated_at", "declared_capabilities", "archived_at"]
+_ProviderConnectionFields: TypeAlias = Literal["id", "name", "provider_kind", "base_url", "prefix", "exposure", "routing_enabled", "state", "created_at", "updated_at", "declared_capabilities", "archived_at", "archived_by"]
 
 class ProviderConnection(Message[_ProviderConnectionFields]):
     """
@@ -123,9 +124,13 @@ class ProviderConnection(Message[_ProviderConnectionFields]):
             ```proto
             optional google.protobuf.Timestamp archived_at = 12;
             ```
+        archived_by:
+            ```proto
+            optional string archived_by = 13;
+            ```
     """
 
-    __slots__ = ("id", "name", "provider_kind", "base_url", "prefix", "exposure", "routing_enabled", "state", "created_at", "updated_at", "declared_capabilities", "archived_at")
+    __slots__ = ("id", "name", "provider_kind", "base_url", "prefix", "exposure", "routing_enabled", "state", "created_at", "updated_at", "declared_capabilities", "archived_at", "archived_by")
 
     if TYPE_CHECKING:
 
@@ -144,6 +149,7 @@ class ProviderConnection(Message[_ProviderConnectionFields]):
             updated_at: Timestamp | None = None,
             declared_capabilities: Struct | None = None,
             archived_at: Timestamp | None = None,
+            archived_by: str | None = None,
         ) -> None:
             pass
 
@@ -159,6 +165,7 @@ class ProviderConnection(Message[_ProviderConnectionFields]):
         updated_at: Timestamp | None
         declared_capabilities: Struct | None
         archived_at: Timestamp | None
+        archived_by: str
 
 _ProviderConnectionDraftFields: TypeAlias = Literal["provider_kind", "base_url", "prefix", "exposure", "api_key"]
 
@@ -211,6 +218,64 @@ class ProviderConnectionDraft(Message[_ProviderConnectionDraftFields]):
         prefix: str
         exposure: ExposurePolicy
         api_key: str
+
+_GetProviderConnectionRequestFields: TypeAlias = Literal["id"]
+
+class GetProviderConnectionRequest(Message[_GetProviderConnectionRequestFields]):
+    """
+    Fetch one resource by ID, including archived resources.
+
+    ```proto
+    message chalk.router.v1.GetProviderConnectionRequest
+    ```
+
+    Attributes:
+        id:
+            ```proto
+            string id = 1;
+            ```
+    """
+
+    __slots__ = ("id",)
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            id: str = "",
+        ) -> None:
+            pass
+
+        id: str
+
+_GetProviderConnectionResponseFields: TypeAlias = Literal["connection"]
+
+class GetProviderConnectionResponse(Message[_GetProviderConnectionResponseFields]):
+    """
+    ```proto
+    message chalk.router.v1.GetProviderConnectionResponse
+    ```
+
+    Attributes:
+        connection:
+            ```proto
+            optional chalk.router.v1.ProviderConnection connection = 1;
+            ```
+    """
+
+    __slots__ = ("connection",)
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            connection: ProviderConnection | None = None,
+        ) -> None:
+            pass
+
+        connection: ProviderConnection | None
 
 _ListProviderConnectionsRequestFields: TypeAlias = Literal["limit", "cursor", "include_archived"]
 
@@ -854,10 +919,11 @@ class ExposurePolicy(Enum):
 
 
 _DESC = file_desc(
-    b'\n)chalk/router/v1/provider_connection.proto\x12\x0fchalk.router.v1\x1a\x1fchalk/auth/v1/permissions.proto\x1a\x1achalk/flags/v1/flags.proto\x1a\x1egoogle/protobuf/duration.proto\x1a google/protobuf/field_mask.proto\x1a\x1cgoogle/protobuf/struct.proto\x1a\x1fgoogle/protobuf/timestamp.proto"|\n\x0fConnectionState\x12\x1e\n\nconfigured\x18\x01 \x01(\x08R\nconfigured\x12\x1e\n\nunreadable\x18\x02 \x01(\x08R\nunreadable\x12\x1d\n\x07healthy\x18\x03 \x01(\x08H\x00R\x07healthy\x88\x01\x01B\n\n\x08_healthy"\xd1\x04\n\x12ProviderConnection\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n\x04name\x18\x02 \x01(\tR\x04name\x12#\n\rprovider_kind\x18\x03 \x01(\tR\x0cproviderKind\x12\x1e\n\x08base_url\x18\x04 \x01(\tH\x00R\x07baseUrl\x88\x01\x01\x12\x1b\n\x06prefix\x18\x05 \x01(\tH\x01R\x06prefix\x88\x01\x01\x12;\n\x08exposure\x18\x06 \x01(\x0e2\x1f.chalk.router.v1.ExposurePolicyR\x08exposure\x12\'\n\x0frouting_enabled\x18\x07 \x01(\x08R\x0eroutingEnabled\x126\n\x05state\x18\x08 \x01(\x0b2 .chalk.router.v1.ConnectionStateR\x05state\x129\n\ncreated_at\x18\t \x01(\x0b2\x1a.google.protobuf.TimestampR\tcreatedAt\x129\n\nupdated_at\x18\n \x01(\x0b2\x1a.google.protobuf.TimestampR\tupdatedAt\x12L\n\x15declared_capabilities\x18\x0b \x01(\x0b2\x17.google.protobuf.StructR\x14declaredCapabilities\x12;\n\x0barchived_at\x18\x0c \x01(\x0b2\x1a.google.protobuf.TimestampR\narchivedAtB\x0b\n\t_base_urlB\t\n\x07_prefix"\xe9\x01\n\x17ProviderConnectionDraft\x12#\n\rprovider_kind\x18\x01 \x01(\tR\x0cproviderKind\x12\x1e\n\x08base_url\x18\x02 \x01(\tH\x00R\x07baseUrl\x88\x01\x01\x12\x1b\n\x06prefix\x18\x03 \x01(\tH\x01R\x06prefix\x88\x01\x01\x12;\n\x08exposure\x18\x04 \x01(\x0e2\x1f.chalk.router.v1.ExposurePolicyR\x08exposure\x12\x17\n\x07api_key\x18\x05 \x01(\tR\x06apiKeyB\x0b\n\t_base_urlB\t\n\x07_prefix"\xb2\x01\n\x1eListProviderConnectionsRequest\x12\x19\n\x05limit\x18\x01 \x01(\x05H\x00R\x05limit\x88\x01\x01\x12\x1b\n\x06cursor\x18\x02 \x01(\tH\x01R\x06cursor\x88\x01\x01\x12.\n\x10include_archived\x18\x03 \x01(\x08H\x02R\x0fincludeArchived\x88\x01\x01B\x08\n\x06_limitB\t\n\x07_cursorB\x13\n\x11_include_archived"\x9e\x01\n\x1fListProviderConnectionsResponse\x12E\n\x0bconnections\x18\x01 \x03(\x0b2#.chalk.router.v1.ProviderConnectionR\x0bconnections\x12$\n\x0bnext_cursor\x18\x02 \x01(\tH\x00R\nnextCursor\x88\x01\x01B\x0e\n\x0c_next_cursor"\xcf\x01\n\x17ProviderConnectionModel\x12&\n\x0fpublic_model_id\x18\x01 \x01(\tR\rpublicModelId\x12*\n\x11upstream_model_id\x18\x02 \x01(\tR\x0fupstreamModelId\x12#\n\rconnection_id\x18\x03 \x01(\tR\x0cconnectionId\x12;\n\x0ccapabilities\x18\x04 \x01(\x0b2\x17.google.protobuf.StructR\x0ccapabilities"L\n#ListProviderConnectionModelsFilters\x12%\n\x0econnection_ids\x18\x01 \x03(\tR\rconnectionIds"u\n#ListProviderConnectionModelsRequest\x12N\n\x07filters\x18\x01 \x01(\x0b24.chalk.router.v1.ListProviderConnectionModelsFiltersR\x07filters"h\n$ListProviderConnectionModelsResponse\x12@\n\x06models\x18\x01 \x03(\x0b2(.chalk.router.v1.ProviderConnectionModelR\x06models"\xfc\x02\n\x1fCreateProviderConnectionRequest\x12\x12\n\x04name\x18\x01 \x01(\tR\x04name\x12#\n\rprovider_kind\x18\x02 \x01(\tR\x0cproviderKind\x12\x1e\n\x08base_url\x18\x03 \x01(\tH\x00R\x07baseUrl\x88\x01\x01\x12\x1b\n\x06prefix\x18\x04 \x01(\tH\x01R\x06prefix\x88\x01\x01\x12;\n\x08exposure\x18\x05 \x01(\x0e2\x1f.chalk.router.v1.ExposurePolicyR\x08exposure\x12\'\n\x0frouting_enabled\x18\x06 \x01(\x08R\x0eroutingEnabled\x12\x17\n\x07api_key\x18\x07 \x01(\tR\x06apiKey\x12L\n\x15declared_capabilities\x18\x08 \x01(\x0b2\x17.google.protobuf.StructR\x14declaredCapabilitiesB\x0b\n\t_base_urlB\t\n\x07_prefix"g\n CreateProviderConnectionResponse\x12C\n\nconnection\x18\x01 \x01(\x0b2#.chalk.router.v1.ProviderConnectionR\nconnection"\xa3\x03\n!UpdateProviderConnectionOperation\x12\x17\n\x04name\x18\x01 \x01(\tH\x00R\x04name\x88\x01\x01\x12\x1e\n\x08base_url\x18\x02 \x01(\tH\x01R\x07baseUrl\x88\x01\x01\x12\x1b\n\x06prefix\x18\x03 \x01(\tH\x02R\x06prefix\x88\x01\x01\x12@\n\x08exposure\x18\x04 \x01(\x0e2\x1f.chalk.router.v1.ExposurePolicyH\x03R\x08exposure\x88\x01\x01\x12,\n\x0frouting_enabled\x18\x05 \x01(\x08H\x04R\x0eroutingEnabled\x88\x01\x01\x12\x1c\n\x07api_key\x18\x06 \x01(\tH\x05R\x06apiKey\x88\x01\x01\x12L\n\x15declared_capabilities\x18\x07 \x01(\x0b2\x17.google.protobuf.StructR\x14declaredCapabilitiesB\x07\n\x05_nameB\x0b\n\t_base_urlB\t\n\x07_prefixB\x0b\n\t_exposureB\x12\n\x10_routing_enabledB\n\n\x08_api_key"\xba\x01\n\x1fUpdateProviderConnectionRequest\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id\x12J\n\x06update\x18\x02 \x01(\x0b22.chalk.router.v1.UpdateProviderConnectionOperationR\x06update\x12;\n\x0bupdate_mask\x18\x03 \x01(\x0b2\x1a.google.protobuf.FieldMaskR\nupdateMask"g\n UpdateProviderConnectionResponse\x12C\n\nconnection\x18\x01 \x01(\x0b2#.chalk.router.v1.ProviderConnectionR\nconnection"1\n\x1fDeleteProviderConnectionRequest\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id"N\n DeleteProviderConnectionResponse\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id\x12\x1a\n\x08warnings\x18\x02 \x03(\tR\x08warnings"\x83\x01\n\x1cSavedProviderConnectionDraft\x12#\n\rconnection_id\x18\x01 \x01(\tR\x0cconnectionId\x12>\n\x05draft\x18\x02 \x01(\x0b2(.chalk.router.v1.ProviderConnectionDraftR\x05draft"\xe4\x01\n\x1dTestProviderConnectionRequest\x12%\n\rconnection_id\x18\x01 \x01(\tH\x00R\x0cconnectionId\x12@\n\x05draft\x18\x02 \x01(\x0b2(.chalk.router.v1.ProviderConnectionDraftH\x00R\x05draft\x12P\n\x0bsaved_draft\x18\x03 \x01(\x0b2-.chalk.router.v1.SavedProviderConnectionDraftH\x00R\nsavedDraftB\x08\n\x06target"\xe3\x01\n\x1eTestProviderConnectionResponse\x12\x0e\n\x02ok\x18\x01 \x01(\x08R\x02ok\x12\x19\n\x05error\x18\x02 \x01(\tH\x00R\x05error\x88\x01\x01\x120\n\x11discovered_models\x18\x03 \x01(\rH\x01R\x10discoveredModels\x88\x01\x01\x128\n\x07latency\x18\x04 \x01(\x0b2\x19.google.protobuf.DurationH\x02R\x07latency\x88\x01\x01B\x08\n\x06_errorB\x14\n\x12_discovered_modelsB\n\n\x08_latency*\x8a\x01\n\x0eExposurePolicy\x12\x1f\n\x1bEXPOSURE_POLICY_UNSPECIFIED\x10\x00\x12\x1b\n\x17EXPOSURE_POLICY_DYNAMIC\x10\x01\x12\x1c\n\x18EXPOSURE_POLICY_UNLISTED\x10\x02\x12\x1c\n\x18EXPOSURE_POLICY_EXPLICIT\x10\x032\x8a\x07\n\x19ProviderConnectionService\x12\x84\x01\n\x17ListProviderConnections\x12/.chalk.router.v1.ListProviderConnectionsRequest\x1a0.chalk.router.v1.ListProviderConnectionsResponse"\x06\x90\x02\x01\x80}\x02\x12\x93\x01\n\x1cListProviderConnectionModels\x124.chalk.router.v1.ListProviderConnectionModelsRequest\x1a5.chalk.router.v1.ListProviderConnectionModelsResponse"\x06\x90\x02\x01\x80}\x02\x12\xc1\x01\n\x18CreateProviderConnection\x120.chalk.router.v1.CreateProviderConnectionRequest\x1a1.chalk.router.v1.CreateProviderConnectionResponse"@\x80}\x02\x92\xd3\x0e9\n\x0erouter_enabled\x12\'Enables LLM Gateway routing management.\x12\x84\x01\n\x18UpdateProviderConnection\x120.chalk.router.v1.UpdateProviderConnectionRequest\x1a1.chalk.router.v1.UpdateProviderConnectionResponse"\x03\x80}\x02\x12\x84\x01\n\x18DeleteProviderConnection\x120.chalk.router.v1.DeleteProviderConnectionRequest\x1a1.chalk.router.v1.DeleteProviderConnectionResponse"\x03\x80}\x02\x12~\n\x16TestProviderConnection\x12..chalk.router.v1.TestProviderConnectionRequest\x1a/.chalk.router.v1.TestProviderConnectionResponse"\x03\x80}\x02B\xa0\x01\n\x13com.chalk.router.v1B\x17ProviderConnectionProtoP\x01Z\x12router/v1;routerv1\xa2\x02\x03CRX\xaa\x02\x0fChalk.Router.V1\xca\x02\x0fChalk\\Router\\V1\xe2\x02\x1bChalk\\Router\\V1\\GPBMetadata\xea\x02\x11Chalk::Router::V1b\x06proto3',
+    b'\n)chalk/router/v1/provider_connection.proto\x12\x0fchalk.router.v1\x1a\x1fchalk/auth/v1/permissions.proto\x1a\x1achalk/flags/v1/flags.proto\x1a\x1echalk/utils/v1/sensitive.proto\x1a\x1egoogle/protobuf/duration.proto\x1a google/protobuf/field_mask.proto\x1a\x1cgoogle/protobuf/struct.proto\x1a\x1fgoogle/protobuf/timestamp.proto"|\n\x0fConnectionState\x12\x1e\n\nconfigured\x18\x01 \x01(\x08R\nconfigured\x12\x1e\n\nunreadable\x18\x02 \x01(\x08R\nunreadable\x12\x1d\n\x07healthy\x18\x03 \x01(\x08H\x00R\x07healthy\x88\x01\x01B\n\n\x08_healthy"\x87\x05\n\x12ProviderConnection\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n\x04name\x18\x02 \x01(\tR\x04name\x12#\n\rprovider_kind\x18\x03 \x01(\tR\x0cproviderKind\x12\x1e\n\x08base_url\x18\x04 \x01(\tH\x00R\x07baseUrl\x88\x01\x01\x12\x1b\n\x06prefix\x18\x05 \x01(\tH\x01R\x06prefix\x88\x01\x01\x12;\n\x08exposure\x18\x06 \x01(\x0e2\x1f.chalk.router.v1.ExposurePolicyR\x08exposure\x12\'\n\x0frouting_enabled\x18\x07 \x01(\x08R\x0eroutingEnabled\x126\n\x05state\x18\x08 \x01(\x0b2 .chalk.router.v1.ConnectionStateR\x05state\x129\n\ncreated_at\x18\t \x01(\x0b2\x1a.google.protobuf.TimestampR\tcreatedAt\x129\n\nupdated_at\x18\n \x01(\x0b2\x1a.google.protobuf.TimestampR\tupdatedAt\x12L\n\x15declared_capabilities\x18\x0b \x01(\x0b2\x17.google.protobuf.StructR\x14declaredCapabilities\x12;\n\x0barchived_at\x18\x0c \x01(\x0b2\x1a.google.protobuf.TimestampR\narchivedAt\x12$\n\x0barchived_by\x18\r \x01(\tH\x02R\narchivedBy\x88\x01\x01B\x0b\n\t_base_urlB\t\n\x07_prefixB\x0e\n\x0c_archived_by"\xef\x01\n\x17ProviderConnectionDraft\x12#\n\rprovider_kind\x18\x01 \x01(\tR\x0cproviderKind\x12\x1e\n\x08base_url\x18\x02 \x01(\tH\x00R\x07baseUrl\x88\x01\x01\x12\x1b\n\x06prefix\x18\x03 \x01(\tH\x01R\x06prefix\x88\x01\x01\x12;\n\x08exposure\x18\x04 \x01(\x0e2\x1f.chalk.router.v1.ExposurePolicyR\x08exposure\x12\x1d\n\x07api_key\x18\x05 \x01(\tR\x06apiKeyB\x04\xd8\xa1\'\x01B\x0b\n\t_base_urlB\t\n\x07_prefix".\n\x1cGetProviderConnectionRequest\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id"d\n\x1dGetProviderConnectionResponse\x12C\n\nconnection\x18\x01 \x01(\x0b2#.chalk.router.v1.ProviderConnectionR\nconnection"\xb2\x01\n\x1eListProviderConnectionsRequest\x12\x19\n\x05limit\x18\x01 \x01(\x05H\x00R\x05limit\x88\x01\x01\x12\x1b\n\x06cursor\x18\x02 \x01(\tH\x01R\x06cursor\x88\x01\x01\x12.\n\x10include_archived\x18\x03 \x01(\x08H\x02R\x0fincludeArchived\x88\x01\x01B\x08\n\x06_limitB\t\n\x07_cursorB\x13\n\x11_include_archived"\x9e\x01\n\x1fListProviderConnectionsResponse\x12E\n\x0bconnections\x18\x01 \x03(\x0b2#.chalk.router.v1.ProviderConnectionR\x0bconnections\x12$\n\x0bnext_cursor\x18\x02 \x01(\tH\x00R\nnextCursor\x88\x01\x01B\x0e\n\x0c_next_cursor"\xcf\x01\n\x17ProviderConnectionModel\x12&\n\x0fpublic_model_id\x18\x01 \x01(\tR\rpublicModelId\x12*\n\x11upstream_model_id\x18\x02 \x01(\tR\x0fupstreamModelId\x12#\n\rconnection_id\x18\x03 \x01(\tR\x0cconnectionId\x12;\n\x0ccapabilities\x18\x04 \x01(\x0b2\x17.google.protobuf.StructR\x0ccapabilities"L\n#ListProviderConnectionModelsFilters\x12%\n\x0econnection_ids\x18\x01 \x03(\tR\rconnectionIds"u\n#ListProviderConnectionModelsRequest\x12N\n\x07filters\x18\x01 \x01(\x0b24.chalk.router.v1.ListProviderConnectionModelsFiltersR\x07filters"h\n$ListProviderConnectionModelsResponse\x12@\n\x06models\x18\x01 \x03(\x0b2(.chalk.router.v1.ProviderConnectionModelR\x06models"\x82\x03\n\x1fCreateProviderConnectionRequest\x12\x12\n\x04name\x18\x01 \x01(\tR\x04name\x12#\n\rprovider_kind\x18\x02 \x01(\tR\x0cproviderKind\x12\x1e\n\x08base_url\x18\x03 \x01(\tH\x00R\x07baseUrl\x88\x01\x01\x12\x1b\n\x06prefix\x18\x04 \x01(\tH\x01R\x06prefix\x88\x01\x01\x12;\n\x08exposure\x18\x05 \x01(\x0e2\x1f.chalk.router.v1.ExposurePolicyR\x08exposure\x12\'\n\x0frouting_enabled\x18\x06 \x01(\x08R\x0eroutingEnabled\x12\x1d\n\x07api_key\x18\x07 \x01(\tR\x06apiKeyB\x04\xd8\xa1\'\x01\x12L\n\x15declared_capabilities\x18\x08 \x01(\x0b2\x17.google.protobuf.StructR\x14declaredCapabilitiesB\x0b\n\t_base_urlB\t\n\x07_prefix"g\n CreateProviderConnectionResponse\x12C\n\nconnection\x18\x01 \x01(\x0b2#.chalk.router.v1.ProviderConnectionR\nconnection"\xa9\x03\n!UpdateProviderConnectionOperation\x12\x17\n\x04name\x18\x01 \x01(\tH\x00R\x04name\x88\x01\x01\x12\x1e\n\x08base_url\x18\x02 \x01(\tH\x01R\x07baseUrl\x88\x01\x01\x12\x1b\n\x06prefix\x18\x03 \x01(\tH\x02R\x06prefix\x88\x01\x01\x12@\n\x08exposure\x18\x04 \x01(\x0e2\x1f.chalk.router.v1.ExposurePolicyH\x03R\x08exposure\x88\x01\x01\x12,\n\x0frouting_enabled\x18\x05 \x01(\x08H\x04R\x0eroutingEnabled\x88\x01\x01\x12"\n\x07api_key\x18\x06 \x01(\tH\x05R\x06apiKeyB\x04\xd8\xa1\'\x01\x88\x01\x01\x12L\n\x15declared_capabilities\x18\x07 \x01(\x0b2\x17.google.protobuf.StructR\x14declaredCapabilitiesB\x07\n\x05_nameB\x0b\n\t_base_urlB\t\n\x07_prefixB\x0b\n\t_exposureB\x12\n\x10_routing_enabledB\n\n\x08_api_key"\xba\x01\n\x1fUpdateProviderConnectionRequest\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id\x12J\n\x06update\x18\x02 \x01(\x0b22.chalk.router.v1.UpdateProviderConnectionOperationR\x06update\x12;\n\x0bupdate_mask\x18\x03 \x01(\x0b2\x1a.google.protobuf.FieldMaskR\nupdateMask"g\n UpdateProviderConnectionResponse\x12C\n\nconnection\x18\x01 \x01(\x0b2#.chalk.router.v1.ProviderConnectionR\nconnection"1\n\x1fDeleteProviderConnectionRequest\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id"N\n DeleteProviderConnectionResponse\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id\x12\x1a\n\x08warnings\x18\x02 \x03(\tR\x08warnings"\x83\x01\n\x1cSavedProviderConnectionDraft\x12#\n\rconnection_id\x18\x01 \x01(\tR\x0cconnectionId\x12>\n\x05draft\x18\x02 \x01(\x0b2(.chalk.router.v1.ProviderConnectionDraftR\x05draft"\xe4\x01\n\x1dTestProviderConnectionRequest\x12%\n\rconnection_id\x18\x01 \x01(\tH\x00R\x0cconnectionId\x12@\n\x05draft\x18\x02 \x01(\x0b2(.chalk.router.v1.ProviderConnectionDraftH\x00R\x05draft\x12P\n\x0bsaved_draft\x18\x03 \x01(\x0b2-.chalk.router.v1.SavedProviderConnectionDraftH\x00R\nsavedDraftB\x08\n\x06target"\xe3\x01\n\x1eTestProviderConnectionResponse\x12\x0e\n\x02ok\x18\x01 \x01(\x08R\x02ok\x12\x19\n\x05error\x18\x02 \x01(\tH\x00R\x05error\x88\x01\x01\x120\n\x11discovered_models\x18\x03 \x01(\rH\x01R\x10discoveredModels\x88\x01\x01\x128\n\x07latency\x18\x04 \x01(\x0b2\x19.google.protobuf.DurationH\x02R\x07latency\x88\x01\x01B\x08\n\x06_errorB\x14\n\x12_discovered_modelsB\n\n\x08_latency*\x8a\x01\n\x0eExposurePolicy\x12\x1f\n\x1bEXPOSURE_POLICY_UNSPECIFIED\x10\x00\x12\x1b\n\x17EXPOSURE_POLICY_DYNAMIC\x10\x01\x12\x1c\n\x18EXPOSURE_POLICY_UNLISTED\x10\x02\x12\x1c\n\x18EXPOSURE_POLICY_EXPLICIT\x10\x032\x87\x08\n\x19ProviderConnectionService\x12{\n\x15GetProviderConnection\x12-.chalk.router.v1.GetProviderConnectionRequest\x1a..chalk.router.v1.GetProviderConnectionResponse"\x03\x80}K\x12\x84\x01\n\x17ListProviderConnections\x12/.chalk.router.v1.ListProviderConnectionsRequest\x1a0.chalk.router.v1.ListProviderConnectionsResponse"\x06\x90\x02\x01\x80}K\x12\x93\x01\n\x1cListProviderConnectionModels\x124.chalk.router.v1.ListProviderConnectionModelsRequest\x1a5.chalk.router.v1.ListProviderConnectionModelsResponse"\x06\x90\x02\x01\x80}K\x12\xc1\x01\n\x18CreateProviderConnection\x120.chalk.router.v1.CreateProviderConnectionRequest\x1a1.chalk.router.v1.CreateProviderConnectionResponse"@\x80}L\x92\xd3\x0e9\n\x0erouter_enabled\x12\'Enables LLM Gateway routing management.\x12\x84\x01\n\x18UpdateProviderConnection\x120.chalk.router.v1.UpdateProviderConnectionRequest\x1a1.chalk.router.v1.UpdateProviderConnectionResponse"\x03\x80}L\x12\x84\x01\n\x18DeleteProviderConnection\x120.chalk.router.v1.DeleteProviderConnectionRequest\x1a1.chalk.router.v1.DeleteProviderConnectionResponse"\x03\x80}L\x12~\n\x16TestProviderConnection\x12..chalk.router.v1.TestProviderConnectionRequest\x1a/.chalk.router.v1.TestProviderConnectionResponse"\x03\x80}LB\xa0\x01\n\x13com.chalk.router.v1B\x17ProviderConnectionProtoP\x01Z\x12router/v1;routerv1\xa2\x02\x03CRX\xaa\x02\x0fChalk.Router.V1\xca\x02\x0fChalk\\Router\\V1\xe2\x02\x1bChalk\\Router\\V1\\GPBMetadata\xea\x02\x11Chalk::Router::V1b\x06proto3',
     [
         permissions_pb.desc(),
         flags_pb.desc(),
+        sensitive_pb.desc(),
         duration_pb.desc(),
         field_mask_pb.desc(),
         struct_pb.desc(),
@@ -867,6 +933,8 @@ _DESC = file_desc(
         "ConnectionState": ConnectionState,
         "ProviderConnection": ProviderConnection,
         "ProviderConnectionDraft": ProviderConnectionDraft,
+        "GetProviderConnectionRequest": GetProviderConnectionRequest,
+        "GetProviderConnectionResponse": GetProviderConnectionResponse,
         "ListProviderConnectionsRequest": ListProviderConnectionsRequest,
         "ListProviderConnectionsResponse": ListProviderConnectionsResponse,
         "ProviderConnectionModel": ProviderConnectionModel,

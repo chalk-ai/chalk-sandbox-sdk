@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 from connectrpc.client import ConnectClientSync
 from connectrpc.method import IdempotencyLevel, MethodInfo
 
-from .snapshot_service_pb import CreateSandboxSnapshotRequest, CreateSandboxSnapshotResponse, DeleteSandboxSnapshotRequest, DeleteSandboxSnapshotResponse, GetSandboxSnapshotRequest, GetSandboxSnapshotResponse, GetSnapshotStoreCredentialsRequest, GetSnapshotStoreCredentialsResponse, ListSandboxSnapshotsRequest, ListSandboxSnapshotsResponse, StartSandboxSnapshotRequest, StartSandboxSnapshotResponse
+from .snapshot_service_pb import CreateSandboxSnapshotRequest, CreateSandboxSnapshotResponse, DeleteSandboxSnapshotBlobRequest, DeleteSandboxSnapshotBlobResponse, DeleteSandboxSnapshotRequest, DeleteSandboxSnapshotResponse, GetSandboxSnapshotRequest, GetSandboxSnapshotResponse, GetSnapshotStoreCredentialsRequest, GetSnapshotStoreCredentialsResponse, ListSandboxSnapshotsRequest, ListSandboxSnapshotsResponse, StartSandboxSnapshotRequest, StartSandboxSnapshotResponse
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -52,6 +52,9 @@ class SandboxSnapshotServiceClientSync(ConnectClientSync):
         headers: Headers | Mapping[str, str] | None = None,
         timeout_ms: int | None = None,
     ) -> CreateSandboxSnapshotResponse:
+        """
+        Use StartSandboxSnapshot and poll GetSandboxSnapshot for completion.
+        """
         return self.execute_unary(
             request=request,
             method=MethodInfo(
@@ -117,6 +120,30 @@ class SandboxSnapshotServiceClientSync(ConnectClientSync):
                 input=DeleteSandboxSnapshotRequest,
                 output=DeleteSandboxSnapshotResponse,
                 idempotency_level=IdempotencyLevel.UNKNOWN,
+            ),
+            headers=headers,
+            timeout_ms=timeout_ms,
+        )
+    def delete_sandbox_snapshot_blob(
+        self,
+        request: DeleteSandboxSnapshotBlobRequest,
+        *,
+        headers: Headers | Mapping[str, str] | None = None,
+        timeout_ms: int | None = None,
+    ) -> DeleteSandboxSnapshotBlobResponse:
+        """
+        Internal RPC served by the dataplane API server. An already-empty prefix
+        is a successful deletion. The caller must authenticate as the metadata API
+        server for the snapshot's environment.
+        """
+        return self.execute_unary(
+            request=request,
+            method=MethodInfo(
+                name="DeleteSandboxSnapshotBlob",
+                service_name="chalk.sandbox.v2.SandboxSnapshotService",
+                input=DeleteSandboxSnapshotBlobRequest,
+                output=DeleteSandboxSnapshotBlobResponse,
+                idempotency_level=IdempotencyLevel.IDEMPOTENT,
             ),
             headers=headers,
             timeout_ms=timeout_ms,

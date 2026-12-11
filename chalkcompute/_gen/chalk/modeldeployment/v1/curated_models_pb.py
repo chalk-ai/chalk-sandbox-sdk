@@ -20,12 +20,12 @@ from ...scalinggroup.v1 import service_pb as service_pb_
 if TYPE_CHECKING:
     from protobuf import DescFile
 
-    from ...container.v1.service_pb import ComputeClass, ResourceLimits
+    from ...container.v1.service_pb import ComputeClass, ExecutionTarget, ResourceLimits, Runtime
     from ...models.v1.model_artifact_pb import ModelArtifactSpec, ModelSignature
     from ...scalinggroup.v1.service_pb import ScalingGroupResponse, ScalingSpec
 
 
-_CuratedModelFields: TypeAlias = Literal["id", "display_name", "description", "model_family", "task", "model_image", "handler", "default_signature", "default_scaling", "default_resources"]
+_CuratedModelFields: TypeAlias = Literal["id", "display_name", "description", "model_family", "task", "model_image", "handler", "default_signature", "default_scaling", "default_resources", "hf_repo_id"]
 
 class CuratedModel(Message[_CuratedModelFields]):
     """
@@ -97,9 +97,16 @@ class CuratedModel(Message[_CuratedModelFields]):
             ```proto
             optional chalk.container.v1.ResourceLimits default_resources = 10;
             ```
+        hf_repo_id:
+            Hugging Face repository the served weights come from, e.g. "Qwen/Qwen3.6-35B-A3B".
+            DeployCuratedModel accepts it in place of id.
+
+            ```proto
+            string hf_repo_id = 11;
+            ```
     """
 
-    __slots__ = ("id", "display_name", "description", "model_family", "task", "model_image", "handler", "default_signature", "default_scaling", "default_resources")
+    __slots__ = ("id", "display_name", "description", "model_family", "task", "model_image", "handler", "default_signature", "default_scaling", "default_resources", "hf_repo_id")
 
     if TYPE_CHECKING:
 
@@ -116,6 +123,7 @@ class CuratedModel(Message[_CuratedModelFields]):
             default_signature: ModelSignature | None = None,
             default_scaling: ScalingSpec | None = None,
             default_resources: ResourceLimits | None = None,
+            hf_repo_id: str = "",
         ) -> None:
             pass
 
@@ -129,6 +137,7 @@ class CuratedModel(Message[_CuratedModelFields]):
         default_signature: ModelSignature | None
         default_scaling: ScalingSpec | None
         default_resources: ResourceLimits | None
+        hf_repo_id: str
 
 _ListCuratedModelsRequestFields: TypeAlias = NoReturn
 
@@ -176,7 +185,7 @@ class ListCuratedModelsResponse(Message[_ListCuratedModelsResponseFields]):
 
         models: list[CuratedModel]
 
-_DeployCuratedModelRequestFields: TypeAlias = Literal["curated_model_id", "scaling_group_name", "gpu", "min_replicas", "max_replicas", "target_cpu_utilization_percentage", "enable_thinking", "max_tokens", "compute_class"]
+_DeployCuratedModelRequestFields: TypeAlias = Literal["curated_model_id", "scaling_group_name", "gpu", "min_replicas", "max_replicas", "target_cpu_utilization_percentage", "enable_thinking", "max_tokens", "compute_class", "execution_target", "resources", "runtime"]
 
 class DeployCuratedModelRequest(Message[_DeployCuratedModelRequestFields]):
     """
@@ -186,7 +195,8 @@ class DeployCuratedModelRequest(Message[_DeployCuratedModelRequestFields]):
 
     Attributes:
         curated_model_id:
-            Must match a CuratedModel.id returned by ListCuratedModels.
+            A CuratedModel.id or CuratedModel.hf_repo_id returned by ListCuratedModels,
+            matched case-insensitively.
 
             ```proto
             string curated_model_id = 1;
@@ -198,9 +208,7 @@ class DeployCuratedModelRequest(Message[_DeployCuratedModelRequestFields]):
             string scaling_group_name = 2;
             ```
         gpu:
-            Optional GPU request, overrides the catalog default if set.
-            Same grammar as chalk.container.v1.ResourceLimits.gpu — "type:count",
-            "type" (count=1), or "count". Empty string means "no GPU".
+            Legacy GPU override. Prefer resources.gpu, which takes precedence when set.
 
             ```proto
             optional string gpu = 3;
@@ -242,9 +250,30 @@ class DeployCuratedModelRequest(Message[_DeployCuratedModelRequestFields]):
             ```proto
             optional chalk.container.v1.ComputeClass compute_class = 9;
             ```
+        execution_target:
+            Cluster placement for the new scaling group. Omitted or ENVIRONMENT uses the
+            environment's cluster; SERVERLESS selects serverless compute.
+
+            ```proto
+            optional chalk.container.v1.ExecutionTarget execution_target = 10;
+            ```
+        resources:
+            Per-replica limits. Each supplied field overrides the catalog default.
+            An empty or zero GPU request clears the catalog GPU.
+
+            ```proto
+            optional chalk.container.v1.ResourceLimits resources = 11;
+            ```
+        runtime:
+            Container runtime for the model's replicas. Copied to
+            ModelContainerSpec.runtime, which defines the values it accepts.
+
+            ```proto
+            chalk.container.v1.Runtime runtime = 12;
+            ```
     """
 
-    __slots__ = ("curated_model_id", "scaling_group_name", "gpu", "min_replicas", "max_replicas", "target_cpu_utilization_percentage", "enable_thinking", "max_tokens", "compute_class")
+    __slots__ = ("curated_model_id", "scaling_group_name", "gpu", "min_replicas", "max_replicas", "target_cpu_utilization_percentage", "enable_thinking", "max_tokens", "compute_class", "execution_target", "resources", "runtime")
 
     if TYPE_CHECKING:
 
@@ -260,6 +289,9 @@ class DeployCuratedModelRequest(Message[_DeployCuratedModelRequestFields]):
             enable_thinking: bool | None = None,
             max_tokens: int | None = None,
             compute_class: ComputeClass | None = None,
+            execution_target: ExecutionTarget | None = None,
+            resources: ResourceLimits | None = None,
+            runtime: Runtime | None = None,
         ) -> None:
             pass
 
@@ -272,6 +304,9 @@ class DeployCuratedModelRequest(Message[_DeployCuratedModelRequestFields]):
         enable_thinking: bool
         max_tokens: int
         compute_class: ComputeClass
+        execution_target: ExecutionTarget | None
+        resources: ResourceLimits | None
+        runtime: Runtime
 
 _DeployCuratedModelResponseFields: TypeAlias = Literal["model_artifact", "model_version", "scaling_group"]
 
@@ -448,7 +483,7 @@ class ServingAccelerator(Enum):
 
 
 _DESC = file_desc(
-    b'\n-chalk/modeldeployment/v1/curated_models.proto\x12\x18chalk.modeldeployment.v1\x1a\x1fchalk/auth/v1/permissions.proto\x1a chalk/container/v1/service.proto\x1a\x1achalk/flags/v1/flags.proto\x1a$chalk/models/v1/model_artifact.proto\x1a#chalk/scalinggroup/v1/service.proto"\xc1\x03\n\x0cCuratedModel\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id\x12!\n\x0cdisplay_name\x18\x02 \x01(\tR\x0bdisplayName\x12 \n\x0bdescription\x18\x03 \x01(\tR\x0bdescription\x12!\n\x0cmodel_family\x18\x04 \x01(\tR\x0bmodelFamily\x12\x12\n\x04task\x18\x05 \x01(\tR\x04task\x12\x1f\n\x0bmodel_image\x18\x06 \x01(\tR\nmodelImage\x12\x18\n\x07handler\x18\x07 \x01(\tR\x07handler\x12L\n\x11default_signature\x18\x08 \x01(\x0b2\x1f.chalk.models.v1.ModelSignatureR\x10defaultSignature\x12K\n\x0fdefault_scaling\x18\t \x01(\x0b2".chalk.scalinggroup.v1.ScalingSpecR\x0edefaultScaling\x12O\n\x11default_resources\x18\n \x01(\x0b2".chalk.container.v1.ResourceLimitsR\x10defaultResources"\x1a\n\x18ListCuratedModelsRequest"[\n\x19ListCuratedModelsResponse\x12>\n\x06models\x18\x01 \x03(\x0b2&.chalk.modeldeployment.v1.CuratedModelR\x06models"\xcd\x04\n\x19DeployCuratedModelRequest\x12(\n\x10curated_model_id\x18\x01 \x01(\tR\x0ecuratedModelId\x12,\n\x12scaling_group_name\x18\x02 \x01(\tR\x10scalingGroupName\x12\x15\n\x03gpu\x18\x03 \x01(\tH\x00R\x03gpu\x88\x01\x01\x12&\n\x0cmin_replicas\x18\x04 \x01(\x05H\x01R\x0bminReplicas\x88\x01\x01\x12&\n\x0cmax_replicas\x18\x05 \x01(\x05H\x02R\x0bmaxReplicas\x88\x01\x01\x12N\n!target_cpu_utilization_percentage\x18\x06 \x01(\x05H\x03R\x1etargetCpuUtilizationPercentage\x88\x01\x01\x12,\n\x0fenable_thinking\x18\x07 \x01(\x08H\x04R\x0eenableThinking\x88\x01\x01\x12"\n\nmax_tokens\x18\x08 \x01(\x05H\x05R\tmaxTokens\x88\x01\x01\x12J\n\rcompute_class\x18\t \x01(\x0e2 .chalk.container.v1.ComputeClassH\x06R\x0ccomputeClass\x88\x01\x01B\x06\n\x04_gpuB\x0f\n\r_min_replicasB\x0f\n\r_max_replicasB$\n"_target_cpu_utilization_percentageB\x12\n\x10_enable_thinkingB\r\n\x0b_max_tokensB\x10\n\x0e_compute_class"\xde\x01\n\x1aDeployCuratedModelResponse\x12I\n\x0emodel_artifact\x18\x01 \x01(\x0b2".chalk.models.v1.ModelArtifactSpecR\rmodelArtifact\x12#\n\rmodel_version\x18\x02 \x01(\x04R\x0cmodelVersion\x12P\n\rscaling_group\x18\x03 \x01(\x0b2+.chalk.scalinggroup.v1.ScalingGroupResponseR\x0cscalingGroup"\xb4\x01\n!ResolveServingRuntimeImageRequest\x12?\n\x06engine\x18\x01 \x01(\x0e2\'.chalk.modeldeployment.v1.ServingEngineR\x06engine\x12N\n\x0baccelerator\x18\x02 \x01(\x0e2,.chalk.modeldeployment.v1.ServingAcceleratorR\x0baccelerator"\xd2\x01\n"ResolveServingRuntimeImageResponse\x12\x1b\n\timage_ref\x18\x01 \x01(\tR\x08imageRef\x12?\n\x06engine\x18\x02 \x01(\x0e2\'.chalk.modeldeployment.v1.ServingEngineR\x06engine\x12N\n\x0baccelerator\x18\x03 \x01(\x0e2,.chalk.modeldeployment.v1.ServingAcceleratorR\x0baccelerator*c\n\rServingEngine\x12\x1e\n\x1aSERVING_ENGINE_UNSPECIFIED\x10\x00\x12\x17\n\x13SERVING_ENGINE_VLLM\x10\x01\x12\x19\n\x15SERVING_ENGINE_SGLANG\x10\x02*u\n\x12ServingAccelerator\x12#\n\x1fSERVING_ACCELERATOR_UNSPECIFIED\x10\x00\x12\x1c\n\x18SERVING_ACCELERATOR_CUDA\x10\x01\x12\x1c\n\x18SERVING_ACCELERATOR_ROCM\x10\x022\xd6\x03\n\x13CuratedModelService\x12\xdc\x01\n\x11ListCuratedModels\x122.chalk.modeldeployment.v1.ListCuratedModelsRequest\x1a3.chalk.modeldeployment.v1.ListCuratedModelsResponse"^\x80}4\x92}\x01\x0b\x92\xd3\x0eS\n\x16model_registry_enabled\x129This action is not enabled. Please contact Chalk Support.\x12\xdf\x01\n\x12DeployCuratedModel\x123.chalk.modeldeployment.v1.DeployCuratedModelRequest\x1a4.chalk.modeldeployment.v1.DeployCuratedModelResponse"^\x80}5\x92}\x01\x0c\x92\xd3\x0eS\n\x16model_registry_enabled\x129This action is not enabled. Please contact Chalk Support.2\x8d\x02\n\x15ServingRuntimeService\x12\xf3\x01\n\x1aResolveServingRuntimeImage\x12;.chalk.modeldeployment.v1.ResolveServingRuntimeImageRequest\x1a<.chalk.modeldeployment.v1.ResolveServingRuntimeImageResponse"Z\x80}\x0b\x92\xd3\x0eS\n\x16model_registry_enabled\x129This action is not enabled. Please contact Chalk Support.B\xda\x01\n\x1ccom.chalk.modeldeployment.v1B\x12CuratedModelsProtoP\x01Z$modeldeployment/v1;modeldeploymentv1\xa2\x02\x03CMX\xaa\x02\x18Chalk.Modeldeployment.V1\xca\x02\x18Chalk\\Modeldeployment\\V1\xe2\x02$Chalk\\Modeldeployment\\V1\\GPBMetadata\xea\x02\x1aChalk::Modeldeployment::V1b\x06proto3',
+    b'\n-chalk/modeldeployment/v1/curated_models.proto\x12\x18chalk.modeldeployment.v1\x1a\x1fchalk/auth/v1/permissions.proto\x1a chalk/container/v1/service.proto\x1a\x1achalk/flags/v1/flags.proto\x1a$chalk/models/v1/model_artifact.proto\x1a#chalk/scalinggroup/v1/service.proto"\xdf\x03\n\x0cCuratedModel\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id\x12!\n\x0cdisplay_name\x18\x02 \x01(\tR\x0bdisplayName\x12 \n\x0bdescription\x18\x03 \x01(\tR\x0bdescription\x12!\n\x0cmodel_family\x18\x04 \x01(\tR\x0bmodelFamily\x12\x12\n\x04task\x18\x05 \x01(\tR\x04task\x12\x1f\n\x0bmodel_image\x18\x06 \x01(\tR\nmodelImage\x12\x18\n\x07handler\x18\x07 \x01(\tR\x07handler\x12L\n\x11default_signature\x18\x08 \x01(\x0b2\x1f.chalk.models.v1.ModelSignatureR\x10defaultSignature\x12K\n\x0fdefault_scaling\x18\t \x01(\x0b2".chalk.scalinggroup.v1.ScalingSpecR\x0edefaultScaling\x12O\n\x11default_resources\x18\n \x01(\x0b2".chalk.container.v1.ResourceLimitsR\x10defaultResources\x12\x1c\n\nhf_repo_id\x18\x0b \x01(\tR\x08hfRepoId"\x1a\n\x18ListCuratedModelsRequest"[\n\x19ListCuratedModelsResponse\x12>\n\x06models\x18\x01 \x03(\x0b2&.chalk.modeldeployment.v1.CuratedModelR\x06models"\xc3\x06\n\x19DeployCuratedModelRequest\x12(\n\x10curated_model_id\x18\x01 \x01(\tR\x0ecuratedModelId\x12,\n\x12scaling_group_name\x18\x02 \x01(\tR\x10scalingGroupName\x12\x15\n\x03gpu\x18\x03 \x01(\tH\x00R\x03gpu\x88\x01\x01\x12&\n\x0cmin_replicas\x18\x04 \x01(\x05H\x01R\x0bminReplicas\x88\x01\x01\x12&\n\x0cmax_replicas\x18\x05 \x01(\x05H\x02R\x0bmaxReplicas\x88\x01\x01\x12N\n!target_cpu_utilization_percentage\x18\x06 \x01(\x05H\x03R\x1etargetCpuUtilizationPercentage\x88\x01\x01\x12,\n\x0fenable_thinking\x18\x07 \x01(\x08H\x04R\x0eenableThinking\x88\x01\x01\x12"\n\nmax_tokens\x18\x08 \x01(\x05H\x05R\tmaxTokens\x88\x01\x01\x12J\n\rcompute_class\x18\t \x01(\x0e2 .chalk.container.v1.ComputeClassH\x06R\x0ccomputeClass\x88\x01\x01\x12S\n\x10execution_target\x18\n \x01(\x0b2#.chalk.container.v1.ExecutionTargetH\x07R\x0fexecutionTarget\x88\x01\x01\x12E\n\tresources\x18\x0b \x01(\x0b2".chalk.container.v1.ResourceLimitsH\x08R\tresources\x88\x01\x01\x125\n\x07runtime\x18\x0c \x01(\x0e2\x1b.chalk.container.v1.RuntimeR\x07runtimeB\x06\n\x04_gpuB\x0f\n\r_min_replicasB\x0f\n\r_max_replicasB$\n"_target_cpu_utilization_percentageB\x12\n\x10_enable_thinkingB\r\n\x0b_max_tokensB\x10\n\x0e_compute_classB\x13\n\x11_execution_targetB\x0c\n\n_resources"\xde\x01\n\x1aDeployCuratedModelResponse\x12I\n\x0emodel_artifact\x18\x01 \x01(\x0b2".chalk.models.v1.ModelArtifactSpecR\rmodelArtifact\x12#\n\rmodel_version\x18\x02 \x01(\x04R\x0cmodelVersion\x12P\n\rscaling_group\x18\x03 \x01(\x0b2+.chalk.scalinggroup.v1.ScalingGroupResponseR\x0cscalingGroup"\xb4\x01\n!ResolveServingRuntimeImageRequest\x12?\n\x06engine\x18\x01 \x01(\x0e2\'.chalk.modeldeployment.v1.ServingEngineR\x06engine\x12N\n\x0baccelerator\x18\x02 \x01(\x0e2,.chalk.modeldeployment.v1.ServingAcceleratorR\x0baccelerator"\xd2\x01\n"ResolveServingRuntimeImageResponse\x12\x1b\n\timage_ref\x18\x01 \x01(\tR\x08imageRef\x12?\n\x06engine\x18\x02 \x01(\x0e2\'.chalk.modeldeployment.v1.ServingEngineR\x06engine\x12N\n\x0baccelerator\x18\x03 \x01(\x0e2,.chalk.modeldeployment.v1.ServingAcceleratorR\x0baccelerator*c\n\rServingEngine\x12\x1e\n\x1aSERVING_ENGINE_UNSPECIFIED\x10\x00\x12\x17\n\x13SERVING_ENGINE_VLLM\x10\x01\x12\x19\n\x15SERVING_ENGINE_SGLANG\x10\x02*u\n\x12ServingAccelerator\x12#\n\x1fSERVING_ACCELERATOR_UNSPECIFIED\x10\x00\x12\x1c\n\x18SERVING_ACCELERATOR_CUDA\x10\x01\x12\x1c\n\x18SERVING_ACCELERATOR_ROCM\x10\x022\xf7\x02\n\x13CuratedModelService\x12\x81\x01\n\x11ListCuratedModels\x122.chalk.modeldeployment.v1.ListCuratedModelsRequest\x1a3.chalk.modeldeployment.v1.ListCuratedModelsResponse"\x03\x80}4\x12\xdb\x01\n\x12DeployCuratedModel\x123.chalk.modeldeployment.v1.DeployCuratedModelRequest\x1a4.chalk.modeldeployment.v1.DeployCuratedModelResponse"Z\x80}5\x92\xd3\x0eS\n\x16scaling_groups_enabled\x129This action is not enabled. Please contact Chalk Support.2\x8d\x02\n\x15ServingRuntimeService\x12\xf3\x01\n\x1aResolveServingRuntimeImage\x12;.chalk.modeldeployment.v1.ResolveServingRuntimeImageRequest\x1a<.chalk.modeldeployment.v1.ResolveServingRuntimeImageResponse"Z\x80}\x0b\x92\xd3\x0eS\n\x16scaling_groups_enabled\x129This action is not enabled. Please contact Chalk Support.B\xda\x01\n\x1ccom.chalk.modeldeployment.v1B\x12CuratedModelsProtoP\x01Z$modeldeployment/v1;modeldeploymentv1\xa2\x02\x03CMX\xaa\x02\x18Chalk.Modeldeployment.V1\xca\x02\x18Chalk\\Modeldeployment\\V1\xe2\x02$Chalk\\Modeldeployment\\V1\\GPBMetadata\xea\x02\x1aChalk::Modeldeployment::V1b\x06proto3',
     [
         permissions_pb.desc(),
         service_pb.desc(),

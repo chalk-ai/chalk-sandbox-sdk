@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 from connectrpc.client import ConnectClientSync
 from connectrpc.method import IdempotencyLevel, MethodInfo
 
-from .provider_connection_pb import CreateProviderConnectionRequest, CreateProviderConnectionResponse, DeleteProviderConnectionRequest, DeleteProviderConnectionResponse, ListProviderConnectionModelsRequest, ListProviderConnectionModelsResponse, ListProviderConnectionsRequest, ListProviderConnectionsResponse, TestProviderConnectionRequest, TestProviderConnectionResponse, UpdateProviderConnectionRequest, UpdateProviderConnectionResponse
+from .provider_connection_pb import CreateProviderConnectionRequest, CreateProviderConnectionResponse, DeleteProviderConnectionRequest, DeleteProviderConnectionResponse, GetProviderConnectionRequest, GetProviderConnectionResponse, ListProviderConnectionModelsRequest, ListProviderConnectionModelsResponse, ListProviderConnectionsRequest, ListProviderConnectionsResponse, TestProviderConnectionRequest, TestProviderConnectionResponse, UpdateProviderConnectionRequest, UpdateProviderConnectionResponse
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -22,6 +22,25 @@ if TYPE_CHECKING:
     from connectrpc.request import Headers, RequestContext
 
 class ProviderConnectionServiceClientSync(ConnectClientSync):
+    def get_provider_connection(
+        self,
+        request: GetProviderConnectionRequest,
+        *,
+        headers: Headers | Mapping[str, str] | None = None,
+        timeout_ms: int | None = None,
+    ) -> GetProviderConnectionResponse:
+        return self.execute_unary(
+            request=request,
+            method=MethodInfo(
+                name="GetProviderConnection",
+                service_name="chalk.router.v1.ProviderConnectionService",
+                input=GetProviderConnectionRequest,
+                output=GetProviderConnectionResponse,
+                idempotency_level=IdempotencyLevel.UNKNOWN,
+            ),
+            headers=headers,
+            timeout_ms=timeout_ms,
+        )
     def list_provider_connections(
         self,
         request: ListProviderConnectionsRequest,

@@ -162,6 +162,9 @@ class WeightStreamServiceClientSync(ConnectClientSync):
         headers: Headers | Mapping[str, str] | None = None,
         timeout_ms: int | None = None,
     ) -> PromoteWeightStreamVersionResponse:
+        """
+        Registry-only: model deployments reject alias selectors, so promoted aliases do not reach serving.
+        """
         return self.execute_unary(
             request=request,
             method=MethodInfo(

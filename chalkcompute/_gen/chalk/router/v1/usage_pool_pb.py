@@ -25,7 +25,7 @@ if TYPE_CHECKING:
     from .usage_budget_pb import UsageBudgetSpec
 
 
-_UsagePoolFields: TypeAlias = Literal["id", "name", "created_at", "archived_at"]
+_UsagePoolFields: TypeAlias = Literal["id", "name", "created_at", "archived_at", "archived_by"]
 
 class UsagePool(Message[_UsagePoolFields]):
     """
@@ -52,9 +52,13 @@ class UsagePool(Message[_UsagePoolFields]):
             ```proto
             optional google.protobuf.Timestamp archived_at = 4;
             ```
+        archived_by:
+            ```proto
+            optional string archived_by = 5;
+            ```
     """
 
-    __slots__ = ("id", "name", "created_at", "archived_at")
+    __slots__ = ("id", "name", "created_at", "archived_at", "archived_by")
 
     if TYPE_CHECKING:
 
@@ -65,6 +69,7 @@ class UsagePool(Message[_UsagePoolFields]):
             name: str = "",
             created_at: Timestamp | None = None,
             archived_at: Timestamp | None = None,
+            archived_by: str | None = None,
         ) -> None:
             pass
 
@@ -72,6 +77,7 @@ class UsagePool(Message[_UsagePoolFields]):
         name: str
         created_at: Timestamp | None
         archived_at: Timestamp | None
+        archived_by: str
 
 _CreateUsagePoolRequestFields: TypeAlias = Literal["name", "rate_limits", "usage_budgets"]
 
@@ -441,7 +447,7 @@ class DeleteUsagePoolResponse(Message[_DeleteUsagePoolResponseFields]):
 
 
 _DESC = file_desc(
-    b'\n chalk/router/v1/usage_pool.proto\x12\x0fchalk.router.v1\x1a\x1fchalk/auth/v1/permissions.proto\x1a\x1achalk/flags/v1/flags.proto\x1a chalk/router/v1/rate_limit.proto\x1a"chalk/router/v1/usage_budget.proto\x1a google/protobuf/field_mask.proto\x1a\x1fgoogle/protobuf/timestamp.proto"\xa7\x01\n\tUsagePool\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n\x04name\x18\x02 \x01(\tR\x04name\x129\n\ncreated_at\x18\x03 \x01(\x0b2\x1a.google.protobuf.TimestampR\tcreatedAt\x12;\n\x0barchived_at\x18\x04 \x01(\x0b2\x1a.google.protobuf.TimestampR\narchivedAt"\xb6\x01\n\x16CreateUsagePoolRequest\x12\x12\n\x04name\x18\x01 \x01(\tR\x04name\x12A\n\x0brate_limits\x18\x02 \x03(\x0b2 .chalk.router.v1.ApiKeyRateLimitR\nrateLimits\x12E\n\rusage_budgets\x18\x03 \x03(\x0b2 .chalk.router.v1.UsageBudgetSpecR\x0cusageBudgets"I\n\x17CreateUsagePoolResponse\x12.\n\x04pool\x18\x01 \x01(\x0b2\x1a.chalk.router.v1.UsagePoolR\x04pool"\xc6\x01\n\x18UpdateUsagePoolOperation\x12\x17\n\x04name\x18\x01 \x01(\tH\x00R\x04name\x88\x01\x01\x12A\n\x0brate_limits\x18\x02 \x03(\x0b2 .chalk.router.v1.ApiKeyRateLimitR\nrateLimits\x12E\n\rusage_budgets\x18\x03 \x03(\x0b2 .chalk.router.v1.UsageBudgetSpecR\x0cusageBudgetsB\x07\n\x05_name"\xa8\x01\n\x16UpdateUsagePoolRequest\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id\x12A\n\x06update\x18\x02 \x01(\x0b2).chalk.router.v1.UpdateUsagePoolOperationR\x06update\x12;\n\x0bupdate_mask\x18\x03 \x01(\x0b2\x1a.google.protobuf.FieldMaskR\nupdateMask"I\n\x17UpdateUsagePoolResponse\x12.\n\x04pool\x18\x01 \x01(\x0b2\x1a.chalk.router.v1.UsagePoolR\x04pool"\xa9\x01\n\x15ListUsagePoolsRequest\x12\x19\n\x05limit\x18\x01 \x01(\x05H\x00R\x05limit\x88\x01\x01\x12\x1b\n\x06cursor\x18\x02 \x01(\tH\x01R\x06cursor\x88\x01\x01\x12.\n\x10include_archived\x18\x03 \x01(\x08H\x02R\x0fincludeArchived\x88\x01\x01B\x08\n\x06_limitB\t\n\x07_cursorB\x13\n\x11_include_archived"\x80\x01\n\x16ListUsagePoolsResponse\x120\n\x05pools\x18\x01 \x03(\x0b2\x1a.chalk.router.v1.UsagePoolR\x05pools\x12$\n\x0bnext_cursor\x18\x02 \x01(\tH\x00R\nnextCursor\x88\x01\x01B\x0e\n\x0c_next_cursor"G\n\x13GetUsagePoolRequest\x12\x10\n\x02id\x18\x01 \x01(\tH\x00R\x02id\x12\x14\n\x04name\x18\x02 \x01(\tH\x00R\x04nameB\x08\n\x06lookup"F\n\x14GetUsagePoolResponse\x12.\n\x04pool\x18\x01 \x01(\x0b2\x1a.chalk.router.v1.UsagePoolR\x04pool"(\n\x16DeleteUsagePoolRequest\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id")\n\x17DeleteUsagePoolResponse\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id2\xe0\x04\n\x10UsagePoolService\x12\xa5\x01\n\x0fCreateUsagePool\x12\'.chalk.router.v1.CreateUsagePoolRequest\x1a(.chalk.router.v1.CreateUsagePoolResponse"?\x80}\x02\x92\xd3\x0e8\n\x0erouter_enabled\x12&Enables LLM Gateway access management.\x12i\n\x0fUpdateUsagePool\x12\'.chalk.router.v1.UpdateUsagePoolRequest\x1a(.chalk.router.v1.UpdateUsagePoolResponse"\x03\x80}\x02\x12i\n\x0eListUsagePools\x12&.chalk.router.v1.ListUsagePoolsRequest\x1a\'.chalk.router.v1.ListUsagePoolsResponse"\x06\x90\x02\x01\x80}\x02\x12c\n\x0cGetUsagePool\x12$.chalk.router.v1.GetUsagePoolRequest\x1a%.chalk.router.v1.GetUsagePoolResponse"\x06\x90\x02\x01\x80}\x02\x12i\n\x0fDeleteUsagePool\x12\'.chalk.router.v1.DeleteUsagePoolRequest\x1a(.chalk.router.v1.DeleteUsagePoolResponse"\x03\x80}\x02B\x14Z\x12router/v1;routerv1b\x06proto3',
+    b'\n chalk/router/v1/usage_pool.proto\x12\x0fchalk.router.v1\x1a\x1fchalk/auth/v1/permissions.proto\x1a\x1achalk/flags/v1/flags.proto\x1a chalk/router/v1/rate_limit.proto\x1a"chalk/router/v1/usage_budget.proto\x1a google/protobuf/field_mask.proto\x1a\x1fgoogle/protobuf/timestamp.proto"\xdd\x01\n\tUsagePool\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n\x04name\x18\x02 \x01(\tR\x04name\x129\n\ncreated_at\x18\x03 \x01(\x0b2\x1a.google.protobuf.TimestampR\tcreatedAt\x12;\n\x0barchived_at\x18\x04 \x01(\x0b2\x1a.google.protobuf.TimestampR\narchivedAt\x12$\n\x0barchived_by\x18\x05 \x01(\tH\x00R\narchivedBy\x88\x01\x01B\x0e\n\x0c_archived_by"\xb6\x01\n\x16CreateUsagePoolRequest\x12\x12\n\x04name\x18\x01 \x01(\tR\x04name\x12A\n\x0brate_limits\x18\x02 \x03(\x0b2 .chalk.router.v1.ApiKeyRateLimitR\nrateLimits\x12E\n\rusage_budgets\x18\x03 \x03(\x0b2 .chalk.router.v1.UsageBudgetSpecR\x0cusageBudgets"I\n\x17CreateUsagePoolResponse\x12.\n\x04pool\x18\x01 \x01(\x0b2\x1a.chalk.router.v1.UsagePoolR\x04pool"\xc6\x01\n\x18UpdateUsagePoolOperation\x12\x17\n\x04name\x18\x01 \x01(\tH\x00R\x04name\x88\x01\x01\x12A\n\x0brate_limits\x18\x02 \x03(\x0b2 .chalk.router.v1.ApiKeyRateLimitR\nrateLimits\x12E\n\rusage_budgets\x18\x03 \x03(\x0b2 .chalk.router.v1.UsageBudgetSpecR\x0cusageBudgetsB\x07\n\x05_name"\xa8\x01\n\x16UpdateUsagePoolRequest\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id\x12A\n\x06update\x18\x02 \x01(\x0b2).chalk.router.v1.UpdateUsagePoolOperationR\x06update\x12;\n\x0bupdate_mask\x18\x03 \x01(\x0b2\x1a.google.protobuf.FieldMaskR\nupdateMask"I\n\x17UpdateUsagePoolResponse\x12.\n\x04pool\x18\x01 \x01(\x0b2\x1a.chalk.router.v1.UsagePoolR\x04pool"\xa9\x01\n\x15ListUsagePoolsRequest\x12\x19\n\x05limit\x18\x01 \x01(\x05H\x00R\x05limit\x88\x01\x01\x12\x1b\n\x06cursor\x18\x02 \x01(\tH\x01R\x06cursor\x88\x01\x01\x12.\n\x10include_archived\x18\x03 \x01(\x08H\x02R\x0fincludeArchived\x88\x01\x01B\x08\n\x06_limitB\t\n\x07_cursorB\x13\n\x11_include_archived"\x80\x01\n\x16ListUsagePoolsResponse\x120\n\x05pools\x18\x01 \x03(\x0b2\x1a.chalk.router.v1.UsagePoolR\x05pools\x12$\n\x0bnext_cursor\x18\x02 \x01(\tH\x00R\nnextCursor\x88\x01\x01B\x0e\n\x0c_next_cursor"G\n\x13GetUsagePoolRequest\x12\x10\n\x02id\x18\x01 \x01(\tH\x00R\x02id\x12\x14\n\x04name\x18\x02 \x01(\tH\x00R\x04nameB\x08\n\x06lookup"F\n\x14GetUsagePoolResponse\x12.\n\x04pool\x18\x01 \x01(\x0b2\x1a.chalk.router.v1.UsagePoolR\x04pool"(\n\x16DeleteUsagePoolRequest\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id")\n\x17DeleteUsagePoolResponse\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id2\xe0\x04\n\x10UsagePoolService\x12\xa5\x01\n\x0fCreateUsagePool\x12\'.chalk.router.v1.CreateUsagePoolRequest\x1a(.chalk.router.v1.CreateUsagePoolResponse"?\x80}L\x92\xd3\x0e8\n\x0erouter_enabled\x12&Enables LLM Gateway access management.\x12i\n\x0fUpdateUsagePool\x12\'.chalk.router.v1.UpdateUsagePoolRequest\x1a(.chalk.router.v1.UpdateUsagePoolResponse"\x03\x80}L\x12i\n\x0eListUsagePools\x12&.chalk.router.v1.ListUsagePoolsRequest\x1a\'.chalk.router.v1.ListUsagePoolsResponse"\x06\x90\x02\x01\x80}K\x12c\n\x0cGetUsagePool\x12$.chalk.router.v1.GetUsagePoolRequest\x1a%.chalk.router.v1.GetUsagePoolResponse"\x06\x90\x02\x01\x80}K\x12i\n\x0fDeleteUsagePool\x12\'.chalk.router.v1.DeleteUsagePoolRequest\x1a(.chalk.router.v1.DeleteUsagePoolResponse"\x03\x80}LB\x97\x01\n\x13com.chalk.router.v1B\x0eUsagePoolProtoP\x01Z\x12router/v1;routerv1\xa2\x02\x03CRX\xaa\x02\x0fChalk.Router.V1\xca\x02\x0fChalk\\Router\\V1\xe2\x02\x1bChalk\\Router\\V1\\GPBMetadata\xea\x02\x11Chalk::Router::V1b\x06proto3',
     [
         permissions_pb.desc(),
         flags_pb.desc(),

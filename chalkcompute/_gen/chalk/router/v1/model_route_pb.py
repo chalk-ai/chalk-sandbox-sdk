@@ -12,6 +12,7 @@ from protobuf import Enum, Message
 from protobuf._codegen import file_desc
 from protobuf.wkt.google.protobuf import field_mask_pb, timestamp_pb
 
+from . import guardrail_policy_pb, route_target_pb
 from ...auth.v1 import permissions_pb
 from ...flags.v1 import flags_pb
 
@@ -19,6 +20,9 @@ if TYPE_CHECKING:
     from protobuf import DescFile, Oneof
     from protobuf.wkt.google.protobuf.field_mask_pb import FieldMask
     from protobuf.wkt.google.protobuf.timestamp_pb import Timestamp
+
+    from .guardrail_policy_pb import GuardrailPolicySpec
+    from .route_target_pb import RouteTarget
 
 
 _RouteFallbacksFields: TypeAlias = Literal["models"]
@@ -320,7 +324,7 @@ class JudgeOutcomeConfig(Message[_JudgeOutcomeConfigFields]):
         description: str
         fallbacks: RouteFallbacks | None
 
-_RouteJudgeFields: TypeAlias = Literal["mode", "classification", "backend", "outcomes"]
+_RouteJudgeFields: TypeAlias = Literal["mode", "classification", "backend", "outcomes", "session_affinity"]
 
 class RouteJudge(Message[_RouteJudgeFields]):
     """
@@ -347,9 +351,13 @@ class RouteJudge(Message[_RouteJudgeFields]):
             ```proto
             map<string, chalk.router.v1.JudgeOutcomeConfig> outcomes = 5;
             ```
+        session_affinity:
+            ```proto
+            chalk.router.v1.JudgeSessionAffinity session_affinity = 6;
+            ```
     """
 
-    __slots__ = ("mode", "classification", "backend", "outcomes")
+    __slots__ = ("mode", "classification", "backend", "outcomes", "session_affinity")
 
     if TYPE_CHECKING:
 
@@ -360,6 +368,7 @@ class RouteJudge(Message[_RouteJudgeFields]):
             classification: Classification | None = None,
             backend: RouteJudgeBackend | None = None,
             outcomes: dict[str, JudgeOutcomeConfig] | None = None,
+            session_affinity: JudgeSessionAffinity | None = None,
         ) -> None:
             pass
 
@@ -367,42 +376,7 @@ class RouteJudge(Message[_RouteJudgeFields]):
         classification: Classification
         backend: RouteJudgeBackend | None
         outcomes: dict[str, JudgeOutcomeConfig]
-
-_RouteTargetFields: TypeAlias = Literal["connection_id", "upstream_model_id"]
-
-class RouteTarget(Message[_RouteTargetFields]):
-    """
-    A concrete provider target, never a chalk/* route alias.
-
-    ```proto
-    message chalk.router.v1.RouteTarget
-    ```
-
-    Attributes:
-        connection_id:
-            ```proto
-            string connection_id = 1;
-            ```
-        upstream_model_id:
-            ```proto
-            string upstream_model_id = 2;
-            ```
-    """
-
-    __slots__ = ("connection_id", "upstream_model_id")
-
-    if TYPE_CHECKING:
-
-        def __init__(
-            self,
-            *,
-            connection_id: str = "",
-            upstream_model_id: str = "",
-        ) -> None:
-            pass
-
-        connection_id: str
-        upstream_model_id: str
+        session_affinity: JudgeSessionAffinity
 
 _RouteGridFields: TypeAlias = Literal["fallbacks", "judge", "default_target"]
 
@@ -448,7 +422,7 @@ class RouteGrid(Message[_RouteGridFields]):
         judge: RouteJudge | None
         default_target: RouteTarget | None
 
-_ModelRouteFields: TypeAlias = Literal["id", "public_model_id", "connection_id", "upstream_model_id", "published", "diagnostic", "created_at", "updated_at", "routing", "archived_at"]
+_ModelRouteFields: TypeAlias = Literal["id", "public_model_id", "connection_id", "upstream_model_id", "published", "diagnostic", "created_at", "updated_at", "routing", "archived_at", "archived_by"]
 
 class ModelRoute(Message[_ModelRouteFields]):
     """
@@ -501,9 +475,13 @@ class ModelRoute(Message[_ModelRouteFields]):
             ```proto
             optional google.protobuf.Timestamp archived_at = 10;
             ```
+        archived_by:
+            ```proto
+            optional string archived_by = 11;
+            ```
     """
 
-    __slots__ = ("id", "public_model_id", "connection_id", "upstream_model_id", "published", "diagnostic", "created_at", "updated_at", "routing", "archived_at")
+    __slots__ = ("id", "public_model_id", "connection_id", "upstream_model_id", "published", "diagnostic", "created_at", "updated_at", "routing", "archived_at", "archived_by")
 
     if TYPE_CHECKING:
 
@@ -520,6 +498,7 @@ class ModelRoute(Message[_ModelRouteFields]):
             updated_at: Timestamp | None = None,
             routing: RouteGrid | None = None,
             archived_at: Timestamp | None = None,
+            archived_by: str | None = None,
         ) -> None:
             pass
 
@@ -533,6 +512,65 @@ class ModelRoute(Message[_ModelRouteFields]):
         updated_at: Timestamp | None
         routing: RouteGrid | None
         archived_at: Timestamp | None
+        archived_by: str
+
+_GetModelRouteRequestFields: TypeAlias = Literal["id"]
+
+class GetModelRouteRequest(Message[_GetModelRouteRequestFields]):
+    """
+    Fetch one resource by ID, including archived resources.
+
+    ```proto
+    message chalk.router.v1.GetModelRouteRequest
+    ```
+
+    Attributes:
+        id:
+            ```proto
+            string id = 1;
+            ```
+    """
+
+    __slots__ = ("id",)
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            id: str = "",
+        ) -> None:
+            pass
+
+        id: str
+
+_GetModelRouteResponseFields: TypeAlias = Literal["route"]
+
+class GetModelRouteResponse(Message[_GetModelRouteResponseFields]):
+    """
+    ```proto
+    message chalk.router.v1.GetModelRouteResponse
+    ```
+
+    Attributes:
+        route:
+            ```proto
+            optional chalk.router.v1.ModelRoute route = 1;
+            ```
+    """
+
+    __slots__ = ("route",)
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            route: ModelRoute | None = None,
+        ) -> None:
+            pass
+
+        route: ModelRoute | None
 
 _ListModelRoutesFiltersFields: TypeAlias = Literal["connection_ids", "published", "include_archived"]
 
@@ -650,7 +688,7 @@ class ListModelRoutesResponse(Message[_ListModelRoutesResponseFields]):
         routes: list[ModelRoute]
         next_cursor: str
 
-_CreateModelRouteRequestFields: TypeAlias = Literal["public_model_id", "connection_id", "upstream_model_id", "published", "routing"]
+_CreateModelRouteRequestFields: TypeAlias = Literal["public_model_id", "connection_id", "upstream_model_id", "published", "routing", "guardrail_policies"]
 
 class CreateModelRouteRequest(Message[_CreateModelRouteRequestFields]):
     """
@@ -681,9 +719,15 @@ class CreateModelRouteRequest(Message[_CreateModelRouteRequestFields]):
             ```proto
             optional chalk.router.v1.RouteGrid routing = 5;
             ```
+        guardrail_policies:
+            Direct policies for this route. The server assigns their IDs and scope.
+
+            ```proto
+            repeated chalk.router.v1.GuardrailPolicySpec guardrail_policies = 6;
+            ```
     """
 
-    __slots__ = ("public_model_id", "connection_id", "upstream_model_id", "published", "routing")
+    __slots__ = ("public_model_id", "connection_id", "upstream_model_id", "published", "routing", "guardrail_policies")
 
     if TYPE_CHECKING:
 
@@ -695,6 +739,7 @@ class CreateModelRouteRequest(Message[_CreateModelRouteRequestFields]):
             upstream_model_id: str = "",
             published: bool = False,
             routing: RouteGrid | None = None,
+            guardrail_policies: list[GuardrailPolicySpec] | None = None,
         ) -> None:
             pass
 
@@ -703,6 +748,7 @@ class CreateModelRouteRequest(Message[_CreateModelRouteRequestFields]):
         upstream_model_id: str
         published: bool
         routing: RouteGrid | None
+        guardrail_policies: list[GuardrailPolicySpec]
 
 _CreateModelRouteResponseFields: TypeAlias = Literal["route"]
 
@@ -732,7 +778,7 @@ class CreateModelRouteResponse(Message[_CreateModelRouteResponseFields]):
 
         route: ModelRoute | None
 
-_UpdateModelRouteOperationFields: TypeAlias = Literal["connection_id", "upstream_model_id", "published", "routing"]
+_UpdateModelRouteOperationFields: TypeAlias = Literal["connection_id", "upstream_model_id", "published", "routing", "guardrail_policies"]
 
 class UpdateModelRouteOperation(Message[_UpdateModelRouteOperationFields]):
     """
@@ -759,9 +805,16 @@ class UpdateModelRouteOperation(Message[_UpdateModelRouteOperationFields]):
             ```proto
             optional chalk.router.v1.RouteGrid routing = 4;
             ```
+        guardrail_policies:
+            Replaces direct policies as a set. An explicit guardrail_policies mask
+            path with an empty list clears the set. An empty wildcard preserves it.
+
+            ```proto
+            repeated chalk.router.v1.ModelRouteGuardrailPolicyInput guardrail_policies = 5;
+            ```
     """
 
-    __slots__ = ("connection_id", "upstream_model_id", "published", "routing")
+    __slots__ = ("connection_id", "upstream_model_id", "published", "routing", "guardrail_policies")
 
     if TYPE_CHECKING:
 
@@ -772,6 +825,7 @@ class UpdateModelRouteOperation(Message[_UpdateModelRouteOperationFields]):
             upstream_model_id: str | None = None,
             published: bool | None = None,
             routing: RouteGrid | None = None,
+            guardrail_policies: list[ModelRouteGuardrailPolicyInput] | None = None,
         ) -> None:
             pass
 
@@ -779,6 +833,43 @@ class UpdateModelRouteOperation(Message[_UpdateModelRouteOperationFields]):
         upstream_model_id: str
         published: bool
         routing: RouteGrid | None
+        guardrail_policies: list[ModelRouteGuardrailPolicyInput]
+
+_ModelRouteGuardrailPolicyInputFields: TypeAlias = Literal["id", "spec"]
+
+class ModelRouteGuardrailPolicyInput(Message[_ModelRouteGuardrailPolicyInputFields]):
+    """
+    ```proto
+    message chalk.router.v1.ModelRouteGuardrailPolicyInput
+    ```
+
+    Attributes:
+        id:
+            Omit to create a policy. Supply an active direct policy ID to retain it.
+
+            ```proto
+            optional string id = 1;
+            ```
+        spec:
+            ```proto
+            optional chalk.router.v1.GuardrailPolicySpec spec = 2;
+            ```
+    """
+
+    __slots__ = ("id", "spec")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            id: str | None = None,
+            spec: GuardrailPolicySpec | None = None,
+        ) -> None:
+            pass
+
+        id: str
+        spec: GuardrailPolicySpec | None
 
 _UpdateModelRouteRequestFields: TypeAlias = Literal["id", "update", "update_mask"]
 
@@ -1086,6 +1177,47 @@ class RouteDiagnostic(Enum):
     UNREADABLE = 4
     MISSING_CONNECTION = 5
 
+class JudgeSessionAffinity(Enum):
+    """
+    When a route judge re-classifies the requests of one session (identified by
+    session_id / x-session-id, prompt_cache_key, or the conversation prefix).
+
+    ```proto
+    enum chalk.router.v1.JudgeSessionAffinity
+    ```
+
+    Attributes:
+        UNSPECIFIED:
+            defaults to PIN_AFTER_FIRST
+
+            ```proto
+            JUDGE_SESSION_AFFINITY_UNSPECIFIED = 0
+            ```
+        PIN_AFTER_FIRST:
+            Judge a session's first request, then keep the session on that choice.
+
+            ```proto
+            JUDGE_SESSION_AFFINITY_PIN_AFTER_FIRST = 1
+            ```
+        REJUDGE_ON_TASK_CHANGE:
+            Re-judge when the latest human instruction changes; tool-use turns reuse the pin.
+
+            ```proto
+            JUDGE_SESSION_AFFINITY_REJUDGE_ON_TASK_CHANGE = 2
+            ```
+        REJUDGE_EVERY_REQUEST:
+            Judge every request independently.
+
+            ```proto
+            JUDGE_SESSION_AFFINITY_REJUDGE_EVERY_REQUEST = 3
+            ```
+    """
+
+    UNSPECIFIED = 0
+    PIN_AFTER_FIRST = 1
+    REJUDGE_ON_TASK_CHANGE = 2
+    REJUDGE_EVERY_REQUEST = 3
+
 class JudgeMode(Enum):
     """
     ```proto
@@ -1147,10 +1279,12 @@ class Classification(Enum):
 
 
 _DESC = file_desc(
-    b'\n!chalk/router/v1/model_route.proto\x12\x0fchalk.router.v1\x1a\x1fchalk/auth/v1/permissions.proto\x1a\x1achalk/flags/v1/flags.proto\x1a google/protobuf/field_mask.proto\x1a\x1fgoogle/protobuf/timestamp.proto"(\n\x0eRouteFallbacks\x12\x16\n\x06models\x18\x01 \x03(\tR\x06models"\xe9\x02\n\x15HeuristicJudgeBackend\x125\n\x14use_default_keywords\x18\x01 \x01(\x08H\x00R\x12useDefaultKeywords\x88\x01\x01\x12.\n\x13added_hard_keywords\x18\x02 \x03(\tR\x11addedHardKeywords\x122\n\x15removed_hard_keywords\x18\x03 \x03(\tR\x13removedHardKeywords\x124\n\x14code_blocks_are_hard\x18\x04 \x01(\x08H\x01R\x11codeBlocksAreHard\x88\x01\x01\x124\n\x14max_easy_input_bytes\x18\x05 \x01(\rH\x02R\x11maxEasyInputBytes\x88\x01\x01B\x17\n\x15_use_default_keywordsB\x17\n\x15_code_blocks_are_hardB\x17\n\x15_max_easy_input_bytes"m\n\x16CompletionJudgeBackend\x124\n\x06target\x18\x01 \x01(\x0b2\x1c.chalk.router.v1.RouteTargetR\x06target\x12\x1d\n\ntimeout_ms\x18\x02 \x01(\rR\ttimeoutMs"l\n\x15DecisionsJudgeBackend\x124\n\x06target\x18\x01 \x01(\x0b2\x1c.chalk.router.v1.RouteTargetR\x06target\x12\x1d\n\ntimeout_ms\x18\x02 \x01(\rR\ttimeoutMs"~\n\x19FunctionClassifierBackend\x12#\n\rfunction_name\x18\x01 \x01(\tR\x0cfunctionName\x12\x1d\n\ninput_name\x18\x02 \x01(\tR\tinputName\x12\x1d\n\ntimeout_ms\x18\x03 \x01(\rR\ttimeoutMs"\xc0\x02\n\x11RouteJudgeBackend\x12F\n\theuristic\x18\x01 \x01(\x0b2&.chalk.router.v1.HeuristicJudgeBackendH\x00R\theuristic\x12I\n\ncompletion\x18\x02 \x01(\x0b2\'.chalk.router.v1.CompletionJudgeBackendH\x00R\ncompletion\x12F\n\tdecisions\x18\x03 \x01(\x0b2&.chalk.router.v1.DecisionsJudgeBackendH\x00R\tdecisions\x12H\n\x08function\x18\x04 \x01(\x0b2*.chalk.router.v1.FunctionClassifierBackendH\x00R\x08functionB\x06\n\x04kind"\x8b\x01\n\x12JudgeOutcomeConfig\x12\x14\n\x05model\x18\x01 \x01(\tR\x05model\x12 \n\x0bdescription\x18\x02 \x01(\tR\x0bdescription\x12=\n\tfallbacks\x18\x03 \x01(\x0b2\x1f.chalk.router.v1.RouteFallbacksR\tfallbacks"\xec\x02\n\nRouteJudge\x12.\n\x04mode\x18\x01 \x01(\x0e2\x1a.chalk.router.v1.JudgeModeR\x04mode\x12G\n\x0eclassification\x18\x02 \x01(\x0e2\x1f.chalk.router.v1.ClassificationR\x0eclassification\x12<\n\x07backend\x18\x03 \x01(\x0b2".chalk.router.v1.RouteJudgeBackendR\x07backend\x12E\n\x08outcomes\x18\x05 \x03(\x0b2).chalk.router.v1.RouteJudge.OutcomesEntryR\x08outcomes\x1a`\n\rOutcomesEntry\x12\x10\n\x03key\x18\x01 \x01(\tR\x03key\x129\n\x05value\x18\x02 \x01(\x0b2#.chalk.router.v1.JudgeOutcomeConfigR\x05value:\x028\x01"^\n\x0bRouteTarget\x12#\n\rconnection_id\x18\x01 \x01(\tR\x0cconnectionId\x12*\n\x11upstream_model_id\x18\x02 \x01(\tR\x0fupstreamModelId"\xab\x02\n\tRouteGrid\x12G\n\tfallbacks\x18\x01 \x03(\x0b2).chalk.router.v1.RouteGrid.FallbacksEntryR\tfallbacks\x121\n\x05judge\x18\x02 \x01(\x0b2\x1b.chalk.router.v1.RouteJudgeR\x05judge\x12C\n\x0edefault_target\x18\x03 \x01(\x0b2\x1c.chalk.router.v1.RouteTargetR\rdefaultTarget\x1a]\n\x0eFallbacksEntry\x12\x10\n\x03key\x18\x01 \x01(\tR\x03key\x125\n\x05value\x18\x02 \x01(\x0b2\x1f.chalk.router.v1.RouteFallbacksR\x05value:\x028\x01"\xef\x03\n\nModelRoute\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id\x12&\n\x0fpublic_model_id\x18\x02 \x01(\tR\rpublicModelId\x12#\n\rconnection_id\x18\x03 \x01(\tR\x0cconnectionId\x12*\n\x11upstream_model_id\x18\x04 \x01(\tR\x0fupstreamModelId\x12\x1c\n\tpublished\x18\x05 \x01(\x08R\tpublished\x12@\n\ndiagnostic\x18\x06 \x01(\x0e2 .chalk.router.v1.RouteDiagnosticR\ndiagnostic\x129\n\ncreated_at\x18\x07 \x01(\x0b2\x1a.google.protobuf.TimestampR\tcreatedAt\x129\n\nupdated_at\x18\x08 \x01(\x0b2\x1a.google.protobuf.TimestampR\tupdatedAt\x129\n\x07routing\x18\t \x01(\x0b2\x1a.chalk.router.v1.RouteGridH\x00R\x07routing\x88\x01\x01\x12;\n\x0barchived_at\x18\n \x01(\x0b2\x1a.google.protobuf.TimestampR\narchivedAtB\n\n\x08_routing"\xb5\x01\n\x16ListModelRoutesFilters\x12%\n\x0econnection_ids\x18\x01 \x03(\tR\rconnectionIds\x12!\n\tpublished\x18\x02 \x01(\x08H\x00R\tpublished\x88\x01\x01\x12.\n\x10include_archived\x18\x03 \x01(\x08H\x01R\x0fincludeArchived\x88\x01\x01B\x0c\n\n_publishedB\x13\n\x11_include_archived"\xa8\x01\n\x16ListModelRoutesRequest\x12\x19\n\x05limit\x18\x01 \x01(\x05H\x00R\x05limit\x88\x01\x01\x12\x1b\n\x06cursor\x18\x02 \x01(\tH\x01R\x06cursor\x88\x01\x01\x12A\n\x07filters\x18\x03 \x01(\x0b2\'.chalk.router.v1.ListModelRoutesFiltersR\x07filtersB\x08\n\x06_limitB\t\n\x07_cursor"\x84\x01\n\x17ListModelRoutesResponse\x123\n\x06routes\x18\x01 \x03(\x0b2\x1b.chalk.router.v1.ModelRouteR\x06routes\x12$\n\x0bnext_cursor\x18\x02 \x01(\tH\x00R\nnextCursor\x88\x01\x01B\x0e\n\x0c_next_cursor"\xf7\x01\n\x17CreateModelRouteRequest\x12&\n\x0fpublic_model_id\x18\x01 \x01(\tR\rpublicModelId\x12#\n\rconnection_id\x18\x02 \x01(\tR\x0cconnectionId\x12*\n\x11upstream_model_id\x18\x03 \x01(\tR\x0fupstreamModelId\x12\x1c\n\tpublished\x18\x04 \x01(\x08R\tpublished\x129\n\x07routing\x18\x05 \x01(\x0b2\x1a.chalk.router.v1.RouteGridH\x00R\x07routing\x88\x01\x01B\n\n\x08_routing"M\n\x18CreateModelRouteResponse\x121\n\x05route\x18\x01 \x01(\x0b2\x1b.chalk.router.v1.ModelRouteR\x05route"\x96\x02\n\x19UpdateModelRouteOperation\x12(\n\rconnection_id\x18\x01 \x01(\tH\x00R\x0cconnectionId\x88\x01\x01\x12/\n\x11upstream_model_id\x18\x02 \x01(\tH\x01R\x0fupstreamModelId\x88\x01\x01\x12!\n\tpublished\x18\x03 \x01(\x08H\x02R\tpublished\x88\x01\x01\x129\n\x07routing\x18\x04 \x01(\x0b2\x1a.chalk.router.v1.RouteGridH\x03R\x07routing\x88\x01\x01B\x10\n\x0e_connection_idB\x14\n\x12_upstream_model_idB\x0c\n\n_publishedB\n\n\x08_routing"\xaa\x01\n\x17UpdateModelRouteRequest\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id\x12B\n\x06update\x18\x02 \x01(\x0b2*.chalk.router.v1.UpdateModelRouteOperationR\x06update\x12;\n\x0bupdate_mask\x18\x03 \x01(\x0b2\x1a.google.protobuf.FieldMaskR\nupdateMask"M\n\x18UpdateModelRouteResponse\x121\n\x05route\x18\x01 \x01(\x0b2\x1b.chalk.router.v1.ModelRouteR\x05route")\n\x17DeleteModelRouteRequest\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id"F\n\x18DeleteModelRouteResponse\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id\x12\x1a\n\x08warnings\x18\x02 \x03(\tR\x08warnings"M\n\x13JudgeOutcomeDefault\x12\x14\n\x05label\x18\x01 \x01(\tR\x05label\x12 \n\x0bdescription\x18\x02 \x01(\tR\x0bdescription"\x1e\n\x1cGetRouteJudgeDefaultsRequest"\x9f\x01\n\x1dGetRouteJudgeDefaultsResponse\x12D\n\ndifficulty\x18\x01 \x03(\x0b2$.chalk.router.v1.JudgeOutcomeDefaultR\ndifficulty\x128\n\x04task\x18\x02 \x03(\x0b2$.chalk.router.v1.JudgeOutcomeDefaultR\x04task"`\n ValidateRouteJudgeBackendRequest\x12<\n\x07backend\x18\x01 \x01(\x0b2".chalk.router.v1.RouteJudgeBackendR\x07backend"#\n!ValidateRouteJudgeBackendResponse*\xdb\x01\n\x0fRouteDiagnostic\x12 \n\x1cROUTE_DIAGNOSTIC_UNSPECIFIED\x10\x00\x12\x1a\n\x16ROUTE_DIAGNOSTIC_READY\x10\x01\x12!\n\x1dROUTE_DIAGNOSTIC_UNCONFIGURED\x10\x02\x12\x1d\n\x19ROUTE_DIAGNOSTIC_DISABLED\x10\x03\x12\x1f\n\x1bROUTE_DIAGNOSTIC_UNREADABLE\x10\x04\x12\'\n#ROUTE_DIAGNOSTIC_MISSING_CONNECTION\x10\x05*g\n\tJudgeMode\x12\x1a\n\x16JUDGE_MODE_UNSPECIFIED\x10\x00\x12\x12\n\x0eJUDGE_MODE_OFF\x10\x01\x12\x15\n\x11JUDGE_MODE_SHADOW\x10\x02\x12\x13\n\x0fJUDGE_MODE_LIVE\x10\x03*h\n\x0eClassification\x12\x1e\n\x1aCLASSIFICATION_UNSPECIFIED\x10\x00\x12\x17\n\x13CLASSIFICATION_TASK\x10\x01\x12\x1d\n\x19CLASSIFICATION_DIFFICULTY\x10\x022\x96\x06\n\x11ModelRouteService\x12~\n\x15GetRouteJudgeDefaults\x12-.chalk.router.v1.GetRouteJudgeDefaultsRequest\x1a..chalk.router.v1.GetRouteJudgeDefaultsResponse"\x06\x90\x02\x01\x80}\x02\x12\x8a\x01\n\x19ValidateRouteJudgeBackend\x121.chalk.router.v1.ValidateRouteJudgeBackendRequest\x1a2.chalk.router.v1.ValidateRouteJudgeBackendResponse"\x06\x90\x02\x01\x80}\x02\x12l\n\x0fListModelRoutes\x12\'.chalk.router.v1.ListModelRoutesRequest\x1a(.chalk.router.v1.ListModelRoutesResponse"\x06\x90\x02\x01\x80}\x02\x12\xa9\x01\n\x10CreateModelRoute\x12(.chalk.router.v1.CreateModelRouteRequest\x1a).chalk.router.v1.CreateModelRouteResponse"@\x80}\x02\x92\xd3\x0e9\n\x0erouter_enabled\x12\'Enables LLM Gateway routing management.\x12l\n\x10UpdateModelRoute\x12(.chalk.router.v1.UpdateModelRouteRequest\x1a).chalk.router.v1.UpdateModelRouteResponse"\x03\x80}\x02\x12l\n\x10DeleteModelRoute\x12(.chalk.router.v1.DeleteModelRouteRequest\x1a).chalk.router.v1.DeleteModelRouteResponse"\x03\x80}\x02B\x98\x01\n\x13com.chalk.router.v1B\x0fModelRouteProtoP\x01Z\x12router/v1;routerv1\xa2\x02\x03CRX\xaa\x02\x0fChalk.Router.V1\xca\x02\x0fChalk\\Router\\V1\xe2\x02\x1bChalk\\Router\\V1\\GPBMetadata\xea\x02\x11Chalk::Router::V1b\x06proto3',
+    b'\n!chalk/router/v1/model_route.proto\x12\x0fchalk.router.v1\x1a\x1fchalk/auth/v1/permissions.proto\x1a\x1achalk/flags/v1/flags.proto\x1a&chalk/router/v1/guardrail_policy.proto\x1a"chalk/router/v1/route_target.proto\x1a google/protobuf/field_mask.proto\x1a\x1fgoogle/protobuf/timestamp.protoP\x03"(\n\x0eRouteFallbacks\x12\x16\n\x06models\x18\x01 \x03(\tR\x06models"\xe9\x02\n\x15HeuristicJudgeBackend\x125\n\x14use_default_keywords\x18\x01 \x01(\x08H\x00R\x12useDefaultKeywords\x88\x01\x01\x12.\n\x13added_hard_keywords\x18\x02 \x03(\tR\x11addedHardKeywords\x122\n\x15removed_hard_keywords\x18\x03 \x03(\tR\x13removedHardKeywords\x124\n\x14code_blocks_are_hard\x18\x04 \x01(\x08H\x01R\x11codeBlocksAreHard\x88\x01\x01\x124\n\x14max_easy_input_bytes\x18\x05 \x01(\rH\x02R\x11maxEasyInputBytes\x88\x01\x01B\x17\n\x15_use_default_keywordsB\x17\n\x15_code_blocks_are_hardB\x17\n\x15_max_easy_input_bytes"m\n\x16CompletionJudgeBackend\x124\n\x06target\x18\x01 \x01(\x0b2\x1c.chalk.router.v1.RouteTargetR\x06target\x12\x1d\n\ntimeout_ms\x18\x02 \x01(\rR\ttimeoutMs"l\n\x15DecisionsJudgeBackend\x124\n\x06target\x18\x01 \x01(\x0b2\x1c.chalk.router.v1.RouteTargetR\x06target\x12\x1d\n\ntimeout_ms\x18\x02 \x01(\rR\ttimeoutMs"~\n\x19FunctionClassifierBackend\x12#\n\rfunction_name\x18\x01 \x01(\tR\x0cfunctionName\x12\x1d\n\ninput_name\x18\x02 \x01(\tR\tinputName\x12\x1d\n\ntimeout_ms\x18\x03 \x01(\rR\ttimeoutMs"\xc0\x02\n\x11RouteJudgeBackend\x12F\n\theuristic\x18\x01 \x01(\x0b2&.chalk.router.v1.HeuristicJudgeBackendH\x00R\theuristic\x12I\n\ncompletion\x18\x02 \x01(\x0b2\'.chalk.router.v1.CompletionJudgeBackendH\x00R\ncompletion\x12F\n\tdecisions\x18\x03 \x01(\x0b2&.chalk.router.v1.DecisionsJudgeBackendH\x00R\tdecisions\x12H\n\x08function\x18\x04 \x01(\x0b2*.chalk.router.v1.FunctionClassifierBackendH\x00R\x08functionB\x06\n\x04kind"\x8b\x01\n\x12JudgeOutcomeConfig\x12\x14\n\x05model\x18\x01 \x01(\tR\x05model\x12 \n\x0bdescription\x18\x02 \x01(\tR\x0bdescription\x12=\n\tfallbacks\x18\x03 \x01(\x0b2\x1f.chalk.router.v1.RouteFallbacksR\tfallbacks"\xbe\x03\n\nRouteJudge\x12.\n\x04mode\x18\x01 \x01(\x0e2\x1a.chalk.router.v1.JudgeModeR\x04mode\x12G\n\x0eclassification\x18\x02 \x01(\x0e2\x1f.chalk.router.v1.ClassificationR\x0eclassification\x12<\n\x07backend\x18\x03 \x01(\x0b2".chalk.router.v1.RouteJudgeBackendR\x07backend\x12E\n\x08outcomes\x18\x05 \x03(\x0b2).chalk.router.v1.RouteJudge.OutcomesEntryR\x08outcomes\x12P\n\x10session_affinity\x18\x06 \x01(\x0e2%.chalk.router.v1.JudgeSessionAffinityR\x0fsessionAffinity\x1a`\n\rOutcomesEntry\x12\x10\n\x03key\x18\x01 \x01(\tR\x03key\x129\n\x05value\x18\x02 \x01(\x0b2#.chalk.router.v1.JudgeOutcomeConfigR\x05value:\x028\x01"\xab\x02\n\tRouteGrid\x12G\n\tfallbacks\x18\x01 \x03(\x0b2).chalk.router.v1.RouteGrid.FallbacksEntryR\tfallbacks\x121\n\x05judge\x18\x02 \x01(\x0b2\x1b.chalk.router.v1.RouteJudgeR\x05judge\x12C\n\x0edefault_target\x18\x03 \x01(\x0b2\x1c.chalk.router.v1.RouteTargetR\rdefaultTarget\x1a]\n\x0eFallbacksEntry\x12\x10\n\x03key\x18\x01 \x01(\tR\x03key\x125\n\x05value\x18\x02 \x01(\x0b2\x1f.chalk.router.v1.RouteFallbacksR\x05value:\x028\x01"\xa5\x04\n\nModelRoute\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id\x12&\n\x0fpublic_model_id\x18\x02 \x01(\tR\rpublicModelId\x12#\n\rconnection_id\x18\x03 \x01(\tR\x0cconnectionId\x12*\n\x11upstream_model_id\x18\x04 \x01(\tR\x0fupstreamModelId\x12\x1c\n\tpublished\x18\x05 \x01(\x08R\tpublished\x12@\n\ndiagnostic\x18\x06 \x01(\x0e2 .chalk.router.v1.RouteDiagnosticR\ndiagnostic\x129\n\ncreated_at\x18\x07 \x01(\x0b2\x1a.google.protobuf.TimestampR\tcreatedAt\x129\n\nupdated_at\x18\x08 \x01(\x0b2\x1a.google.protobuf.TimestampR\tupdatedAt\x129\n\x07routing\x18\t \x01(\x0b2\x1a.chalk.router.v1.RouteGridH\x00R\x07routing\x88\x01\x01\x12;\n\x0barchived_at\x18\n \x01(\x0b2\x1a.google.protobuf.TimestampR\narchivedAt\x12$\n\x0barchived_by\x18\x0b \x01(\tH\x01R\narchivedBy\x88\x01\x01B\n\n\x08_routingB\x0e\n\x0c_archived_by"&\n\x14GetModelRouteRequest\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id"J\n\x15GetModelRouteResponse\x121\n\x05route\x18\x01 \x01(\x0b2\x1b.chalk.router.v1.ModelRouteR\x05route"\xb5\x01\n\x16ListModelRoutesFilters\x12%\n\x0econnection_ids\x18\x01 \x03(\tR\rconnectionIds\x12!\n\tpublished\x18\x02 \x01(\x08H\x00R\tpublished\x88\x01\x01\x12.\n\x10include_archived\x18\x03 \x01(\x08H\x01R\x0fincludeArchived\x88\x01\x01B\x0c\n\n_publishedB\x13\n\x11_include_archived"\xa8\x01\n\x16ListModelRoutesRequest\x12\x19\n\x05limit\x18\x01 \x01(\x05H\x00R\x05limit\x88\x01\x01\x12\x1b\n\x06cursor\x18\x02 \x01(\tH\x01R\x06cursor\x88\x01\x01\x12A\n\x07filters\x18\x03 \x01(\x0b2\'.chalk.router.v1.ListModelRoutesFiltersR\x07filtersB\x08\n\x06_limitB\t\n\x07_cursor"\x84\x01\n\x17ListModelRoutesResponse\x123\n\x06routes\x18\x01 \x03(\x0b2\x1b.chalk.router.v1.ModelRouteR\x06routes\x12$\n\x0bnext_cursor\x18\x02 \x01(\tH\x00R\nnextCursor\x88\x01\x01B\x0e\n\x0c_next_cursor"\xcc\x02\n\x17CreateModelRouteRequest\x12&\n\x0fpublic_model_id\x18\x01 \x01(\tR\rpublicModelId\x12#\n\rconnection_id\x18\x02 \x01(\tR\x0cconnectionId\x12*\n\x11upstream_model_id\x18\x03 \x01(\tR\x0fupstreamModelId\x12\x1c\n\tpublished\x18\x04 \x01(\x08R\tpublished\x129\n\x07routing\x18\x05 \x01(\x0b2\x1a.chalk.router.v1.RouteGridH\x00R\x07routing\x88\x01\x01\x12S\n\x12guardrail_policies\x18\x06 \x03(\x0b2$.chalk.router.v1.GuardrailPolicySpecR\x11guardrailPoliciesB\n\n\x08_routing"M\n\x18CreateModelRouteResponse\x121\n\x05route\x18\x01 \x01(\x0b2\x1b.chalk.router.v1.ModelRouteR\x05route"\xf6\x02\n\x19UpdateModelRouteOperation\x12(\n\rconnection_id\x18\x01 \x01(\tH\x00R\x0cconnectionId\x88\x01\x01\x12/\n\x11upstream_model_id\x18\x02 \x01(\tH\x01R\x0fupstreamModelId\x88\x01\x01\x12!\n\tpublished\x18\x03 \x01(\x08H\x02R\tpublished\x88\x01\x01\x129\n\x07routing\x18\x04 \x01(\x0b2\x1a.chalk.router.v1.RouteGridH\x03R\x07routing\x88\x01\x01\x12^\n\x12guardrail_policies\x18\x05 \x03(\x0b2/.chalk.router.v1.ModelRouteGuardrailPolicyInputR\x11guardrailPoliciesB\x10\n\x0e_connection_idB\x14\n\x12_upstream_model_idB\x0c\n\n_publishedB\n\n\x08_routing"v\n\x1eModelRouteGuardrailPolicyInput\x12\x13\n\x02id\x18\x01 \x01(\tH\x00R\x02id\x88\x01\x01\x128\n\x04spec\x18\x02 \x01(\x0b2$.chalk.router.v1.GuardrailPolicySpecR\x04specB\x05\n\x03_id"\xaa\x01\n\x17UpdateModelRouteRequest\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id\x12B\n\x06update\x18\x02 \x01(\x0b2*.chalk.router.v1.UpdateModelRouteOperationR\x06update\x12;\n\x0bupdate_mask\x18\x03 \x01(\x0b2\x1a.google.protobuf.FieldMaskR\nupdateMask"M\n\x18UpdateModelRouteResponse\x121\n\x05route\x18\x01 \x01(\x0b2\x1b.chalk.router.v1.ModelRouteR\x05route")\n\x17DeleteModelRouteRequest\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id"F\n\x18DeleteModelRouteResponse\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id\x12\x1a\n\x08warnings\x18\x02 \x03(\tR\x08warnings"M\n\x13JudgeOutcomeDefault\x12\x14\n\x05label\x18\x01 \x01(\tR\x05label\x12 \n\x0bdescription\x18\x02 \x01(\tR\x0bdescription"\x1e\n\x1cGetRouteJudgeDefaultsRequest"\x9f\x01\n\x1dGetRouteJudgeDefaultsResponse\x12D\n\ndifficulty\x18\x01 \x03(\x0b2$.chalk.router.v1.JudgeOutcomeDefaultR\ndifficulty\x128\n\x04task\x18\x02 \x03(\x0b2$.chalk.router.v1.JudgeOutcomeDefaultR\x04task"`\n ValidateRouteJudgeBackendRequest\x12<\n\x07backend\x18\x01 \x01(\x0b2".chalk.router.v1.RouteJudgeBackendR\x07backend"#\n!ValidateRouteJudgeBackendResponse*\xdb\x01\n\x0fRouteDiagnostic\x12 \n\x1cROUTE_DIAGNOSTIC_UNSPECIFIED\x10\x00\x12\x1a\n\x16ROUTE_DIAGNOSTIC_READY\x10\x01\x12!\n\x1dROUTE_DIAGNOSTIC_UNCONFIGURED\x10\x02\x12\x1d\n\x19ROUTE_DIAGNOSTIC_DISABLED\x10\x03\x12\x1f\n\x1bROUTE_DIAGNOSTIC_UNREADABLE\x10\x04\x12\'\n#ROUTE_DIAGNOSTIC_MISSING_CONNECTION\x10\x05*\xcf\x01\n\x14JudgeSessionAffinity\x12&\n"JUDGE_SESSION_AFFINITY_UNSPECIFIED\x10\x00\x12*\n&JUDGE_SESSION_AFFINITY_PIN_AFTER_FIRST\x10\x01\x121\n-JUDGE_SESSION_AFFINITY_REJUDGE_ON_TASK_CHANGE\x10\x02\x120\n,JUDGE_SESSION_AFFINITY_REJUDGE_EVERY_REQUEST\x10\x03*g\n\tJudgeMode\x12\x1a\n\x16JUDGE_MODE_UNSPECIFIED\x10\x00\x12\x12\n\x0eJUDGE_MODE_OFF\x10\x01\x12\x15\n\x11JUDGE_MODE_SHADOW\x10\x02\x12\x13\n\x0fJUDGE_MODE_LIVE\x10\x03*h\n\x0eClassification\x12\x1e\n\x1aCLASSIFICATION_UNSPECIFIED\x10\x00\x12\x17\n\x13CLASSIFICATION_TASK\x10\x01\x12\x1d\n\x19CLASSIFICATION_DIFFICULTY\x10\x022\xfb\x06\n\x11ModelRouteService\x12c\n\rGetModelRoute\x12%.chalk.router.v1.GetModelRouteRequest\x1a&.chalk.router.v1.GetModelRouteResponse"\x03\x80}K\x12~\n\x15GetRouteJudgeDefaults\x12-.chalk.router.v1.GetRouteJudgeDefaultsRequest\x1a..chalk.router.v1.GetRouteJudgeDefaultsResponse"\x06\x90\x02\x01\x80}K\x12\x8a\x01\n\x19ValidateRouteJudgeBackend\x121.chalk.router.v1.ValidateRouteJudgeBackendRequest\x1a2.chalk.router.v1.ValidateRouteJudgeBackendResponse"\x06\x90\x02\x01\x80}L\x12l\n\x0fListModelRoutes\x12\'.chalk.router.v1.ListModelRoutesRequest\x1a(.chalk.router.v1.ListModelRoutesResponse"\x06\x90\x02\x01\x80}K\x12\xa9\x01\n\x10CreateModelRoute\x12(.chalk.router.v1.CreateModelRouteRequest\x1a).chalk.router.v1.CreateModelRouteResponse"@\x80}L\x92\xd3\x0e9\n\x0erouter_enabled\x12\'Enables LLM Gateway routing management.\x12l\n\x10UpdateModelRoute\x12(.chalk.router.v1.UpdateModelRouteRequest\x1a).chalk.router.v1.UpdateModelRouteResponse"\x03\x80}L\x12l\n\x10DeleteModelRoute\x12(.chalk.router.v1.DeleteModelRouteRequest\x1a).chalk.router.v1.DeleteModelRouteResponse"\x03\x80}LB\x98\x01\n\x13com.chalk.router.v1B\x0fModelRouteProtoP\x01Z\x12router/v1;routerv1\xa2\x02\x03CRX\xaa\x02\x0fChalk.Router.V1\xca\x02\x0fChalk\\Router\\V1\xe2\x02\x1bChalk\\Router\\V1\\GPBMetadata\xea\x02\x11Chalk::Router::V1b\x06proto3',
     [
         permissions_pb.desc(),
         flags_pb.desc(),
+        guardrail_policy_pb.desc(),
+        route_target_pb.desc(),
         field_mask_pb.desc(),
         timestamp_pb.desc(),
     ],
@@ -1163,15 +1297,17 @@ _DESC = file_desc(
         "RouteJudgeBackend": RouteJudgeBackend,
         "JudgeOutcomeConfig": JudgeOutcomeConfig,
         "RouteJudge": RouteJudge,
-        "RouteTarget": RouteTarget,
         "RouteGrid": RouteGrid,
         "ModelRoute": ModelRoute,
+        "GetModelRouteRequest": GetModelRouteRequest,
+        "GetModelRouteResponse": GetModelRouteResponse,
         "ListModelRoutesFilters": ListModelRoutesFilters,
         "ListModelRoutesRequest": ListModelRoutesRequest,
         "ListModelRoutesResponse": ListModelRoutesResponse,
         "CreateModelRouteRequest": CreateModelRouteRequest,
         "CreateModelRouteResponse": CreateModelRouteResponse,
         "UpdateModelRouteOperation": UpdateModelRouteOperation,
+        "ModelRouteGuardrailPolicyInput": ModelRouteGuardrailPolicyInput,
         "UpdateModelRouteRequest": UpdateModelRouteRequest,
         "UpdateModelRouteResponse": UpdateModelRouteResponse,
         "DeleteModelRouteRequest": DeleteModelRouteRequest,
@@ -1182,6 +1318,7 @@ _DESC = file_desc(
         "ValidateRouteJudgeBackendRequest": ValidateRouteJudgeBackendRequest,
         "ValidateRouteJudgeBackendResponse": ValidateRouteJudgeBackendResponse,
         "RouteDiagnostic": RouteDiagnostic,
+        "JudgeSessionAffinity": JudgeSessionAffinity,
         "JudgeMode": JudgeMode,
         "Classification": Classification,
     },

@@ -15,6 +15,7 @@ from protobuf.wkt.google.protobuf import empty_pb, field_mask_pb, struct_pb, tim
 from ....google.api import field_behavior_pb
 from ...arrow.v1 import arrow_pb
 from ...auth.v1 import permissions_pb
+from ...common.v1 import tag_filter_pb
 from ...flags.v1 import flags_pb
 from ...runtime.v1 import remote_python_call_pb
 from ...sandbox.v1 import service_pb
@@ -26,13 +27,14 @@ if TYPE_CHECKING:
     from protobuf import DescFile, Oneof
     from protobuf.wkt.google.protobuf.empty_pb import Empty
     from protobuf.wkt.google.protobuf.field_mask_pb import FieldMask
-    from protobuf.wkt.google.protobuf.struct_pb import Value
+    from protobuf.wkt.google.protobuf.struct_pb import Struct, Value
     from protobuf.wkt.google.protobuf.timestamp_pb import Timestamp
 
     from ...arrow.v1.arrow_pb import Schema
+    from ...common.v1.tag_filter_pb import TagFilter
     from ...runtime.v1.remote_python_call_pb import CallFunctionRequest, CallFunctionResponse, EnqueueRemoteCallRequest, EnqueueRemoteCallResponse
     from ...sandbox.v1.service_pb import GetOrBuildCustomImageResponse, ImageSpec
-    from ...scalinggroup.v1.service_pb import ScalingGroupResponse, ScalingGroupSpec, ScalingGroupVisibility
+    from ...scalinggroup.v1.service_pb import ScalingGroupResponse, ScalingGroupRevisionResponse, ScalingGroupSpec, ScalingGroupVisibility
     from ...volume.v2.volume_pb import CommitIntent, PathFileDelta, UploadedObjectReference, VolumeRef
 
 
@@ -1466,7 +1468,7 @@ class ExternalFunctionVersionKey(Message[_ExternalFunctionVersionKeyFields]):
         function_name: str
         version: int
 
-_GetExternalFunctionVersionRequestFields: TypeAlias = Literal["id", "key", "include_scaling_group", "include_active_schedule", "visibility", "include_deleted"]
+_GetExternalFunctionVersionRequestFields: TypeAlias = Literal["id", "key", "include_scaling_group", "include_active_schedule", "visibility", "include_deleted", "include_scaling_group_revision"]
 
 class GetExternalFunctionVersionRequest(Message[_GetExternalFunctionVersionRequestFields]):
     """
@@ -1497,9 +1499,17 @@ class GetExternalFunctionVersionRequest(Message[_GetExternalFunctionVersionReque
             ```proto
             optional bool include_deleted = 6;
             ```
+        include_scaling_group_revision:
+            Include the scaling-group revision recorded when this version was
+            deployed. `scaling_group` is the live group, which a later deployment
+            may have moved to another revision.
+
+            ```proto
+            optional bool include_scaling_group_revision = 7;
+            ```
     """
 
-    __slots__ = ("include_scaling_group", "include_active_schedule", "visibility", "include_deleted", "identifier")
+    __slots__ = ("include_scaling_group", "include_active_schedule", "visibility", "include_deleted", "include_scaling_group_revision", "identifier")
 
     if TYPE_CHECKING:
 
@@ -1511,6 +1521,7 @@ class GetExternalFunctionVersionRequest(Message[_GetExternalFunctionVersionReque
             include_active_schedule: bool | None = None,
             visibility: list[ExternalFunctionVisibility] | None = None,
             include_deleted: bool | None = None,
+            include_scaling_group_revision: bool | None = None,
         ) -> None:
             pass
 
@@ -1519,8 +1530,9 @@ class GetExternalFunctionVersionRequest(Message[_GetExternalFunctionVersionReque
         include_active_schedule: bool
         visibility: list[ExternalFunctionVisibility]
         include_deleted: bool
+        include_scaling_group_revision: bool
 
-_GetExternalFunctionVersionResponseFields: TypeAlias = Literal["external_function_version", "scaling_group", "active_schedule"]
+_GetExternalFunctionVersionResponseFields: TypeAlias = Literal["external_function_version", "scaling_group", "active_schedule", "scaling_group_revision"]
 
 class GetExternalFunctionVersionResponse(Message[_GetExternalFunctionVersionResponseFields]):
     """
@@ -1541,9 +1553,13 @@ class GetExternalFunctionVersionResponse(Message[_GetExternalFunctionVersionResp
             ```proto
             optional chalk.externalfunctioncatalog.v1.ActiveSchedule active_schedule = 3;
             ```
+        scaling_group_revision:
+            ```proto
+            optional chalk.scalinggroup.v1.ScalingGroupRevisionResponse scaling_group_revision = 4;
+            ```
     """
 
-    __slots__ = ("external_function_version", "scaling_group", "active_schedule")
+    __slots__ = ("external_function_version", "scaling_group", "active_schedule", "scaling_group_revision")
 
     if TYPE_CHECKING:
 
@@ -1553,12 +1569,14 @@ class GetExternalFunctionVersionResponse(Message[_GetExternalFunctionVersionResp
             external_function_version: ExternalFunctionVersion | None = None,
             scaling_group: ScalingGroupResponse | None = None,
             active_schedule: ActiveSchedule | None = None,
+            scaling_group_revision: ScalingGroupRevisionResponse | None = None,
         ) -> None:
             pass
 
         external_function_version: ExternalFunctionVersion | None
         scaling_group: ScalingGroupResponse | None
         active_schedule: ActiveSchedule | None
+        scaling_group_revision: ScalingGroupRevisionResponse | None
 
 _ExternalFunctionVersionSourceFileFields: TypeAlias = Literal["path", "size"]
 
@@ -1626,7 +1644,7 @@ class GetExternalFunctionVersionSourceRequest(Message[_GetExternalFunctionVersio
 
         function_version_id: str
 
-_GetExternalFunctionVersionSourceResponseFields: TypeAlias = Literal["volume_name", "volume_version_id", "primary_path", "source_files"]
+_GetExternalFunctionVersionSourceResponseFields: TypeAlias = Literal["volume_name", "volume_version_id", "primary_path", "source_files", "best_effort"]
 
 class GetExternalFunctionVersionSourceResponse(Message[_GetExternalFunctionVersionSourceResponseFields]):
     """
@@ -1636,7 +1654,7 @@ class GetExternalFunctionVersionSourceResponse(Message[_GetExternalFunctionVersi
 
     Attributes:
         volume_name:
-            The immutable source volume and version backing this function revision.
+            The source volume and the version whose files are listed.
 
             ```proto
             string volume_name = 1;
@@ -1646,8 +1664,9 @@ class GetExternalFunctionVersionSourceResponse(Message[_GetExternalFunctionVersi
             uint64 volume_version_id = 2;
             ```
         primary_path:
-            Best-effort entrypoint for the initial source view. Package deployments
-            may expose multiple files, all of which are listed in source_files.
+            Volume-relative path of the captured function source, or a best-effort
+            entrypoint when the version recorded none. Package deployments may expose
+            multiple files, all of which are listed in source_files.
 
             ```proto
             string primary_path = 3;
@@ -1656,9 +1675,17 @@ class GetExternalFunctionVersionSourceResponse(Message[_GetExternalFunctionVersi
             ```proto
             repeated chalk.externalfunctioncatalog.v1.ExternalFunctionVersionSourceFile source_files = 4;
             ```
+        best_effort:
+            True when the deployment mounted a ref rather than a pinned version.
+            volume_version_id is then the version that ref resolved to when listed,
+            which may differ from what the deployment ran.
+
+            ```proto
+            bool best_effort = 5;
+            ```
     """
 
-    __slots__ = ("volume_name", "volume_version_id", "primary_path", "source_files")
+    __slots__ = ("volume_name", "volume_version_id", "primary_path", "source_files", "best_effort")
 
     if TYPE_CHECKING:
 
@@ -1669,6 +1696,7 @@ class GetExternalFunctionVersionSourceResponse(Message[_GetExternalFunctionVersi
             volume_version_id: int = 0,
             primary_path: str = "",
             source_files: list[ExternalFunctionVersionSourceFile] | None = None,
+            best_effort: bool = False,
         ) -> None:
             pass
 
@@ -1676,6 +1704,7 @@ class GetExternalFunctionVersionSourceResponse(Message[_GetExternalFunctionVersi
         volume_version_id: int
         primary_path: str
         source_files: list[ExternalFunctionVersionSourceFile]
+        best_effort: bool
 
 _ActiveScheduleFields: TypeAlias = Literal["cron"]
 
@@ -1979,7 +2008,7 @@ class DeleteExternalFunctionResponse(Message[_DeleteExternalFunctionResponseFiel
         ) -> None:
             pass
 
-_ExternalFunctionSummaryFields: TypeAlias = Literal["name", "latest_version", "latest_scaling_group_name", "latest_updated_at", "config", "scaling_group", "active_schedule", "visibility", "created_at", "current_version", "function_id", "created_by"]
+_ExternalFunctionSummaryFields: TypeAlias = Literal["name", "latest_version", "latest_scaling_group_name", "latest_updated_at", "config", "scaling_group", "active_schedule", "visibility", "created_at", "current_version", "function_id", "created_by", "has_expression"]
 
 class ExternalFunctionSummary(Message[_ExternalFunctionSummaryFields]):
     """
@@ -2041,9 +2070,15 @@ class ExternalFunctionSummary(Message[_ExternalFunctionSummaryFields]):
             ```proto
             optional string created_by = 12;
             ```
+        has_expression:
+            Whether the active version has a ready expression for the current compiler version.
+
+            ```proto
+            bool has_expression = 13;
+            ```
     """
 
-    __slots__ = ("name", "latest_version", "latest_scaling_group_name", "latest_updated_at", "config", "scaling_group", "active_schedule", "visibility", "created_at", "current_version", "function_id", "created_by")
+    __slots__ = ("name", "latest_version", "latest_scaling_group_name", "latest_updated_at", "config", "scaling_group", "active_schedule", "visibility", "created_at", "current_version", "function_id", "created_by", "has_expression")
 
     if TYPE_CHECKING:
 
@@ -2062,6 +2097,7 @@ class ExternalFunctionSummary(Message[_ExternalFunctionSummaryFields]):
             current_version: int = 0,
             function_id: str = "",
             created_by: str | None = None,
+            has_expression: bool = False,
         ) -> None:
             pass
 
@@ -2077,6 +2113,7 @@ class ExternalFunctionSummary(Message[_ExternalFunctionSummaryFields]):
         current_version: int
         function_id: str
         created_by: str
+        has_expression: bool
 
 _ListExternalFunctionsRequestFields: TypeAlias = Literal["cursor", "limit", "include_scaling_group", "include_active_schedule", "include_deleted", "filters", "search", "sort_column", "sort_order"]
 
@@ -2154,7 +2191,7 @@ class ListExternalFunctionsRequest(Message[_ListExternalFunctionsRequestFields])
         sort_column: ExternalFunctionSortColumn
         sort_order: ExternalFunctionSortOrder
 
-_ListExternalFunctionsFiltersFields: TypeAlias = Literal["visibility", "statuses", "created_by", "tags"]
+_ListExternalFunctionsFiltersFields: TypeAlias = Literal["visibility", "statuses", "created_by", "tags", "tag_filter"]
 
 class ListExternalFunctionsFilters(Message[_ListExternalFunctionsFiltersFields]):
     """
@@ -2188,11 +2225,17 @@ class ListExternalFunctionsFilters(Message[_ListExternalFunctionsFiltersFields])
             Every key/value pair must match. Empty means no tag restriction.
 
             ```proto
-            map<string, string> tags = 4;
+            map<string, string> tags = 4 [deprecated = true];
+            ```
+        tag_filter:
+            Mutually exclusive with legacy tags; ANDed with other filters.
+
+            ```proto
+            optional chalk.common.v1.TagFilter tag_filter = 5;
             ```
     """
 
-    __slots__ = ("visibility", "statuses", "created_by", "tags")
+    __slots__ = ("visibility", "statuses", "created_by", "tags", "tag_filter")
 
     if TYPE_CHECKING:
 
@@ -2203,6 +2246,7 @@ class ListExternalFunctionsFilters(Message[_ListExternalFunctionsFiltersFields])
             statuses: list[str] | None = None,
             created_by: list[str] | None = None,
             tags: dict[str, str] | None = None,
+            tag_filter: TagFilter | None = None,
         ) -> None:
             pass
 
@@ -2210,6 +2254,7 @@ class ListExternalFunctionsFilters(Message[_ListExternalFunctionsFiltersFields])
         statuses: list[str]
         created_by: list[str]
         tags: dict[str, str]
+        tag_filter: TagFilter | None
 
 _ListExternalFunctionsResponseFields: TypeAlias = Literal["functions", "next_cursor"]
 
@@ -2435,6 +2480,163 @@ class CallExternalFunctionResponse(Message[_CallExternalFunctionResponseFields])
 
         body: Oneof[Literal["remote_call_response"], CallFunctionResponse] | Oneof[Literal["enqueue_remote_call_response"], EnqueueRemoteCallResponse] | None
 
+_DescribeExternalFunctionJsonRequestFields: TypeAlias = Literal["function"]
+
+class DescribeExternalFunctionJsonRequest(Message[_DescribeExternalFunctionJsonRequestFields]):
+    """
+    ```proto
+    message chalk.externalfunctioncatalog.v1.DescribeExternalFunctionJsonRequest
+    ```
+
+    Attributes:
+        function:
+            ```proto
+            optional chalk.externalfunctioncatalog.v1.ExternalFunctionVersionKey function = 1;
+            ```
+    """
+
+    __slots__ = ("function",)
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            function: ExternalFunctionVersionKey | None = None,
+        ) -> None:
+            pass
+
+        function: ExternalFunctionVersionKey | None
+
+_DescribeExternalFunctionJsonResponseFields: TypeAlias = Literal["function_name", "version", "input_json_schema", "output_json_schema"]
+
+class DescribeExternalFunctionJsonResponse(Message[_DescribeExternalFunctionJsonResponseFields]):
+    """
+    ```proto
+    message chalk.externalfunctioncatalog.v1.DescribeExternalFunctionJsonResponse
+    ```
+
+    Attributes:
+        function_name:
+            ```proto
+            string function_name = 1;
+            ```
+        version:
+            ```proto
+            int32 version = 2;
+            ```
+        input_json_schema:
+            JSON Schema object describing `args` of CallExternalFunctionJson.
+
+            ```proto
+            optional google.protobuf.Struct input_json_schema = 3;
+            ```
+        output_json_schema:
+            JSON Schema object describing `result` of CallExternalFunctionJson.
+
+            ```proto
+            optional google.protobuf.Struct output_json_schema = 4;
+            ```
+    """
+
+    __slots__ = ("function_name", "version", "input_json_schema", "output_json_schema")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            function_name: str = "",
+            version: int = 0,
+            input_json_schema: Struct | None = None,
+            output_json_schema: Struct | None = None,
+        ) -> None:
+            pass
+
+        function_name: str
+        version: int
+        input_json_schema: Struct | None
+        output_json_schema: Struct | None
+
+_CallExternalFunctionJsonRequestFields: TypeAlias = Literal["function", "args"]
+
+class CallExternalFunctionJsonRequest(Message[_CallExternalFunctionJsonRequestFields]):
+    """
+    ```proto
+    message chalk.externalfunctioncatalog.v1.CallExternalFunctionJsonRequest
+    ```
+
+    Attributes:
+        function:
+            ```proto
+            optional chalk.externalfunctioncatalog.v1.ExternalFunctionVersionKey function = 1;
+            ```
+        args:
+            Keyed by input column name. Each value is a scalar (one row) or an array
+            with one element per row; omitted nullable columns are null.
+
+            ```proto
+            optional google.protobuf.Struct args = 2;
+            ```
+    """
+
+    __slots__ = ("function", "args")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            function: ExternalFunctionVersionKey | None = None,
+            args: Struct | None = None,
+        ) -> None:
+            pass
+
+        function: ExternalFunctionVersionKey | None
+        args: Struct | None
+
+_CallExternalFunctionJsonResponseFields: TypeAlias = Literal["function_name", "version", "result"]
+
+class CallExternalFunctionJsonResponse(Message[_CallExternalFunctionJsonResponseFields]):
+    """
+    ```proto
+    message chalk.externalfunctioncatalog.v1.CallExternalFunctionJsonResponse
+    ```
+
+    Attributes:
+        function_name:
+            ```proto
+            string function_name = 1;
+            ```
+        version:
+            ```proto
+            int32 version = 2;
+            ```
+        result:
+            Column-oriented output: {"<column>": [v0, v1, ...]}.
+
+            ```proto
+            optional google.protobuf.Struct result = 3;
+            ```
+    """
+
+    __slots__ = ("function_name", "version", "result")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            function_name: str = "",
+            version: int = 0,
+            result: Struct | None = None,
+        ) -> None:
+            pass
+
+        function_name: str
+        version: int
+        result: Struct | None
+
 class RateLimitPer(Enum):
     """
     ```proto
@@ -2646,10 +2848,11 @@ class ExternalFunctionScheduledRunStatus(Enum):
 
 
 _DESC = file_desc(
-    b'\n.chalk/externalfunctioncatalog/v1/service.proto\x12 chalk.externalfunctioncatalog.v1\x1a\x1achalk/arrow/v1/arrow.proto\x1a\x1fchalk/auth/v1/permissions.proto\x1a\x1achalk/flags/v1/flags.proto\x1a)chalk/runtime/v1/remote_python_call.proto\x1a\x1echalk/sandbox/v1/service.proto\x1a#chalk/scalinggroup/v1/service.proto\x1a\x1echalk/utils/v1/sensitive.proto\x1a\x1cchalk/volume/v2/volume.proto\x1a\x1fgoogle/api/field_behavior.proto\x1a\x1bgoogle/protobuf/empty.proto\x1a google/protobuf/field_mask.proto\x1a\x1cgoogle/protobuf/struct.proto\x1a\x1fgoogle/protobuf/timestamp.proto"\xc8\x02\n\x0bRetryPolicy\x12\x1f\n\x0bmax_retries\x18\x01 \x01(\x05R\nmaxRetries\x121\n\x12initial_backoff_ms\x18\x02 \x01(\x05H\x00R\x10initialBackoffMs\x88\x01\x01\x122\n\x12backoff_multiplier\x18\x03 \x01(\x01H\x01R\x11backoffMultiplier\x88\x01\x01\x12)\n\x0emax_backoff_ms\x18\x04 \x01(\x05H\x02R\x0cmaxBackoffMs\x88\x01\x01\x12\x15\n\x03key\x18\x05 \x01(\tH\x03R\x03key\x88\x01\x01\x12\x1b\n\x06jitter\x18\x06 \x01(\x08H\x04R\x06jitter\x88\x01\x01B\x15\n\x13_initial_backoff_msB\x15\n\x13_backoff_multiplierB\x11\n\x0f_max_backoff_msB\x06\n\x04_keyB\t\n\x07_jitter"\x86\x01\n\x0fRateLimitPolicy\x12\x12\n\x04rate\x18\x01 \x01(\x05R\x04rate\x12@\n\x03per\x18\x02 \x01(\x0e2..chalk.externalfunctioncatalog.v1.RateLimitPerR\x03per\x12\x15\n\x03key\x18\x03 \x01(\tH\x00R\x03key\x88\x01\x01B\x06\n\x04_key"Y\n\x11ConcurrencyPolicy\x12%\n\x0emax_concurrent\x18\x01 \x01(\x05R\rmaxConcurrent\x12\x15\n\x03key\x18\x02 \x01(\tH\x00R\x03key\x88\x01\x01B\x06\n\x04_key"\x93\x01\n\x0bQueuePolicy\x12\x1b\n\tmax_items\x18\x01 \x01(\x05R\x08maxItems\x12\x15\n\x03key\x18\x02 \x01(\tH\x00R\x03key\x88\x01\x01\x121\n\x12result_ttl_seconds\x18\x03 \x01(\x05H\x01R\x10resultTtlSeconds\x88\x01\x01B\x06\n\x04_keyB\x15\n\x13_result_ttl_seconds"\x88\x01\n\rTracingPolicy\x12A\n\x04mode\x18\x01 \x01(\x0e2-.chalk.externalfunctioncatalog.v1.TracingModeR\x04mode\x12$\n\x0bsample_rate\x18\x02 \x01(\x01H\x00R\nsampleRate\x88\x01\x01B\x0e\n\x0c_sample_rate"r\n\x16FunctionSourceLocation\x12\x12\n\x04path\x18\x01 \x01(\tR\x04path\x12\x1f\n\x0bline_number\x18\x02 \x01(\rR\nlineNumber\x12#\n\rcolumn_number\x18\x03 \x01(\rR\x0ccolumnNumber"\xd5\x08\n\x0eFunctionConfig\x12m\n\x14serialization_format\x18\x01 \x01(\x0e25.chalk.externalfunctioncatalog.v1.SerializationFormatH\x00R\x13serializationFormat\x88\x01\x01\x12W\n\x07options\x18\x02 \x03(\x0b2=.chalk.externalfunctioncatalog.v1.FunctionConfig.OptionsEntryR\x07options\x123\n\x13max_buffer_duration\x18\x03 \x01(\x05H\x01R\x11maxBufferDuration\x88\x01\x01\x12/\n\x11max_batching_size\x18\x04 \x01(\x05H\x02R\x0fmaxBatchingSize\x88\x01\x01\x12U\n\x0cretry_policy\x18\x05 \x01(\x0b2-.chalk.externalfunctioncatalog.v1.RetryPolicyH\x03R\x0bretryPolicy\x88\x01\x01\x12U\n\nrate_limit\x18\x06 \x01(\x0b21.chalk.externalfunctioncatalog.v1.RateLimitPolicyH\x04R\trateLimit\x88\x01\x01\x12Z\n\x0bconcurrency\x18\x07 \x01(\x0b23.chalk.externalfunctioncatalog.v1.ConcurrencyPolicyH\x05R\x0bconcurrency\x88\x01\x01\x12H\n\x05queue\x18\x08 \x01(\x0b2-.chalk.externalfunctioncatalog.v1.QueuePolicyH\x06R\x05queue\x88\x01\x01\x12\x1f\n\x08schedule\x18\t \x01(\tH\x07R\x08schedule\x88\x01\x01\x12N\n\x07tracing\x18\n \x01(\x0b2/.chalk.externalfunctioncatalog.v1.TracingPolicyH\x08R\x07tracing\x88\x01\x01\x12f\n\x0fsource_location\x18\x0b \x01(\x0b28.chalk.externalfunctioncatalog.v1.FunctionSourceLocationH\tR\x0esourceLocation\x88\x01\x01\x1a:\n\x0cOptionsEntry\x12\x10\n\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B\x17\n\x15_serialization_formatB\x16\n\x14_max_buffer_durationB\x14\n\x12_max_batching_sizeB\x0f\n\r_retry_policyB\r\n\x0b_rate_limitB\x0e\n\x0c_concurrencyB\x08\n\x06_queueB\x0b\n\t_scheduleB\n\n\x08_tracingB\x12\n\x10_source_location"\x9c\x05\n\x17ExternalFunctionVersion\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id\x12\x1f\n\x0bfunction_id\x18\x0b \x01(\tR\nfunctionId\x12#\n\rfunction_name\x18\x02 \x01(\tR\x0cfunctionName\x12\x18\n\x07version\x18\x03 \x01(\x05R\x07version\x12D\n\x12input_arrow_schema\x18\x04 \x01(\x0b2\x16.chalk.arrow.v1.SchemaR\x10inputArrowSchema\x12F\n\x13output_arrow_schema\x18\x05 \x01(\x0b2\x16.chalk.arrow.v1.SchemaR\x11outputArrowSchema\x12,\n\x12scaling_group_name\x18\x06 \x01(\tR\x10scalingGroupName\x129\n\x19scaling_group_revision_id\x18\x07 \x01(\tR\x16scalingGroupRevisionId\x129\n\ncreated_at\x18\x08 \x01(\x0b2\x1a.google.protobuf.TimestampR\tcreatedAt\x12M\n\x06config\x18\t \x01(\x0b20.chalk.externalfunctioncatalog.v1.FunctionConfigH\x00R\x06config\x88\x01\x01\x12>\n\ndeleted_at\x18\n \x01(\x0b2\x1a.google.protobuf.TimestampH\x01R\tdeletedAt\x88\x01\x01\x12\'\n\ncreated_by\x18\x0c \x01(\tH\x02R\tcreatedByB\x03\xe0A\x03\x88\x01\x01B\t\n\x07_configB\r\n\x0b_deleted_atB\r\n\x0b_created_by"\xb6\x03\n$CreateExternalFunctionVersionRequest\x12#\n\rfunction_name\x18\x01 \x01(\tR\x0cfunctionName\x12D\n\x12input_arrow_schema\x18\x02 \x01(\x0b2\x16.chalk.arrow.v1.SchemaR\x10inputArrowSchema\x12F\n\x13output_arrow_schema\x18\x03 \x01(\x0b2\x16.chalk.arrow.v1.SchemaR\x11outputArrowSchema\x12;\n\x04spec\x18\x04 \x01(\x0b2\'.chalk.scalinggroup.v1.ScalingGroupSpecR\x04spec\x12M\n\x06config\x18\x05 \x01(\x0b20.chalk.externalfunctioncatalog.v1.FunctionConfigH\x00R\x06config\x88\x01\x01\x12D\n\x0evolume_commits\x18\x06 \x03(\x0b2\x1d.chalk.volume.v2.CommitIntentR\rvolumeCommitsB\t\n\x07_config"\xf0\x01\n%CreateExternalFunctionVersionResponse\x12u\n\x19external_function_version\x18\x01 \x01(\x0b29.chalk.externalfunctioncatalog.v1.ExternalFunctionVersionR\x17externalFunctionVersion\x12P\n\rscaling_group\x18\x02 \x01(\x0b2+.chalk.scalinggroup.v1.ScalingGroupResponseR\x0cscalingGroup"\x88\x03\n\x1bExternalFunctionVersionSpec\x12D\n\x12input_arrow_schema\x18\x01 \x01(\x0b2\x16.chalk.arrow.v1.SchemaR\x10inputArrowSchema\x12F\n\x13output_arrow_schema\x18\x02 \x01(\x0b2\x16.chalk.arrow.v1.SchemaR\x11outputArrowSchema\x12;\n\x04spec\x18\x03 \x01(\x0b2\'.chalk.scalinggroup.v1.ScalingGroupSpecR\x04spec\x12M\n\x06config\x18\x04 \x01(\x0b20.chalk.externalfunctioncatalog.v1.FunctionConfigH\x00R\x06config\x88\x01\x01\x12D\n\x0evolume_commits\x18\x05 \x03(\x0b2\x1d.chalk.volume.v2.CommitIntentR\rvolumeCommitsB\t\n\x07_config"\xb0\x03\n\x13DesiredFunctionSpec\x12`\n\x0cversion_spec\x18\x01 \x01(\x0b2=.chalk.externalfunctioncatalog.v1.ExternalFunctionVersionSpecR\x0bversionSpec\x121\n\x05image\x18\x02 \x01(\x0b2\x1b.chalk.sandbox.v1.ImageSpecR\x05image\x12O\n\x07sources\x18\x03 \x03(\x0b25.chalk.externalfunctioncatalog.v1.FunctionSourceMountR\x07sources\x12r\n\rlocal_secrets\x18\x04 \x03(\x0b2G.chalk.externalfunctioncatalog.v1.DesiredFunctionSpec.LocalSecretsEntryR\x0clocalSecretsB\x04\xd8\xa1\'\x01\x1a?\n\x11LocalSecretsEntry\x12\x10\n\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n\x05value\x18\x02 \x01(\tR\x05value:\x028\x01"U\n\x13FunctionSourceMount\x12\x1f\n\x0btree_digest\x18\x01 \x01(\tR\ntreeDigest\x12\x1d\n\nmount_path\x18\x02 \x01(\tR\tmountPath"w\n\x12FunctionSourceFile\x12\x12\n\x04path\x18\x01 \x01(\tR\x04path\x12%\n\x0econtent_digest\x18\x02 \x01(\tR\rcontentDigest\x12\x12\n\x04size\x18\x03 \x01(\x04R\x04size\x12\x12\n\x04mode\x18\x04 \x01(\rR\x04mode"\x85\x01\n\x16FunctionSourceManifest\x12\x1f\n\x0btree_digest\x18\x01 \x01(\tR\ntreeDigest\x12J\n\x05files\x18\x02 \x03(\x0b24.chalk.externalfunctioncatalog.v1.FunctionSourceFileR\x05files"\xbe\x02\n\x18FunctionDeploymentInputs\x12V\n\tmanifests\x18\x01 \x03(\x0b28.chalk.externalfunctioncatalog.v1.FunctionSourceManifestR\tmanifests\x124\n\x05files\x18\x02 \x03(\x0b2\x1e.chalk.volume.v2.PathFileDeltaR\x05files\x12S\n\x10uploaded_objects\x18\x03 \x03(\x0b2(.chalk.volume.v2.UploadedObjectReferenceR\x0fuploadedObjects\x12?\n\rupload_volume\x18\x04 \x01(\x0b2\x1a.chalk.volume.v2.VolumeRefR\x0cuploadVolume"\xbf\x02\n\x1dEnsureExternalFunctionRequest\x12\x1d\n\nrequest_id\x18\x01 \x01(\tR\trequestId\x12#\n\rfunction_name\x18\x02 \x01(\tR\x0cfunctionName\x12I\n\x04spec\x18\x03 \x01(\x0b25.chalk.externalfunctioncatalog.v1.DesiredFunctionSpecR\x04spec\x12*\n\x11force_new_version\x18\x04 \x01(\x08R\x0fforceNewVersion\x12c\n\x0fsupplied_inputs\x18\x05 \x01(\x0b2:.chalk.externalfunctioncatalog.v1.FunctionDeploymentInputsR\x0esuppliedInputs"\xa8\x01\n\x1fMissingFunctionDeploymentInputs\x12!\n\x0ctree_digests\x18\x01 \x03(\tR\x0btreeDigests\x12!\n\x0cfile_digests\x18\x02 \x03(\tR\x0bfileDigests\x12?\n\rupload_volume\x18\x03 \x01(\x0b2\x1a.chalk.volume.v2.VolumeRefR\x0cuploadVolume"\xf3\x01\n\x17EnsuredExternalFunction\x12_\n\x11external_function\x18\x01 \x01(\x0b22.chalk.externalfunctioncatalog.v1.ExternalFunctionR\x10externalFunction\x12P\n\rscaling_group\x18\x02 \x01(\x0b2+.chalk.scalinggroup.v1.ScalingGroupResponseR\x0cscalingGroup\x12%\n\x0ereused_version\x18\x03 \x01(\x08R\rreusedVersion"\xd2\x02\n\x1eEnsureExternalFunctionResponse\x12W\n\x08complete\x18\x01 \x01(\x0b29.chalk.externalfunctioncatalog.v1.EnsuredExternalFunctionH\x00R\x08complete\x12j\n\x0emissing_inputs\x18\x02 \x01(\x0b2A.chalk.externalfunctioncatalog.v1.MissingFunctionDeploymentInputsH\x00R\rmissingInputs\x12a\n\x13pending_image_build\x18\x03 \x01(\x0b2/.chalk.sandbox.v1.GetOrBuildCustomImageResponseH\x00R\x11pendingImageBuildB\x08\n\x06result"t\n\x17ExternalFunctionTraffic\x12Y\n\x07targets\x18\x01 \x03(\x0b2?.chalk.externalfunctioncatalog.v1.ExternalFunctionTrafficTargetR\x07targets"\xcf\x01\n\x1dExternalFunctionTrafficTarget\x12A\n\x1cexternal_function_version_id\x18\x01 \x01(\tH\x00R\x19externalFunctionVersionId\x12?\n\x0elatest_version\x18\x02 \x01(\x0b2\x16.google.protobuf.EmptyH\x00R\rlatestVersion\x12\x18\n\x07percent\x18\x03 \x01(\rR\x07percentB\x10\n\x0eversion_target"\x97\x01\n\x1dCreateExternalFunctionRequest\x12#\n\rfunction_name\x18\x01 \x01(\tR\x0cfunctionName\x12Q\n\x04spec\x18\x02 \x01(\x0b2=.chalk.externalfunctioncatalog.v1.ExternalFunctionVersionSpecR\x04spec"\x81\x01\n\x1eCreateExternalFunctionResponse\x12_\n\x11external_function\x18\x01 \x01(\x0b22.chalk.externalfunctioncatalog.v1.ExternalFunctionR\x10externalFunction"\xb6\x02\n\x1dUpdateExternalFunctionRequest\x120\n\x14external_function_id\x18\x01 \x01(\tR\x12externalFunctionId\x12Q\n\x04spec\x18\x02 \x01(\x0b2=.chalk.externalfunctioncatalog.v1.ExternalFunctionVersionSpecR\x04spec\x12S\n\x07traffic\x18\x03 \x01(\x0b29.chalk.externalfunctioncatalog.v1.ExternalFunctionTrafficR\x07traffic\x12;\n\x0bupdate_mask\x18\x04 \x01(\x0b2\x1a.google.protobuf.FieldMaskR\nupdateMask"\x81\x01\n\x1eUpdateExternalFunctionResponse\x12_\n\x11external_function\x18\x01 \x01(\x0b22.chalk.externalfunctioncatalog.v1.ExternalFunctionR\x10externalFunction"\x97\x03\n\x10ExternalFunction\x12\x0e\n\x02id\x18\x06 \x01(\tR\x02id\x12\x12\n\x04name\x18\x01 \x01(\tR\x04name\x12b\n\x0fcurrent_version\x18\x02 \x01(\x0b29.chalk.externalfunctioncatalog.v1.ExternalFunctionVersionR\x0ecurrentVersion\x129\n\ncreated_at\x18\x03 \x01(\x0b2\x1a.google.protobuf.TimestampR\tcreatedAt\x129\n\nupdated_at\x18\x04 \x01(\x0b2\x1a.google.protobuf.TimestampR\tupdatedAt\x12>\n\ndeleted_at\x18\x05 \x01(\x0b2\x1a.google.protobuf.TimestampH\x00R\tdeletedAt\x88\x01\x01\x12\'\n\ncreated_by\x18\x07 \x01(\tH\x01R\tcreatedByB\x03\xe0A\x03\x88\x01\x01B\r\n\x0b_deleted_atB\r\n\x0b_created_by"\xfc\x02\n\x1aGetExternalFunctionRequest\x12$\n\x0bfunction_id\x18\x01 \x01(\tH\x00R\nfunctionId\x88\x01\x01\x12(\n\rfunction_name\x18\x02 \x01(\tH\x01R\x0cfunctionName\x88\x01\x01\x12;\n\x17include_active_schedule\x18\x03 \x01(\x08H\x02R\x15includeActiveSchedule\x88\x01\x01\x127\n\x15include_scaling_group\x18\x04 \x01(\x08H\x03R\x13includeScalingGroup\x88\x01\x01\x12,\n\x0finclude_deleted\x18\x05 \x01(\x08H\x04R\x0eincludeDeleted\x88\x01\x01B\x0e\n\x0c_function_idB\x10\n\x0e_function_nameB\x1a\n\x18_include_active_scheduleB\x18\n\x16_include_scaling_groupB\x12\n\x10_include_deleted"\xdb\x02\n\x1bGetExternalFunctionResponse\x12_\n\x11external_function\x18\x01 \x01(\x0b22.chalk.externalfunctioncatalog.v1.ExternalFunctionR\x10externalFunction\x12^\n\x0factive_schedule\x18\x02 \x01(\x0b20.chalk.externalfunctioncatalog.v1.ActiveScheduleH\x00R\x0eactiveSchedule\x88\x01\x01\x12U\n\rscaling_group\x18\x03 \x01(\x0b2+.chalk.scalinggroup.v1.ScalingGroupResponseH\x01R\x0cscalingGroup\x88\x01\x01B\x12\n\x10_active_scheduleB\x10\n\x0e_scaling_group"\xb9\x01\n\x1aExternalFunctionVersionKey\x12$\n\x0bfunction_id\x18\x03 \x01(\tH\x00R\nfunctionId\x88\x01\x01\x12(\n\rfunction_name\x18\x01 \x01(\tH\x01R\x0cfunctionName\x88\x01\x01\x12\x1d\n\x07version\x18\x02 \x01(\x05H\x02R\x07version\x88\x01\x01B\x0e\n\x0c_function_idB\x10\n\x0e_function_nameB\n\n\x08_version"\xe5\x03\n!GetExternalFunctionVersionRequest\x12\x10\n\x02id\x18\x01 \x01(\tH\x00R\x02id\x12P\n\x03key\x18\x02 \x01(\x0b2<.chalk.externalfunctioncatalog.v1.ExternalFunctionVersionKeyH\x00R\x03key\x127\n\x15include_scaling_group\x18\x03 \x01(\x08H\x01R\x13includeScalingGroup\x88\x01\x01\x12;\n\x17include_active_schedule\x18\x04 \x01(\x08H\x02R\x15includeActiveSchedule\x88\x01\x01\x12`\n\nvisibility\x18\x05 \x03(\x0e2<.chalk.externalfunctioncatalog.v1.ExternalFunctionVisibilityR\nvisibilityB\x02\x18\x01\x12,\n\x0finclude_deleted\x18\x06 \x01(\x08H\x03R\x0eincludeDeleted\x88\x01\x01B\x0c\n\nidentifierB\x18\n\x16_include_scaling_groupB\x1a\n\x18_include_active_scheduleB\x12\n\x10_include_deleted"\xf8\x02\n"GetExternalFunctionVersionResponse\x12u\n\x19external_function_version\x18\x01 \x01(\x0b29.chalk.externalfunctioncatalog.v1.ExternalFunctionVersionR\x17externalFunctionVersion\x12U\n\rscaling_group\x18\x02 \x01(\x0b2+.chalk.scalinggroup.v1.ScalingGroupResponseH\x00R\x0cscalingGroup\x88\x01\x01\x12^\n\x0factive_schedule\x18\x03 \x01(\x0b20.chalk.externalfunctioncatalog.v1.ActiveScheduleH\x01R\x0eactiveSchedule\x88\x01\x01B\x10\n\x0e_scaling_groupB\x12\n\x10_active_schedule"K\n!ExternalFunctionVersionSourceFile\x12\x12\n\x04path\x18\x01 \x01(\tR\x04path\x12\x12\n\x04size\x18\x02 \x01(\x04R\x04size"Y\n\'GetExternalFunctionVersionSourceRequest\x12.\n\x13function_version_id\x18\x01 \x01(\tR\x11functionVersionId"\x82\x02\n(GetExternalFunctionVersionSourceResponse\x12\x1f\n\x0bvolume_name\x18\x01 \x01(\tR\nvolumeName\x12*\n\x11volume_version_id\x18\x02 \x01(\x04R\x0fvolumeVersionId\x12!\n\x0cprimary_path\x18\x03 \x01(\tR\x0bprimaryPath\x12f\n\x0csource_files\x18\x04 \x03(\x0b2C.chalk.externalfunctioncatalog.v1.ExternalFunctionVersionSourceFileR\x0bsourceFiles"$\n\x0eActiveSchedule\x12\x12\n\x04cron\x18\x01 \x01(\tR\x04cron"\xb8\x04\n#ListExternalFunctionVersionsRequest\x12$\n\x0bfunction_id\x18\t \x01(\tH\x00R\nfunctionId\x88\x01\x01\x12(\n\rfunction_name\x18\x04 \x01(\tH\x01R\x0cfunctionName\x88\x01\x01\x12\x10\n\x03ids\x18\x07 \x03(\tR\x03ids\x12\x1b\n\x06cursor\x18\x01 \x01(\tH\x02R\x06cursor\x88\x01\x01\x12\x19\n\x05limit\x18\x02 \x01(\x05H\x03R\x05limit\x88\x01\x01\x127\n\x15include_scaling_group\x18\x03 \x01(\x08H\x04R\x13includeScalingGroup\x88\x01\x01\x12,\n\x0finclude_deleted\x18\x06 \x01(\x08H\x05R\x0eincludeDeleted\x88\x01\x01\x12_\n\x07filters\x18\x05 \x01(\x0b2E.chalk.externalfunctioncatalog.v1.ListExternalFunctionVersionsFiltersR\x07filters\x12<\n\tread_mask\x18\x08 \x01(\x0b2\x1a.google.protobuf.FieldMaskH\x06R\x08readMask\x88\x01\x01B\x0e\n\x0c_function_idB\x10\n\x0e_function_nameB\t\n\x07_cursorB\x08\n\x06_limitB\x18\n\x16_include_scaling_groupB\x12\n\x10_include_deletedB\x0c\n\n_read_mask"\x87\x01\n#ListExternalFunctionVersionsFilters\x12`\n\nvisibility\x18\x01 \x03(\x0e2<.chalk.externalfunctioncatalog.v1.ExternalFunctionVisibilityR\nvisibilityB\x02\x18\x01"\x83\x02\n!ListExternalFunctionVersionsEntry\x12u\n\x19external_function_version\x18\x01 \x01(\x0b29.chalk.externalfunctioncatalog.v1.ExternalFunctionVersionR\x17externalFunctionVersion\x12U\n\rscaling_group\x18\x02 \x01(\x0b2+.chalk.scalinggroup.v1.ScalingGroupResponseH\x00R\x0cscalingGroup\x88\x01\x01B\x10\n\x0e_scaling_group"\xbb\x01\n$ListExternalFunctionVersionsResponse\x12]\n\x07entries\x18\x01 \x03(\x0b2C.chalk.externalfunctioncatalog.v1.ListExternalFunctionVersionsEntryR\x07entries\x12$\n\x0bnext_cursor\x18\x02 \x01(\tH\x00R\nnextCursor\x88\x01\x01B\x0e\n\x0c_next_cursor"\x98\x01\n$DeleteExternalFunctionVersionRequest\x12\x10\n\x02id\x18\x01 \x01(\tH\x00R\x02id\x12P\n\x03key\x18\x02 \x01(\x0b2<.chalk.externalfunctioncatalog.v1.ExternalFunctionVersionKeyH\x00R\x03keyB\x0c\n\nidentifier"\'\n%DeleteExternalFunctionVersionResponse"\x91\x01\n\x1dDeleteExternalFunctionRequest\x12$\n\x0bfunction_id\x18\x02 \x01(\tH\x00R\nfunctionId\x88\x01\x01\x12(\n\rfunction_name\x18\x01 \x01(\tH\x01R\x0cfunctionName\x88\x01\x01B\x0e\n\x0c_function_idB\x10\n\x0e_function_name" \n\x1eDeleteExternalFunctionResponse"\x9e\x06\n\x17ExternalFunctionSummary\x12\x12\n\x04name\x18\x01 \x01(\tR\x04name\x12%\n\x0elatest_version\x18\x02 \x01(\x05R\rlatestVersion\x129\n\x19latest_scaling_group_name\x18\x03 \x01(\tR\x16latestScalingGroupName\x12F\n\x11latest_updated_at\x18\x04 \x01(\x0b2\x1a.google.protobuf.TimestampR\x0flatestUpdatedAt\x12M\n\x06config\x18\x05 \x01(\x0b20.chalk.externalfunctioncatalog.v1.FunctionConfigH\x00R\x06config\x88\x01\x01\x12U\n\rscaling_group\x18\x06 \x01(\x0b2+.chalk.scalinggroup.v1.ScalingGroupResponseH\x01R\x0cscalingGroup\x88\x01\x01\x12^\n\x0factive_schedule\x18\x07 \x01(\x0b20.chalk.externalfunctioncatalog.v1.ActiveScheduleH\x02R\x0eactiveSchedule\x88\x01\x01\x12Q\n\nvisibility\x18\x08 \x01(\x0e2-.chalk.scalinggroup.v1.ScalingGroupVisibilityR\nvisibilityB\x02\x18\x01\x129\n\ncreated_at\x18\t \x01(\x0b2\x1a.google.protobuf.TimestampR\tcreatedAt\x12\'\n\x0fcurrent_version\x18\n \x01(\x05R\x0ecurrentVersion\x12\x1f\n\x0bfunction_id\x18\x0b \x01(\tR\nfunctionId\x12\'\n\ncreated_by\x18\x0c \x01(\tH\x03R\tcreatedByB\x03\xe0A\x03\x88\x01\x01B\t\n\x07_configB\x10\n\x0e_scaling_groupB\x12\n\x10_active_scheduleB\r\n\x0b_created_by"\x86\x05\n\x1cListExternalFunctionsRequest\x12\x1b\n\x06cursor\x18\x01 \x01(\tH\x00R\x06cursor\x88\x01\x01\x12\x19\n\x05limit\x18\x02 \x01(\x05H\x01R\x05limit\x88\x01\x01\x127\n\x15include_scaling_group\x18\x03 \x01(\x08H\x02R\x13includeScalingGroup\x88\x01\x01\x12;\n\x17include_active_schedule\x18\x04 \x01(\x08H\x03R\x15includeActiveSchedule\x88\x01\x01\x12,\n\x0finclude_deleted\x18\t \x01(\x08H\x04R\x0eincludeDeleted\x88\x01\x01\x12X\n\x07filters\x18\x05 \x01(\x0b2>.chalk.externalfunctioncatalog.v1.ListExternalFunctionsFiltersR\x07filters\x12\x16\n\x06search\x18\x06 \x01(\tR\x06search\x12]\n\x0bsort_column\x18\x07 \x01(\x0e2<.chalk.externalfunctioncatalog.v1.ExternalFunctionSortColumnR\nsortColumn\x12Z\n\nsort_order\x18\x08 \x01(\x0e2;.chalk.externalfunctioncatalog.v1.ExternalFunctionSortOrderR\tsortOrderB\t\n\x07_cursorB\x08\n\x06_limitB\x18\n\x16_include_scaling_groupB\x1a\n\x18_include_active_scheduleB\x12\n\x10_include_deleted"\xd2\x02\n\x1cListExternalFunctionsFilters\x12`\n\nvisibility\x18\x01 \x03(\x0e2<.chalk.externalfunctioncatalog.v1.ExternalFunctionVisibilityR\nvisibilityB\x02\x18\x01\x12\x1a\n\x08statuses\x18\x02 \x03(\tR\x08statuses\x12\x1d\n\ncreated_by\x18\x03 \x03(\tR\tcreatedBy\x12\\\n\x04tags\x18\x04 \x03(\x0b2H.chalk.externalfunctioncatalog.v1.ListExternalFunctionsFilters.TagsEntryR\x04tags\x1a7\n\tTagsEntry\x12\x10\n\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n\x05value\x18\x02 \x01(\tR\x05value:\x028\x01"\xae\x01\n\x1dListExternalFunctionsResponse\x12W\n\tfunctions\x18\x01 \x03(\x0b29.chalk.externalfunctioncatalog.v1.ExternalFunctionSummaryR\tfunctions\x12$\n\x0bnext_cursor\x18\x02 \x01(\tH\x00R\nnextCursor\x88\x01\x01B\x0e\n\x0c_next_cursor"\xe9\x01\n(ListExternalFunctionScheduledRunsRequest\x12$\n\x0bfunction_id\x18\x04 \x01(\tH\x00R\nfunctionId\x88\x01\x01\x12(\n\rfunction_name\x18\x01 \x01(\tH\x01R\x0cfunctionName\x88\x01\x01\x12\x1b\n\x06cursor\x18\x02 \x01(\tH\x02R\x06cursor\x88\x01\x01\x12\x19\n\x05limit\x18\x03 \x01(\x05H\x03R\x05limit\x88\x01\x01B\x0e\n\x0c_function_idB\x10\n\x0e_function_nameB\t\n\x07_cursorB\x08\n\x06_limit"\x86\x03\n\x1cExternalFunctionScheduledRun\x12\x0e\n\x02id\x18\x01 \x01(\x05R\x02id\x12\\\n\x06status\x18\x02 \x01(\x0e2D.chalk.externalfunctioncatalog.v1.ExternalFunctionScheduledRunStatusR\x06status\x129\n\ncreated_at\x18\x03 \x01(\x0b2\x1a.google.protobuf.TimestampR\tcreatedAt\x12h\n\x08metadata\x18\x04 \x03(\x0b2L.chalk.externalfunctioncatalog.v1.ExternalFunctionScheduledRun.MetadataEntryR\x08metadata\x1aS\n\rMetadataEntry\x12\x10\n\x03key\x18\x01 \x01(\tR\x03key\x12,\n\x05value\x18\x02 \x01(\x0b2\x16.google.protobuf.ValueR\x05value:\x028\x01"\xb5\x01\n)ListExternalFunctionScheduledRunsResponse\x12R\n\x04runs\x18\x01 \x03(\x0b2>.chalk.externalfunctioncatalog.v1.ExternalFunctionScheduledRunR\x04runs\x12$\n\x0bnext_cursor\x18\x02 \x01(\tH\x00R\nnextCursor\x88\x01\x01B\x0e\n\x0c_next_cursor"\xc5\x02\n\x1bCallExternalFunctionRequest\x12X\n\x08function\x18\x01 \x01(\x0b2<.chalk.externalfunctioncatalog.v1.ExternalFunctionVersionKeyR\x08function\x12W\n\x13remote_call_request\x18\x02 \x01(\x0b2%.chalk.runtime.v1.CallFunctionRequestH\x00R\x11remoteCallRequest\x12k\n\x1benqueue_remote_call_request\x18\x03 \x01(\x0b2*.chalk.runtime.v1.EnqueueRemoteCallRequestH\x00R\x18enqueueRemoteCallRequestB\x06\n\x04body"\xf2\x01\n\x1cCallExternalFunctionResponse\x12Z\n\x14remote_call_response\x18\x01 \x01(\x0b2&.chalk.runtime.v1.CallFunctionResponseH\x00R\x12remoteCallResponse\x12n\n\x1cenqueue_remote_call_response\x18\x02 \x01(\x0b2+.chalk.runtime.v1.EnqueueRemoteCallResponseH\x00R\x19enqueueRemoteCallResponseB\x06\n\x04body*}\n\x0cRateLimitPer\x12\x1e\n\x1aRATE_LIMIT_PER_UNSPECIFIED\x10\x00\x12\x19\n\x15RATE_LIMIT_PER_SECOND\x10\x01\x12\x19\n\x15RATE_LIMIT_PER_MINUTE\x10\x02\x12\x17\n\x13RATE_LIMIT_PER_HOUR\x10\x03*]\n\x13SerializationFormat\x12$\n SERIALIZATION_FORMAT_UNSPECIFIED\x10\x00\x12 \n\x1cSERIALIZATION_FORMAT_PYARROW\x10\x01*\xa0\x01\n\x0bTracingMode\x12\x1c\n\x18TRACING_MODE_UNSPECIFIED\x10\x00\x12(\n$TRACING_MODE_PARENT_BASED_ALWAYS_OFF\x10\x01\x12,\n(TRACING_MODE_PARENT_BASED_TRACE_ID_RATIO\x10\x02\x12\x1b\n\x17TRACING_MODE_ALWAYS_OFF\x10\x03*\xa7\x01\n\x1aExternalFunctionSortColumn\x12-\n)EXTERNAL_FUNCTION_SORT_COLUMN_UNSPECIFIED\x10\x00\x12,\n(EXTERNAL_FUNCTION_SORT_COLUMN_CREATED_AT\x10\x01\x12,\n(EXTERNAL_FUNCTION_SORT_COLUMN_UPDATED_AT\x10\x02*\x96\x01\n\x19ExternalFunctionSortOrder\x12,\n(EXTERNAL_FUNCTION_SORT_ORDER_UNSPECIFIED\x10\x00\x12%\n!EXTERNAL_FUNCTION_SORT_ORDER_DESC\x10\x01\x12$\n EXTERNAL_FUNCTION_SORT_ORDER_ASC\x10\x02*\xa2\x01\n\x1aExternalFunctionVisibility\x12,\n(EXTERNAL_FUNCTION_VISIBILITY_UNSPECIFIED\x10\x00\x12\'\n#EXTERNAL_FUNCTION_VISIBILITY_ACTIVE\x10\x01\x12)\n%EXTERNAL_FUNCTION_VISIBILITY_ARCHIVED\x10\x02\x1a\x02\x18\x01*\xce\x03\n"ExternalFunctionScheduledRunStatus\x126\n2EXTERNAL_FUNCTION_SCHEDULED_RUN_STATUS_UNSPECIFIED\x10\x00\x124\n0EXTERNAL_FUNCTION_SCHEDULED_RUN_STATUS_SCHEDULED\x10\x01\x122\n.EXTERNAL_FUNCTION_SCHEDULED_RUN_STATUS_RUNNING\x10\x02\x124\n0EXTERNAL_FUNCTION_SCHEDULED_RUN_STATUS_COMPLETED\x10\x03\x121\n-EXTERNAL_FUNCTION_SCHEDULED_RUN_STATUS_FAILED\x10\x04\x123\n/EXTERNAL_FUNCTION_SCHEDULED_RUN_STATUS_CANCELED\x10\x05\x124\n0EXTERNAL_FUNCTION_SCHEDULED_RUN_STATUS_NOT_READY\x10\x06\x122\n.EXTERNAL_FUNCTION_SCHEDULED_RUN_STATUS_WAITING\x10\x072\xd0\x14\n\x1eExternalFunctionCatalogService\x12\xf7\x01\n\x16EnsureExternalFunction\x12?.chalk.externalfunctioncatalog.v1.EnsureExternalFunctionRequest\x1a@.chalk.externalfunctioncatalog.v1.EnsureExternalFunctionResponse"Z\x80}\x0c\x92\xd3\x0eS\n\x16scaling_groups_enabled\x129This action is not enabled. Please contact Chalk Support.\x12\xf7\x01\n\x16CreateExternalFunction\x12?.chalk.externalfunctioncatalog.v1.CreateExternalFunctionRequest\x1a@.chalk.externalfunctioncatalog.v1.CreateExternalFunctionResponse"Z\x80}\x0c\x92\xd3\x0eS\n\x16scaling_groups_enabled\x129This action is not enabled. Please contact Chalk Support.\x12\xf7\x01\n\x16UpdateExternalFunction\x12?.chalk.externalfunctioncatalog.v1.UpdateExternalFunctionRequest\x1a@.chalk.externalfunctioncatalog.v1.UpdateExternalFunctionResponse"Z\x80}\x0e\x92\xd3\x0eS\n\x16scaling_groups_enabled\x129This action is not enabled. Please contact Chalk Support.\x12\x9a\x01\n\x13GetExternalFunction\x12<.chalk.externalfunctioncatalog.v1.GetExternalFunctionRequest\x1a=.chalk.externalfunctioncatalog.v1.GetExternalFunctionResponse"\x06\x90\x02\x01\x80}\x0b\x12\xa0\x01\n\x15ListExternalFunctions\x12>.chalk.externalfunctioncatalog.v1.ListExternalFunctionsRequest\x1a?.chalk.externalfunctioncatalog.v1.ListExternalFunctionsResponse"\x06\x90\x02\x01\x80}\x0b\x12\xa3\x01\n\x16DeleteExternalFunction\x12?.chalk.externalfunctioncatalog.v1.DeleteExternalFunctionRequest\x1a@.chalk.externalfunctioncatalog.v1.DeleteExternalFunctionResponse"\x06\x90\x02\x02\x80}\x0e\x12\xc4\x01\n!ListExternalFunctionScheduledRuns\x12J.chalk.externalfunctioncatalog.v1.ListExternalFunctionScheduledRunsRequest\x1aK.chalk.externalfunctioncatalog.v1.ListExternalFunctionScheduledRunsResponse"\x06\x90\x02\x01\x80}\x0b\x12\x9a\x01\n\x14CallExternalFunction\x12=.chalk.externalfunctioncatalog.v1.CallExternalFunctionRequest\x1a>.chalk.externalfunctioncatalog.v1.CallExternalFunctionResponse"\x03\x80}\x0e\x12\x8c\x02\n\x1dCreateExternalFunctionVersion\x12F.chalk.externalfunctioncatalog.v1.CreateExternalFunctionVersionRequest\x1aG.chalk.externalfunctioncatalog.v1.CreateExternalFunctionVersionResponse"Z\x80}\x0c\x92\xd3\x0eS\n\x16scaling_groups_enabled\x129This action is not enabled. Please contact Chalk Support.\x12\xaf\x01\n\x1aGetExternalFunctionVersion\x12C.chalk.externalfunctioncatalog.v1.GetExternalFunctionVersionRequest\x1aD.chalk.externalfunctioncatalog.v1.GetExternalFunctionVersionResponse"\x06\x90\x02\x01\x80}\x0b\x12\xc1\x01\n GetExternalFunctionVersionSource\x12I.chalk.externalfunctioncatalog.v1.GetExternalFunctionVersionSourceRequest\x1aJ.chalk.externalfunctioncatalog.v1.GetExternalFunctionVersionSourceResponse"\x06\x90\x02\x01\x80}\x0b\x12\xb5\x01\n\x1cListExternalFunctionVersions\x12E.chalk.externalfunctioncatalog.v1.ListExternalFunctionVersionsRequest\x1aF.chalk.externalfunctioncatalog.v1.ListExternalFunctionVersionsResponse"\x06\x90\x02\x01\x80}\x0b\x12\xb8\x01\n\x1dDeleteExternalFunctionVersion\x12F.chalk.externalfunctioncatalog.v1.DeleteExternalFunctionVersionRequest\x1aG.chalk.externalfunctioncatalog.v1.DeleteExternalFunctionVersionResponse"\x06\x88\x02\x01\x80}\x0eB\x8c\x02\n$com.chalk.externalfunctioncatalog.v1B\x0cServiceProtoP\x01Z4externalfunctioncatalog/v1;externalfunctioncatalogv1\xa2\x02\x03CEX\xaa\x02 Chalk.Externalfunctioncatalog.V1\xca\x02 Chalk\\Externalfunctioncatalog\\V1\xe2\x02,Chalk\\Externalfunctioncatalog\\V1\\GPBMetadata\xea\x02"Chalk::Externalfunctioncatalog::V1b\x06proto3',
+    b'\n.chalk/externalfunctioncatalog/v1/service.proto\x12 chalk.externalfunctioncatalog.v1\x1a\x1achalk/arrow/v1/arrow.proto\x1a\x1fchalk/auth/v1/permissions.proto\x1a chalk/common/v1/tag_filter.proto\x1a\x1achalk/flags/v1/flags.proto\x1a)chalk/runtime/v1/remote_python_call.proto\x1a\x1echalk/sandbox/v1/service.proto\x1a#chalk/scalinggroup/v1/service.proto\x1a\x1echalk/utils/v1/sensitive.proto\x1a\x1cchalk/volume/v2/volume.proto\x1a\x1fgoogle/api/field_behavior.proto\x1a\x1bgoogle/protobuf/empty.proto\x1a google/protobuf/field_mask.proto\x1a\x1cgoogle/protobuf/struct.proto\x1a\x1fgoogle/protobuf/timestamp.proto"\xc8\x02\n\x0bRetryPolicy\x12\x1f\n\x0bmax_retries\x18\x01 \x01(\x05R\nmaxRetries\x121\n\x12initial_backoff_ms\x18\x02 \x01(\x05H\x00R\x10initialBackoffMs\x88\x01\x01\x122\n\x12backoff_multiplier\x18\x03 \x01(\x01H\x01R\x11backoffMultiplier\x88\x01\x01\x12)\n\x0emax_backoff_ms\x18\x04 \x01(\x05H\x02R\x0cmaxBackoffMs\x88\x01\x01\x12\x15\n\x03key\x18\x05 \x01(\tH\x03R\x03key\x88\x01\x01\x12\x1b\n\x06jitter\x18\x06 \x01(\x08H\x04R\x06jitter\x88\x01\x01B\x15\n\x13_initial_backoff_msB\x15\n\x13_backoff_multiplierB\x11\n\x0f_max_backoff_msB\x06\n\x04_keyB\t\n\x07_jitter"\x86\x01\n\x0fRateLimitPolicy\x12\x12\n\x04rate\x18\x01 \x01(\x05R\x04rate\x12@\n\x03per\x18\x02 \x01(\x0e2..chalk.externalfunctioncatalog.v1.RateLimitPerR\x03per\x12\x15\n\x03key\x18\x03 \x01(\tH\x00R\x03key\x88\x01\x01B\x06\n\x04_key"Y\n\x11ConcurrencyPolicy\x12%\n\x0emax_concurrent\x18\x01 \x01(\x05R\rmaxConcurrent\x12\x15\n\x03key\x18\x02 \x01(\tH\x00R\x03key\x88\x01\x01B\x06\n\x04_key"\x93\x01\n\x0bQueuePolicy\x12\x1b\n\tmax_items\x18\x01 \x01(\x05R\x08maxItems\x12\x15\n\x03key\x18\x02 \x01(\tH\x00R\x03key\x88\x01\x01\x121\n\x12result_ttl_seconds\x18\x03 \x01(\x05H\x01R\x10resultTtlSeconds\x88\x01\x01B\x06\n\x04_keyB\x15\n\x13_result_ttl_seconds"\x88\x01\n\rTracingPolicy\x12A\n\x04mode\x18\x01 \x01(\x0e2-.chalk.externalfunctioncatalog.v1.TracingModeR\x04mode\x12$\n\x0bsample_rate\x18\x02 \x01(\x01H\x00R\nsampleRate\x88\x01\x01B\x0e\n\x0c_sample_rate"r\n\x16FunctionSourceLocation\x12\x12\n\x04path\x18\x01 \x01(\tR\x04path\x12\x1f\n\x0bline_number\x18\x02 \x01(\rR\nlineNumber\x12#\n\rcolumn_number\x18\x03 \x01(\rR\x0ccolumnNumber"\xd5\x08\n\x0eFunctionConfig\x12m\n\x14serialization_format\x18\x01 \x01(\x0e25.chalk.externalfunctioncatalog.v1.SerializationFormatH\x00R\x13serializationFormat\x88\x01\x01\x12W\n\x07options\x18\x02 \x03(\x0b2=.chalk.externalfunctioncatalog.v1.FunctionConfig.OptionsEntryR\x07options\x123\n\x13max_buffer_duration\x18\x03 \x01(\x05H\x01R\x11maxBufferDuration\x88\x01\x01\x12/\n\x11max_batching_size\x18\x04 \x01(\x05H\x02R\x0fmaxBatchingSize\x88\x01\x01\x12U\n\x0cretry_policy\x18\x05 \x01(\x0b2-.chalk.externalfunctioncatalog.v1.RetryPolicyH\x03R\x0bretryPolicy\x88\x01\x01\x12U\n\nrate_limit\x18\x06 \x01(\x0b21.chalk.externalfunctioncatalog.v1.RateLimitPolicyH\x04R\trateLimit\x88\x01\x01\x12Z\n\x0bconcurrency\x18\x07 \x01(\x0b23.chalk.externalfunctioncatalog.v1.ConcurrencyPolicyH\x05R\x0bconcurrency\x88\x01\x01\x12H\n\x05queue\x18\x08 \x01(\x0b2-.chalk.externalfunctioncatalog.v1.QueuePolicyH\x06R\x05queue\x88\x01\x01\x12\x1f\n\x08schedule\x18\t \x01(\tH\x07R\x08schedule\x88\x01\x01\x12N\n\x07tracing\x18\n \x01(\x0b2/.chalk.externalfunctioncatalog.v1.TracingPolicyH\x08R\x07tracing\x88\x01\x01\x12f\n\x0fsource_location\x18\x0b \x01(\x0b28.chalk.externalfunctioncatalog.v1.FunctionSourceLocationH\tR\x0esourceLocation\x88\x01\x01\x1a:\n\x0cOptionsEntry\x12\x10\n\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B\x17\n\x15_serialization_formatB\x16\n\x14_max_buffer_durationB\x14\n\x12_max_batching_sizeB\x0f\n\r_retry_policyB\r\n\x0b_rate_limitB\x0e\n\x0c_concurrencyB\x08\n\x06_queueB\x0b\n\t_scheduleB\n\n\x08_tracingB\x12\n\x10_source_location"\x9c\x05\n\x17ExternalFunctionVersion\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id\x12\x1f\n\x0bfunction_id\x18\x0b \x01(\tR\nfunctionId\x12#\n\rfunction_name\x18\x02 \x01(\tR\x0cfunctionName\x12\x18\n\x07version\x18\x03 \x01(\x05R\x07version\x12D\n\x12input_arrow_schema\x18\x04 \x01(\x0b2\x16.chalk.arrow.v1.SchemaR\x10inputArrowSchema\x12F\n\x13output_arrow_schema\x18\x05 \x01(\x0b2\x16.chalk.arrow.v1.SchemaR\x11outputArrowSchema\x12,\n\x12scaling_group_name\x18\x06 \x01(\tR\x10scalingGroupName\x129\n\x19scaling_group_revision_id\x18\x07 \x01(\tR\x16scalingGroupRevisionId\x129\n\ncreated_at\x18\x08 \x01(\x0b2\x1a.google.protobuf.TimestampR\tcreatedAt\x12M\n\x06config\x18\t \x01(\x0b20.chalk.externalfunctioncatalog.v1.FunctionConfigH\x00R\x06config\x88\x01\x01\x12>\n\ndeleted_at\x18\n \x01(\x0b2\x1a.google.protobuf.TimestampH\x01R\tdeletedAt\x88\x01\x01\x12\'\n\ncreated_by\x18\x0c \x01(\tH\x02R\tcreatedByB\x03\xe0A\x03\x88\x01\x01B\t\n\x07_configB\r\n\x0b_deleted_atB\r\n\x0b_created_by"\xb6\x03\n$CreateExternalFunctionVersionRequest\x12#\n\rfunction_name\x18\x01 \x01(\tR\x0cfunctionName\x12D\n\x12input_arrow_schema\x18\x02 \x01(\x0b2\x16.chalk.arrow.v1.SchemaR\x10inputArrowSchema\x12F\n\x13output_arrow_schema\x18\x03 \x01(\x0b2\x16.chalk.arrow.v1.SchemaR\x11outputArrowSchema\x12;\n\x04spec\x18\x04 \x01(\x0b2\'.chalk.scalinggroup.v1.ScalingGroupSpecR\x04spec\x12M\n\x06config\x18\x05 \x01(\x0b20.chalk.externalfunctioncatalog.v1.FunctionConfigH\x00R\x06config\x88\x01\x01\x12D\n\x0evolume_commits\x18\x06 \x03(\x0b2\x1d.chalk.volume.v2.CommitIntentR\rvolumeCommitsB\t\n\x07_config"\xf0\x01\n%CreateExternalFunctionVersionResponse\x12u\n\x19external_function_version\x18\x01 \x01(\x0b29.chalk.externalfunctioncatalog.v1.ExternalFunctionVersionR\x17externalFunctionVersion\x12P\n\rscaling_group\x18\x02 \x01(\x0b2+.chalk.scalinggroup.v1.ScalingGroupResponseR\x0cscalingGroup"\x88\x03\n\x1bExternalFunctionVersionSpec\x12D\n\x12input_arrow_schema\x18\x01 \x01(\x0b2\x16.chalk.arrow.v1.SchemaR\x10inputArrowSchema\x12F\n\x13output_arrow_schema\x18\x02 \x01(\x0b2\x16.chalk.arrow.v1.SchemaR\x11outputArrowSchema\x12;\n\x04spec\x18\x03 \x01(\x0b2\'.chalk.scalinggroup.v1.ScalingGroupSpecR\x04spec\x12M\n\x06config\x18\x04 \x01(\x0b20.chalk.externalfunctioncatalog.v1.FunctionConfigH\x00R\x06config\x88\x01\x01\x12D\n\x0evolume_commits\x18\x05 \x03(\x0b2\x1d.chalk.volume.v2.CommitIntentR\rvolumeCommitsB\t\n\x07_config"\xb0\x03\n\x13DesiredFunctionSpec\x12`\n\x0cversion_spec\x18\x01 \x01(\x0b2=.chalk.externalfunctioncatalog.v1.ExternalFunctionVersionSpecR\x0bversionSpec\x121\n\x05image\x18\x02 \x01(\x0b2\x1b.chalk.sandbox.v1.ImageSpecR\x05image\x12O\n\x07sources\x18\x03 \x03(\x0b25.chalk.externalfunctioncatalog.v1.FunctionSourceMountR\x07sources\x12r\n\rlocal_secrets\x18\x04 \x03(\x0b2G.chalk.externalfunctioncatalog.v1.DesiredFunctionSpec.LocalSecretsEntryR\x0clocalSecretsB\x04\xd8\xa1\'\x01\x1a?\n\x11LocalSecretsEntry\x12\x10\n\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n\x05value\x18\x02 \x01(\tR\x05value:\x028\x01"U\n\x13FunctionSourceMount\x12\x1f\n\x0btree_digest\x18\x01 \x01(\tR\ntreeDigest\x12\x1d\n\nmount_path\x18\x02 \x01(\tR\tmountPath"w\n\x12FunctionSourceFile\x12\x12\n\x04path\x18\x01 \x01(\tR\x04path\x12%\n\x0econtent_digest\x18\x02 \x01(\tR\rcontentDigest\x12\x12\n\x04size\x18\x03 \x01(\x04R\x04size\x12\x12\n\x04mode\x18\x04 \x01(\rR\x04mode"\x85\x01\n\x16FunctionSourceManifest\x12\x1f\n\x0btree_digest\x18\x01 \x01(\tR\ntreeDigest\x12J\n\x05files\x18\x02 \x03(\x0b24.chalk.externalfunctioncatalog.v1.FunctionSourceFileR\x05files"\xbe\x02\n\x18FunctionDeploymentInputs\x12V\n\tmanifests\x18\x01 \x03(\x0b28.chalk.externalfunctioncatalog.v1.FunctionSourceManifestR\tmanifests\x124\n\x05files\x18\x02 \x03(\x0b2\x1e.chalk.volume.v2.PathFileDeltaR\x05files\x12S\n\x10uploaded_objects\x18\x03 \x03(\x0b2(.chalk.volume.v2.UploadedObjectReferenceR\x0fuploadedObjects\x12?\n\rupload_volume\x18\x04 \x01(\x0b2\x1a.chalk.volume.v2.VolumeRefR\x0cuploadVolume"\xbf\x02\n\x1dEnsureExternalFunctionRequest\x12\x1d\n\nrequest_id\x18\x01 \x01(\tR\trequestId\x12#\n\rfunction_name\x18\x02 \x01(\tR\x0cfunctionName\x12I\n\x04spec\x18\x03 \x01(\x0b25.chalk.externalfunctioncatalog.v1.DesiredFunctionSpecR\x04spec\x12*\n\x11force_new_version\x18\x04 \x01(\x08R\x0fforceNewVersion\x12c\n\x0fsupplied_inputs\x18\x05 \x01(\x0b2:.chalk.externalfunctioncatalog.v1.FunctionDeploymentInputsR\x0esuppliedInputs"\xa8\x01\n\x1fMissingFunctionDeploymentInputs\x12!\n\x0ctree_digests\x18\x01 \x03(\tR\x0btreeDigests\x12!\n\x0cfile_digests\x18\x02 \x03(\tR\x0bfileDigests\x12?\n\rupload_volume\x18\x03 \x01(\x0b2\x1a.chalk.volume.v2.VolumeRefR\x0cuploadVolume"\xf3\x01\n\x17EnsuredExternalFunction\x12_\n\x11external_function\x18\x01 \x01(\x0b22.chalk.externalfunctioncatalog.v1.ExternalFunctionR\x10externalFunction\x12P\n\rscaling_group\x18\x02 \x01(\x0b2+.chalk.scalinggroup.v1.ScalingGroupResponseR\x0cscalingGroup\x12%\n\x0ereused_version\x18\x03 \x01(\x08R\rreusedVersion"\xd2\x02\n\x1eEnsureExternalFunctionResponse\x12W\n\x08complete\x18\x01 \x01(\x0b29.chalk.externalfunctioncatalog.v1.EnsuredExternalFunctionH\x00R\x08complete\x12j\n\x0emissing_inputs\x18\x02 \x01(\x0b2A.chalk.externalfunctioncatalog.v1.MissingFunctionDeploymentInputsH\x00R\rmissingInputs\x12a\n\x13pending_image_build\x18\x03 \x01(\x0b2/.chalk.sandbox.v1.GetOrBuildCustomImageResponseH\x00R\x11pendingImageBuildB\x08\n\x06result"t\n\x17ExternalFunctionTraffic\x12Y\n\x07targets\x18\x01 \x03(\x0b2?.chalk.externalfunctioncatalog.v1.ExternalFunctionTrafficTargetR\x07targets"\xcf\x01\n\x1dExternalFunctionTrafficTarget\x12A\n\x1cexternal_function_version_id\x18\x01 \x01(\tH\x00R\x19externalFunctionVersionId\x12?\n\x0elatest_version\x18\x02 \x01(\x0b2\x16.google.protobuf.EmptyH\x00R\rlatestVersion\x12\x18\n\x07percent\x18\x03 \x01(\rR\x07percentB\x10\n\x0eversion_target"\x97\x01\n\x1dCreateExternalFunctionRequest\x12#\n\rfunction_name\x18\x01 \x01(\tR\x0cfunctionName\x12Q\n\x04spec\x18\x02 \x01(\x0b2=.chalk.externalfunctioncatalog.v1.ExternalFunctionVersionSpecR\x04spec"\x81\x01\n\x1eCreateExternalFunctionResponse\x12_\n\x11external_function\x18\x01 \x01(\x0b22.chalk.externalfunctioncatalog.v1.ExternalFunctionR\x10externalFunction"\xb6\x02\n\x1dUpdateExternalFunctionRequest\x120\n\x14external_function_id\x18\x01 \x01(\tR\x12externalFunctionId\x12Q\n\x04spec\x18\x02 \x01(\x0b2=.chalk.externalfunctioncatalog.v1.ExternalFunctionVersionSpecR\x04spec\x12S\n\x07traffic\x18\x03 \x01(\x0b29.chalk.externalfunctioncatalog.v1.ExternalFunctionTrafficR\x07traffic\x12;\n\x0bupdate_mask\x18\x04 \x01(\x0b2\x1a.google.protobuf.FieldMaskR\nupdateMask"\x81\x01\n\x1eUpdateExternalFunctionResponse\x12_\n\x11external_function\x18\x01 \x01(\x0b22.chalk.externalfunctioncatalog.v1.ExternalFunctionR\x10externalFunction"\x97\x03\n\x10ExternalFunction\x12\x0e\n\x02id\x18\x06 \x01(\tR\x02id\x12\x12\n\x04name\x18\x01 \x01(\tR\x04name\x12b\n\x0fcurrent_version\x18\x02 \x01(\x0b29.chalk.externalfunctioncatalog.v1.ExternalFunctionVersionR\x0ecurrentVersion\x129\n\ncreated_at\x18\x03 \x01(\x0b2\x1a.google.protobuf.TimestampR\tcreatedAt\x129\n\nupdated_at\x18\x04 \x01(\x0b2\x1a.google.protobuf.TimestampR\tupdatedAt\x12>\n\ndeleted_at\x18\x05 \x01(\x0b2\x1a.google.protobuf.TimestampH\x00R\tdeletedAt\x88\x01\x01\x12\'\n\ncreated_by\x18\x07 \x01(\tH\x01R\tcreatedByB\x03\xe0A\x03\x88\x01\x01B\r\n\x0b_deleted_atB\r\n\x0b_created_by"\xfc\x02\n\x1aGetExternalFunctionRequest\x12$\n\x0bfunction_id\x18\x01 \x01(\tH\x00R\nfunctionId\x88\x01\x01\x12(\n\rfunction_name\x18\x02 \x01(\tH\x01R\x0cfunctionName\x88\x01\x01\x12;\n\x17include_active_schedule\x18\x03 \x01(\x08H\x02R\x15includeActiveSchedule\x88\x01\x01\x127\n\x15include_scaling_group\x18\x04 \x01(\x08H\x03R\x13includeScalingGroup\x88\x01\x01\x12,\n\x0finclude_deleted\x18\x05 \x01(\x08H\x04R\x0eincludeDeleted\x88\x01\x01B\x0e\n\x0c_function_idB\x10\n\x0e_function_nameB\x1a\n\x18_include_active_scheduleB\x18\n\x16_include_scaling_groupB\x12\n\x10_include_deleted"\xdb\x02\n\x1bGetExternalFunctionResponse\x12_\n\x11external_function\x18\x01 \x01(\x0b22.chalk.externalfunctioncatalog.v1.ExternalFunctionR\x10externalFunction\x12^\n\x0factive_schedule\x18\x02 \x01(\x0b20.chalk.externalfunctioncatalog.v1.ActiveScheduleH\x00R\x0eactiveSchedule\x88\x01\x01\x12U\n\rscaling_group\x18\x03 \x01(\x0b2+.chalk.scalinggroup.v1.ScalingGroupResponseH\x01R\x0cscalingGroup\x88\x01\x01B\x12\n\x10_active_scheduleB\x10\n\x0e_scaling_group"\xb9\x01\n\x1aExternalFunctionVersionKey\x12$\n\x0bfunction_id\x18\x03 \x01(\tH\x00R\nfunctionId\x88\x01\x01\x12(\n\rfunction_name\x18\x01 \x01(\tH\x01R\x0cfunctionName\x88\x01\x01\x12\x1d\n\x07version\x18\x02 \x01(\x05H\x02R\x07version\x88\x01\x01B\x0e\n\x0c_function_idB\x10\n\x0e_function_nameB\n\n\x08_version"\xd2\x04\n!GetExternalFunctionVersionRequest\x12\x10\n\x02id\x18\x01 \x01(\tH\x00R\x02id\x12P\n\x03key\x18\x02 \x01(\x0b2<.chalk.externalfunctioncatalog.v1.ExternalFunctionVersionKeyH\x00R\x03key\x127\n\x15include_scaling_group\x18\x03 \x01(\x08H\x01R\x13includeScalingGroup\x88\x01\x01\x12;\n\x17include_active_schedule\x18\x04 \x01(\x08H\x02R\x15includeActiveSchedule\x88\x01\x01\x12`\n\nvisibility\x18\x05 \x03(\x0e2<.chalk.externalfunctioncatalog.v1.ExternalFunctionVisibilityR\nvisibilityB\x02\x18\x01\x12,\n\x0finclude_deleted\x18\x06 \x01(\x08H\x03R\x0eincludeDeleted\x88\x01\x01\x12H\n\x1einclude_scaling_group_revision\x18\x07 \x01(\x08H\x04R\x1bincludeScalingGroupRevision\x88\x01\x01B\x0c\n\nidentifierB\x18\n\x16_include_scaling_groupB\x1a\n\x18_include_active_scheduleB\x12\n\x10_include_deletedB!\n\x1f_include_scaling_group_revision"\x83\x04\n"GetExternalFunctionVersionResponse\x12u\n\x19external_function_version\x18\x01 \x01(\x0b29.chalk.externalfunctioncatalog.v1.ExternalFunctionVersionR\x17externalFunctionVersion\x12U\n\rscaling_group\x18\x02 \x01(\x0b2+.chalk.scalinggroup.v1.ScalingGroupResponseH\x00R\x0cscalingGroup\x88\x01\x01\x12^\n\x0factive_schedule\x18\x03 \x01(\x0b20.chalk.externalfunctioncatalog.v1.ActiveScheduleH\x01R\x0eactiveSchedule\x88\x01\x01\x12n\n\x16scaling_group_revision\x18\x04 \x01(\x0b23.chalk.scalinggroup.v1.ScalingGroupRevisionResponseH\x02R\x14scalingGroupRevision\x88\x01\x01B\x10\n\x0e_scaling_groupB\x12\n\x10_active_scheduleB\x19\n\x17_scaling_group_revision"K\n!ExternalFunctionVersionSourceFile\x12\x12\n\x04path\x18\x01 \x01(\tR\x04path\x12\x12\n\x04size\x18\x02 \x01(\x04R\x04size"Y\n\'GetExternalFunctionVersionSourceRequest\x12.\n\x13function_version_id\x18\x01 \x01(\tR\x11functionVersionId"\xa3\x02\n(GetExternalFunctionVersionSourceResponse\x12\x1f\n\x0bvolume_name\x18\x01 \x01(\tR\nvolumeName\x12*\n\x11volume_version_id\x18\x02 \x01(\x04R\x0fvolumeVersionId\x12!\n\x0cprimary_path\x18\x03 \x01(\tR\x0bprimaryPath\x12f\n\x0csource_files\x18\x04 \x03(\x0b2C.chalk.externalfunctioncatalog.v1.ExternalFunctionVersionSourceFileR\x0bsourceFiles\x12\x1f\n\x0bbest_effort\x18\x05 \x01(\x08R\nbestEffort"$\n\x0eActiveSchedule\x12\x12\n\x04cron\x18\x01 \x01(\tR\x04cron"\xb8\x04\n#ListExternalFunctionVersionsRequest\x12$\n\x0bfunction_id\x18\t \x01(\tH\x00R\nfunctionId\x88\x01\x01\x12(\n\rfunction_name\x18\x04 \x01(\tH\x01R\x0cfunctionName\x88\x01\x01\x12\x10\n\x03ids\x18\x07 \x03(\tR\x03ids\x12\x1b\n\x06cursor\x18\x01 \x01(\tH\x02R\x06cursor\x88\x01\x01\x12\x19\n\x05limit\x18\x02 \x01(\x05H\x03R\x05limit\x88\x01\x01\x127\n\x15include_scaling_group\x18\x03 \x01(\x08H\x04R\x13includeScalingGroup\x88\x01\x01\x12,\n\x0finclude_deleted\x18\x06 \x01(\x08H\x05R\x0eincludeDeleted\x88\x01\x01\x12_\n\x07filters\x18\x05 \x01(\x0b2E.chalk.externalfunctioncatalog.v1.ListExternalFunctionVersionsFiltersR\x07filters\x12<\n\tread_mask\x18\x08 \x01(\x0b2\x1a.google.protobuf.FieldMaskH\x06R\x08readMask\x88\x01\x01B\x0e\n\x0c_function_idB\x10\n\x0e_function_nameB\t\n\x07_cursorB\x08\n\x06_limitB\x18\n\x16_include_scaling_groupB\x12\n\x10_include_deletedB\x0c\n\n_read_mask"\x87\x01\n#ListExternalFunctionVersionsFilters\x12`\n\nvisibility\x18\x01 \x03(\x0e2<.chalk.externalfunctioncatalog.v1.ExternalFunctionVisibilityR\nvisibilityB\x02\x18\x01"\x83\x02\n!ListExternalFunctionVersionsEntry\x12u\n\x19external_function_version\x18\x01 \x01(\x0b29.chalk.externalfunctioncatalog.v1.ExternalFunctionVersionR\x17externalFunctionVersion\x12U\n\rscaling_group\x18\x02 \x01(\x0b2+.chalk.scalinggroup.v1.ScalingGroupResponseH\x00R\x0cscalingGroup\x88\x01\x01B\x10\n\x0e_scaling_group"\xbb\x01\n$ListExternalFunctionVersionsResponse\x12]\n\x07entries\x18\x01 \x03(\x0b2C.chalk.externalfunctioncatalog.v1.ListExternalFunctionVersionsEntryR\x07entries\x12$\n\x0bnext_cursor\x18\x02 \x01(\tH\x00R\nnextCursor\x88\x01\x01B\x0e\n\x0c_next_cursor"\x98\x01\n$DeleteExternalFunctionVersionRequest\x12\x10\n\x02id\x18\x01 \x01(\tH\x00R\x02id\x12P\n\x03key\x18\x02 \x01(\x0b2<.chalk.externalfunctioncatalog.v1.ExternalFunctionVersionKeyH\x00R\x03keyB\x0c\n\nidentifier"\'\n%DeleteExternalFunctionVersionResponse"\x91\x01\n\x1dDeleteExternalFunctionRequest\x12$\n\x0bfunction_id\x18\x02 \x01(\tH\x00R\nfunctionId\x88\x01\x01\x12(\n\rfunction_name\x18\x01 \x01(\tH\x01R\x0cfunctionName\x88\x01\x01B\x0e\n\x0c_function_idB\x10\n\x0e_function_name" \n\x1eDeleteExternalFunctionResponse"\xca\x06\n\x17ExternalFunctionSummary\x12\x12\n\x04name\x18\x01 \x01(\tR\x04name\x12%\n\x0elatest_version\x18\x02 \x01(\x05R\rlatestVersion\x129\n\x19latest_scaling_group_name\x18\x03 \x01(\tR\x16latestScalingGroupName\x12F\n\x11latest_updated_at\x18\x04 \x01(\x0b2\x1a.google.protobuf.TimestampR\x0flatestUpdatedAt\x12M\n\x06config\x18\x05 \x01(\x0b20.chalk.externalfunctioncatalog.v1.FunctionConfigH\x00R\x06config\x88\x01\x01\x12U\n\rscaling_group\x18\x06 \x01(\x0b2+.chalk.scalinggroup.v1.ScalingGroupResponseH\x01R\x0cscalingGroup\x88\x01\x01\x12^\n\x0factive_schedule\x18\x07 \x01(\x0b20.chalk.externalfunctioncatalog.v1.ActiveScheduleH\x02R\x0eactiveSchedule\x88\x01\x01\x12Q\n\nvisibility\x18\x08 \x01(\x0e2-.chalk.scalinggroup.v1.ScalingGroupVisibilityR\nvisibilityB\x02\x18\x01\x129\n\ncreated_at\x18\t \x01(\x0b2\x1a.google.protobuf.TimestampR\tcreatedAt\x12\'\n\x0fcurrent_version\x18\n \x01(\x05R\x0ecurrentVersion\x12\x1f\n\x0bfunction_id\x18\x0b \x01(\tR\nfunctionId\x12\'\n\ncreated_by\x18\x0c \x01(\tH\x03R\tcreatedByB\x03\xe0A\x03\x88\x01\x01\x12*\n\x0ehas_expression\x18\r \x01(\x08R\rhasExpressionB\x03\xe0A\x03B\t\n\x07_configB\x10\n\x0e_scaling_groupB\x12\n\x10_active_scheduleB\r\n\x0b_created_by"\x86\x05\n\x1cListExternalFunctionsRequest\x12\x1b\n\x06cursor\x18\x01 \x01(\tH\x00R\x06cursor\x88\x01\x01\x12\x19\n\x05limit\x18\x02 \x01(\x05H\x01R\x05limit\x88\x01\x01\x127\n\x15include_scaling_group\x18\x03 \x01(\x08H\x02R\x13includeScalingGroup\x88\x01\x01\x12;\n\x17include_active_schedule\x18\x04 \x01(\x08H\x03R\x15includeActiveSchedule\x88\x01\x01\x12,\n\x0finclude_deleted\x18\t \x01(\x08H\x04R\x0eincludeDeleted\x88\x01\x01\x12X\n\x07filters\x18\x05 \x01(\x0b2>.chalk.externalfunctioncatalog.v1.ListExternalFunctionsFiltersR\x07filters\x12\x16\n\x06search\x18\x06 \x01(\tR\x06search\x12]\n\x0bsort_column\x18\x07 \x01(\x0e2<.chalk.externalfunctioncatalog.v1.ExternalFunctionSortColumnR\nsortColumn\x12Z\n\nsort_order\x18\x08 \x01(\x0e2;.chalk.externalfunctioncatalog.v1.ExternalFunctionSortOrderR\tsortOrderB\t\n\x07_cursorB\x08\n\x06_limitB\x18\n\x16_include_scaling_groupB\x1a\n\x18_include_active_scheduleB\x12\n\x10_include_deleted"\xa5\x03\n\x1cListExternalFunctionsFilters\x12`\n\nvisibility\x18\x01 \x03(\x0e2<.chalk.externalfunctioncatalog.v1.ExternalFunctionVisibilityR\nvisibilityB\x02\x18\x01\x12\x1a\n\x08statuses\x18\x02 \x03(\tR\x08statuses\x12\x1d\n\ncreated_by\x18\x03 \x03(\tR\tcreatedBy\x12`\n\x04tags\x18\x04 \x03(\x0b2H.chalk.externalfunctioncatalog.v1.ListExternalFunctionsFilters.TagsEntryR\x04tagsB\x02\x18\x01\x12>\n\ntag_filter\x18\x05 \x01(\x0b2\x1a.chalk.common.v1.TagFilterH\x00R\ttagFilter\x88\x01\x01\x1a7\n\tTagsEntry\x12\x10\n\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B\r\n\x0b_tag_filter"\xae\x01\n\x1dListExternalFunctionsResponse\x12W\n\tfunctions\x18\x01 \x03(\x0b29.chalk.externalfunctioncatalog.v1.ExternalFunctionSummaryR\tfunctions\x12$\n\x0bnext_cursor\x18\x02 \x01(\tH\x00R\nnextCursor\x88\x01\x01B\x0e\n\x0c_next_cursor"\xe9\x01\n(ListExternalFunctionScheduledRunsRequest\x12$\n\x0bfunction_id\x18\x04 \x01(\tH\x00R\nfunctionId\x88\x01\x01\x12(\n\rfunction_name\x18\x01 \x01(\tH\x01R\x0cfunctionName\x88\x01\x01\x12\x1b\n\x06cursor\x18\x02 \x01(\tH\x02R\x06cursor\x88\x01\x01\x12\x19\n\x05limit\x18\x03 \x01(\x05H\x03R\x05limit\x88\x01\x01B\x0e\n\x0c_function_idB\x10\n\x0e_function_nameB\t\n\x07_cursorB\x08\n\x06_limit"\x86\x03\n\x1cExternalFunctionScheduledRun\x12\x0e\n\x02id\x18\x01 \x01(\x05R\x02id\x12\\\n\x06status\x18\x02 \x01(\x0e2D.chalk.externalfunctioncatalog.v1.ExternalFunctionScheduledRunStatusR\x06status\x129\n\ncreated_at\x18\x03 \x01(\x0b2\x1a.google.protobuf.TimestampR\tcreatedAt\x12h\n\x08metadata\x18\x04 \x03(\x0b2L.chalk.externalfunctioncatalog.v1.ExternalFunctionScheduledRun.MetadataEntryR\x08metadata\x1aS\n\rMetadataEntry\x12\x10\n\x03key\x18\x01 \x01(\tR\x03key\x12,\n\x05value\x18\x02 \x01(\x0b2\x16.google.protobuf.ValueR\x05value:\x028\x01"\xb5\x01\n)ListExternalFunctionScheduledRunsResponse\x12R\n\x04runs\x18\x01 \x03(\x0b2>.chalk.externalfunctioncatalog.v1.ExternalFunctionScheduledRunR\x04runs\x12$\n\x0bnext_cursor\x18\x02 \x01(\tH\x00R\nnextCursor\x88\x01\x01B\x0e\n\x0c_next_cursor"\xc5\x02\n\x1bCallExternalFunctionRequest\x12X\n\x08function\x18\x01 \x01(\x0b2<.chalk.externalfunctioncatalog.v1.ExternalFunctionVersionKeyR\x08function\x12W\n\x13remote_call_request\x18\x02 \x01(\x0b2%.chalk.runtime.v1.CallFunctionRequestH\x00R\x11remoteCallRequest\x12k\n\x1benqueue_remote_call_request\x18\x03 \x01(\x0b2*.chalk.runtime.v1.EnqueueRemoteCallRequestH\x00R\x18enqueueRemoteCallRequestB\x06\n\x04body"\xf2\x01\n\x1cCallExternalFunctionResponse\x12Z\n\x14remote_call_response\x18\x01 \x01(\x0b2&.chalk.runtime.v1.CallFunctionResponseH\x00R\x12remoteCallResponse\x12n\n\x1cenqueue_remote_call_response\x18\x02 \x01(\x0b2+.chalk.runtime.v1.EnqueueRemoteCallResponseH\x00R\x19enqueueRemoteCallResponseB\x06\n\x04body"\x7f\n#DescribeExternalFunctionJsonRequest\x12X\n\x08function\x18\x01 \x01(\x0b2<.chalk.externalfunctioncatalog.v1.ExternalFunctionVersionKeyR\x08function"\xf1\x01\n$DescribeExternalFunctionJsonResponse\x12#\n\rfunction_name\x18\x01 \x01(\tR\x0cfunctionName\x12\x18\n\x07version\x18\x02 \x01(\x05R\x07version\x12C\n\x11input_json_schema\x18\x03 \x01(\x0b2\x17.google.protobuf.StructR\x0finputJsonSchema\x12E\n\x12output_json_schema\x18\x04 \x01(\x0b2\x17.google.protobuf.StructR\x10outputJsonSchema"\xa8\x01\n\x1fCallExternalFunctionJsonRequest\x12X\n\x08function\x18\x01 \x01(\x0b2<.chalk.externalfunctioncatalog.v1.ExternalFunctionVersionKeyR\x08function\x12+\n\x04args\x18\x02 \x01(\x0b2\x17.google.protobuf.StructR\x04args"\x92\x01\n CallExternalFunctionJsonResponse\x12#\n\rfunction_name\x18\x01 \x01(\tR\x0cfunctionName\x12\x18\n\x07version\x18\x02 \x01(\x05R\x07version\x12/\n\x06result\x18\x03 \x01(\x0b2\x17.google.protobuf.StructR\x06result*}\n\x0cRateLimitPer\x12\x1e\n\x1aRATE_LIMIT_PER_UNSPECIFIED\x10\x00\x12\x19\n\x15RATE_LIMIT_PER_SECOND\x10\x01\x12\x19\n\x15RATE_LIMIT_PER_MINUTE\x10\x02\x12\x17\n\x13RATE_LIMIT_PER_HOUR\x10\x03*]\n\x13SerializationFormat\x12$\n SERIALIZATION_FORMAT_UNSPECIFIED\x10\x00\x12 \n\x1cSERIALIZATION_FORMAT_PYARROW\x10\x01*\xa0\x01\n\x0bTracingMode\x12\x1c\n\x18TRACING_MODE_UNSPECIFIED\x10\x00\x12(\n$TRACING_MODE_PARENT_BASED_ALWAYS_OFF\x10\x01\x12,\n(TRACING_MODE_PARENT_BASED_TRACE_ID_RATIO\x10\x02\x12\x1b\n\x17TRACING_MODE_ALWAYS_OFF\x10\x03*\xa7\x01\n\x1aExternalFunctionSortColumn\x12-\n)EXTERNAL_FUNCTION_SORT_COLUMN_UNSPECIFIED\x10\x00\x12,\n(EXTERNAL_FUNCTION_SORT_COLUMN_CREATED_AT\x10\x01\x12,\n(EXTERNAL_FUNCTION_SORT_COLUMN_UPDATED_AT\x10\x02*\x96\x01\n\x19ExternalFunctionSortOrder\x12,\n(EXTERNAL_FUNCTION_SORT_ORDER_UNSPECIFIED\x10\x00\x12%\n!EXTERNAL_FUNCTION_SORT_ORDER_DESC\x10\x01\x12$\n EXTERNAL_FUNCTION_SORT_ORDER_ASC\x10\x02*\xa2\x01\n\x1aExternalFunctionVisibility\x12,\n(EXTERNAL_FUNCTION_VISIBILITY_UNSPECIFIED\x10\x00\x12\'\n#EXTERNAL_FUNCTION_VISIBILITY_ACTIVE\x10\x01\x12)\n%EXTERNAL_FUNCTION_VISIBILITY_ARCHIVED\x10\x02\x1a\x02\x18\x01*\xce\x03\n"ExternalFunctionScheduledRunStatus\x126\n2EXTERNAL_FUNCTION_SCHEDULED_RUN_STATUS_UNSPECIFIED\x10\x00\x124\n0EXTERNAL_FUNCTION_SCHEDULED_RUN_STATUS_SCHEDULED\x10\x01\x122\n.EXTERNAL_FUNCTION_SCHEDULED_RUN_STATUS_RUNNING\x10\x02\x124\n0EXTERNAL_FUNCTION_SCHEDULED_RUN_STATUS_COMPLETED\x10\x03\x121\n-EXTERNAL_FUNCTION_SCHEDULED_RUN_STATUS_FAILED\x10\x04\x123\n/EXTERNAL_FUNCTION_SCHEDULED_RUN_STATUS_CANCELED\x10\x05\x124\n0EXTERNAL_FUNCTION_SCHEDULED_RUN_STATUS_NOT_READY\x10\x06\x122\n.EXTERNAL_FUNCTION_SCHEDULED_RUN_STATUS_WAITING\x10\x072\xb1\x17\n\x1eExternalFunctionCatalogService\x12\xf7\x01\n\x16EnsureExternalFunction\x12?.chalk.externalfunctioncatalog.v1.EnsureExternalFunctionRequest\x1a@.chalk.externalfunctioncatalog.v1.EnsureExternalFunctionResponse"Z\x80}.\x92\xd3\x0eS\n\x16scaling_groups_enabled\x129This action is not enabled. Please contact Chalk Support.\x12\xf7\x01\n\x16CreateExternalFunction\x12?.chalk.externalfunctioncatalog.v1.CreateExternalFunctionRequest\x1a@.chalk.externalfunctioncatalog.v1.CreateExternalFunctionResponse"Z\x80}.\x92\xd3\x0eS\n\x16scaling_groups_enabled\x129This action is not enabled. Please contact Chalk Support.\x12\xf7\x01\n\x16UpdateExternalFunction\x12?.chalk.externalfunctioncatalog.v1.UpdateExternalFunctionRequest\x1a@.chalk.externalfunctioncatalog.v1.UpdateExternalFunctionResponse"Z\x80}.\x92\xd3\x0eS\n\x16scaling_groups_enabled\x129This action is not enabled. Please contact Chalk Support.\x12\x9a\x01\n\x13GetExternalFunction\x12<.chalk.externalfunctioncatalog.v1.GetExternalFunctionRequest\x1a=.chalk.externalfunctioncatalog.v1.GetExternalFunctionResponse"\x06\x90\x02\x01\x80}-\x12\xa0\x01\n\x15ListExternalFunctions\x12>.chalk.externalfunctioncatalog.v1.ListExternalFunctionsRequest\x1a?.chalk.externalfunctioncatalog.v1.ListExternalFunctionsResponse"\x06\x90\x02\x01\x80}-\x12\xa3\x01\n\x16DeleteExternalFunction\x12?.chalk.externalfunctioncatalog.v1.DeleteExternalFunctionRequest\x1a@.chalk.externalfunctioncatalog.v1.DeleteExternalFunctionResponse"\x06\x90\x02\x02\x80}.\x12\xc4\x01\n!ListExternalFunctionScheduledRuns\x12J.chalk.externalfunctioncatalog.v1.ListExternalFunctionScheduledRunsRequest\x1aK.chalk.externalfunctioncatalog.v1.ListExternalFunctionScheduledRunsResponse"\x06\x90\x02\x01\x80}-\x12\x9a\x01\n\x14CallExternalFunction\x12=.chalk.externalfunctioncatalog.v1.CallExternalFunctionRequest\x1a>.chalk.externalfunctioncatalog.v1.CallExternalFunctionResponse"\x03\x80}/\x12\xb5\x01\n\x1cDescribeExternalFunctionJson\x12E.chalk.externalfunctioncatalog.v1.DescribeExternalFunctionJsonRequest\x1aF.chalk.externalfunctioncatalog.v1.DescribeExternalFunctionJsonResponse"\x06\x90\x02\x01\x80}-\x12\xa6\x01\n\x18CallExternalFunctionJson\x12A.chalk.externalfunctioncatalog.v1.CallExternalFunctionJsonRequest\x1aB.chalk.externalfunctioncatalog.v1.CallExternalFunctionJsonResponse"\x03\x80}/\x12\x8c\x02\n\x1dCreateExternalFunctionVersion\x12F.chalk.externalfunctioncatalog.v1.CreateExternalFunctionVersionRequest\x1aG.chalk.externalfunctioncatalog.v1.CreateExternalFunctionVersionResponse"Z\x80}.\x92\xd3\x0eS\n\x16scaling_groups_enabled\x129This action is not enabled. Please contact Chalk Support.\x12\xaf\x01\n\x1aGetExternalFunctionVersion\x12C.chalk.externalfunctioncatalog.v1.GetExternalFunctionVersionRequest\x1aD.chalk.externalfunctioncatalog.v1.GetExternalFunctionVersionResponse"\x06\x90\x02\x01\x80}-\x12\xc1\x01\n GetExternalFunctionVersionSource\x12I.chalk.externalfunctioncatalog.v1.GetExternalFunctionVersionSourceRequest\x1aJ.chalk.externalfunctioncatalog.v1.GetExternalFunctionVersionSourceResponse"\x06\x90\x02\x01\x80}-\x12\xb5\x01\n\x1cListExternalFunctionVersions\x12E.chalk.externalfunctioncatalog.v1.ListExternalFunctionVersionsRequest\x1aF.chalk.externalfunctioncatalog.v1.ListExternalFunctionVersionsResponse"\x06\x90\x02\x01\x80}-\x12\xb8\x01\n\x1dDeleteExternalFunctionVersion\x12F.chalk.externalfunctioncatalog.v1.DeleteExternalFunctionVersionRequest\x1aG.chalk.externalfunctioncatalog.v1.DeleteExternalFunctionVersionResponse"\x06\x88\x02\x01\x80}.B\x8c\x02\n$com.chalk.externalfunctioncatalog.v1B\x0cServiceProtoP\x01Z4externalfunctioncatalog/v1;externalfunctioncatalogv1\xa2\x02\x03CEX\xaa\x02 Chalk.Externalfunctioncatalog.V1\xca\x02 Chalk\\Externalfunctioncatalog\\V1\xe2\x02,Chalk\\Externalfunctioncatalog\\V1\\GPBMetadata\xea\x02"Chalk::Externalfunctioncatalog::V1b\x06proto3',
     [
         arrow_pb.desc(),
         permissions_pb.desc(),
+        tag_filter_pb.desc(),
         flags_pb.desc(),
         remote_python_call_pb.desc(),
         service_pb.desc(),
@@ -2716,6 +2919,10 @@ _DESC = file_desc(
         "ListExternalFunctionScheduledRunsResponse": ListExternalFunctionScheduledRunsResponse,
         "CallExternalFunctionRequest": CallExternalFunctionRequest,
         "CallExternalFunctionResponse": CallExternalFunctionResponse,
+        "DescribeExternalFunctionJsonRequest": DescribeExternalFunctionJsonRequest,
+        "DescribeExternalFunctionJsonResponse": DescribeExternalFunctionJsonResponse,
+        "CallExternalFunctionJsonRequest": CallExternalFunctionJsonRequest,
+        "CallExternalFunctionJsonResponse": CallExternalFunctionJsonResponse,
         "RateLimitPer": RateLimitPer,
         "SerializationFormat": SerializationFormat,
         "TracingMode": TracingMode,

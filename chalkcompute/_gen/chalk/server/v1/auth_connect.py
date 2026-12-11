@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 from connectrpc.client import ConnectClientSync
 from connectrpc.method import IdempotencyLevel, MethodInfo
 
-from .auth_pb import CheckTeamInvitesRequest, CheckTeamInvitesResponse, CreateSelfHostedLicenseKeyRequest, CreateSelfHostedLicenseKeyResponse, CreateSessionRequest, CreateSessionResponse, CreateUserRequest, CreateUserResponse, CreateVerificationTokenRequest, CreateVerificationTokenResponse, DeleteSessionRequest, DeleteSessionResponse, GetInternalWorkingTokenRequest, GetInternalWorkingTokenResponse, GetProjectInfoRequest, GetProjectInfoResponse, GetSessionAndUserRequest, GetSessionAndUserResponse, GetTeamOnboardingStatusRequest, GetTeamOnboardingStatusResponse, GetTokenRequest, GetTokenResponse, GetUserByAccountRequest, GetUserByAccountResponse, GetUserByEmailRequest, GetUserByEmailResponse, GetUserByIdRequest, GetUserByIdResponse, GetWorkloadIdentityTokenRequest, GetWorkloadIdentityTokenResponse, LinkAccountRequest, LinkAccountResponse, ListSelfHostedLicenseKeysRequest, ListSelfHostedLicenseKeysResponse, RenewInternalExchangeTokenRequest, RenewInternalExchangeTokenResponse, RevokeSelfHostedLicenseKeyRequest, RevokeSelfHostedLicenseKeyResponse, SelfServiceCreateTeamRequest, SelfServiceCreateTeamResponse, UpdateLinkSessionRequest, UpdateLinkSessionResponse, UpdateSessionRequest, UpdateSessionResponse, UpdateUserProfileRequest, UpdateUserProfileResponse, UpdateUserRequest, UpdateUserResponse, UpsertUserByEmailRequest, UpsertUserByEmailResponse, UseVerificationTokenRequest, UseVerificationTokenResponse
+from .auth_pb import CheckTeamInvitesRequest, CheckTeamInvitesResponse, CreateSelfHostedLicenseKeyRequest, CreateSelfHostedLicenseKeyResponse, CreateSessionRequest, CreateSessionResponse, CreateUserRequest, CreateUserResponse, CreateVerificationTokenRequest, CreateVerificationTokenResponse, DeleteSessionRequest, DeleteSessionResponse, GetInternalWorkingTokenRequest, GetInternalWorkingTokenResponse, GetProjectInfoRequest, GetProjectInfoResponse, GetSelfServiceStatusRequest, GetSelfServiceStatusResponse, GetSessionAndUserRequest, GetSessionAndUserResponse, GetTeamOnboardingStatusRequest, GetTeamOnboardingStatusResponse, GetTokenRequest, GetTokenResponse, GetUserByAccountRequest, GetUserByAccountResponse, GetUserByEmailRequest, GetUserByEmailResponse, GetUserByIdRequest, GetUserByIdResponse, GetWorkloadIdentityTokenRequest, GetWorkloadIdentityTokenResponse, LinkAccountRequest, LinkAccountResponse, ListSelfHostedLicenseKeysRequest, ListSelfHostedLicenseKeysResponse, RenewInternalExchangeTokenRequest, RenewInternalExchangeTokenResponse, ReportEmailCodeSignInRefusalRequest, ReportEmailCodeSignInRefusalResponse, RevokeSelfHostedLicenseKeyRequest, RevokeSelfHostedLicenseKeyResponse, SelfServiceCreateTeamRequest, SelfServiceCreateTeamResponse, UpdateLinkSessionRequest, UpdateLinkSessionResponse, UpdateSessionRequest, UpdateSessionResponse, UpdateUserProfileRequest, UpdateUserProfileResponse, UpdateUserRequest, UpdateUserResponse, UpsertUserByEmailRequest, UpsertUserByEmailResponse, UseVerificationTokenRequest, UseVerificationTokenResponse
 from .link_pb import CreateLinkSessionRequest, CreateLinkSessionResponse, GetLinkSessionRequest, GetLinkSessionResponse
 
 if TYPE_CHECKING:
@@ -365,6 +365,25 @@ class AuthServiceClientSync(ConnectClientSync):
             headers=headers,
             timeout_ms=timeout_ms,
         )
+    def report_email_code_sign_in_refusal(
+        self,
+        request: ReportEmailCodeSignInRefusalRequest,
+        *,
+        headers: Headers | Mapping[str, str] | None = None,
+        timeout_ms: int | None = None,
+    ) -> ReportEmailCodeSignInRefusalResponse:
+        return self.execute_unary(
+            request=request,
+            method=MethodInfo(
+                name="ReportEmailCodeSignInRefusal",
+                service_name="chalk.server.v1.AuthService",
+                input=ReportEmailCodeSignInRefusalRequest,
+                output=ReportEmailCodeSignInRefusalResponse,
+                idempotency_level=IdempotencyLevel.UNKNOWN,
+            ),
+            headers=headers,
+            timeout_ms=timeout_ms,
+        )
     def upsert_user_by_email(
         self,
         request: UpsertUserByEmailRequest,
@@ -402,6 +421,27 @@ class AuthServiceClientSync(ConnectClientSync):
             ),
             headers=headers,
             timeout_ms=timeout_ms,
+        )
+    def get_self_service_status(
+        self,
+        request: GetSelfServiceStatusRequest,
+        *,
+        headers: Headers | Mapping[str, str] | None = None,
+        timeout_ms: int | None = None,
+        use_get: bool = False,
+    ) -> GetSelfServiceStatusResponse:
+        return self.execute_unary(
+            request=request,
+            method=MethodInfo(
+                name="GetSelfServiceStatus",
+                service_name="chalk.server.v1.AuthService",
+                input=GetSelfServiceStatusRequest,
+                output=GetSelfServiceStatusResponse,
+                idempotency_level=IdempotencyLevel.NO_SIDE_EFFECTS,
+            ),
+            headers=headers,
+            timeout_ms=timeout_ms,
+            use_get=use_get,
         )
     def get_team_onboarding_status(
         self,
