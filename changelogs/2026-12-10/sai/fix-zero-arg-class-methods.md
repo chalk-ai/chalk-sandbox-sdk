@@ -1,0 +1,1 @@
+- Fix zero-argument `@cc.method` calls so `ping.remote()` invokes the method once per input row.
