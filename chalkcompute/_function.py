@@ -718,7 +718,7 @@ def _generate_handler_shim(
                         for k, v in event.items()
                         if k not in _RESERVED_COLUMNS
                     }}
-                    n = len(next(iter(columns.values()))) if columns else 1
+                    n = _chalk_row_count(event)
                     for ri in range(n):
                         work.append((
                             ci,
@@ -731,11 +731,11 @@ def _generate_handler_shim(
 
 
             def _regroup(work, flat_results, n_callers):
-                bucket = {{}}
-                for (ci, ri, _, _, _), val in zip(work, flat_results):
-                    bucket.setdefault(ci, {{}})[ri] = val
-                return [_output_rows([bucket[ci][ri] for ri in sorted(bucket[ci])])
-                        for ci in range(n_callers)]
+                # asyncio.gather returns results in the same order as the work.
+                rows_by_caller = [[] for _ in range(n_callers)]
+                for (ci, _, _, _, _), val in zip(work, flat_results):
+                    rows_by_caller[ci].append(val)
+                return [_output_rows(rows) for rows in rows_by_caller]
 
 
             def _scope(context, row_metadata):
@@ -792,7 +792,7 @@ def _generate_handler_shim(
                         )
                         return _regroup(work, flat, len(events))
                     return asyncio.run(_run_all())
-                bucket = {{}}
+                rows_by_caller = [{{}} for _ in events]
                 with ThreadPoolExecutor(max_workers=max(1, len(work))) as ex:
                     # Pool threads start with an empty context, so each row runs in a copy of
                     # the caller's: it carries the invocation span the runtime made current,
@@ -806,9 +806,8 @@ def _generate_handler_shim(
                         value = fut.result()
                         if _output_encoder is not None:
                             value = _output_encoder(value)
-                        bucket.setdefault(ci, {{}})[ri] = value
-                return [_output_rows([bucket[ci][ri] for ri in sorted(bucket[ci])])
-                        for ci in range(len(events))]
+                        rows_by_caller[ci][ri] = value
+                return [_output_rows([rows[ri] for ri in sorted(rows)]) for rows in rows_by_caller]
             """)
         )
     return (
@@ -879,7 +878,7 @@ def _generate_handler_shim(
                 for k, v in event.items()
                 if k not in _RESERVED_COLUMNS
             }}
-            n = len(next(iter(columns.values()))) if columns else 1
+            n = _chalk_row_count(event)
             if _is_sync_gen:
                 def _gen():
                     for i in range(n):

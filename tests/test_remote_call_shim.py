@@ -19,6 +19,7 @@ from chalkcompute._cls import _generate_class_handler_shim, method
 from chalkcompute._evaluation import EvaluationScorerResult
 from chalkcompute._function import (
     _NO_ARGS_SENTINEL_COLUMN,
+    _ROW_METADATA_COLUMN,
     _NoOpFunction,
     _generate_handler_shim,
     RemoteFunction,
@@ -724,6 +725,53 @@ class TestShimViaRemoteCallLib:
 
         payloads = process_batches(fn._serialize_call_args(), ns["handler"], None, {})
         assert _decode_result_column(payloads) == [["a"], ["b"]]
+
+    def test_no_arg_function_once_per_row(self):
+        from chalk_remote_call.servicer import process_batches
+
+        calls = []
+
+        def ping() -> int:
+            calls.append("ping")
+            return len(calls)
+
+        _install_user_module(ping=ping)
+        shim = _load_shim(_generate_handler_shim("ping"))
+        request = _encode_event({_NO_ARGS_SENTINEL_COLUMN: pa.array([True, True])})
+
+        payloads = process_batches(request, shim["handler"], None, {})
+        assert _decode_result_column(payloads) == [[1, 2]]
+
+    @pytest.mark.parametrize("func_name", ["ping", "async_ping"])
+    def test_coalesced_no_arg_function_once_per_row(self, func_name):
+        from chalk_remote_call.servicer import process_batches_coalesced
+        from chalkcompute import get_row_metadata
+
+        def ping() -> bytes | None:
+            return get_row_metadata()
+
+        async def async_ping() -> bytes | None:
+            return ping()
+
+        _install_user_module(ping=ping, async_ping=async_ping)
+        shim = _load_shim(_generate_handler_shim(func_name, batched=True))
+        rows_by_caller = [[b"first", b"second"], [], [b"third"]]
+        requests = [
+            _encode_event(
+                {
+                    _NO_ARGS_SENTINEL_COLUMN: pa.array(
+                        [True] * len(rows), type=pa.bool_()
+                    ),
+                    _ROW_METADATA_COLUMN: pa.array(rows, type=pa.binary()),
+                }
+            )
+            for rows in rows_by_caller
+        ]
+
+        payloads = process_batches_coalesced(
+            requests, shim["handler"], None, [{}, {}, {}]
+        )
+        assert _decode_result_column(payloads) == rows_by_caller
 
     def test_class_method_roundtrip(self):
         from chalk_remote_call.servicer import process_batches
