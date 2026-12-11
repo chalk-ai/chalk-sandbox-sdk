@@ -1,1 +1,2 @@
 - Fix zero-argument `@cc.function` and `@cc.method` calls so each input row invokes the function or method once, including in batched requests.
+- Reject raw Arrow batches with zero columns before invoking a function or method. Custom callers can preserve the row count with the `__chalk_no_args__` column.

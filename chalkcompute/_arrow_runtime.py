@@ -322,9 +322,14 @@ def _chalk_decoder(annotation, *, from_schema=False):
 
 
 def _chalk_row_count(event):
-    # The no-argument sentinel carries the row count even when there are no user
-    # columns. A completely columnless event represents one no-argument call.
-    return len(next(iter(event.values()))) if event else 1
+    # The remote-call runtime passes only the columns, losing RecordBatch.num_rows
+    # when there are none. The SDK's no-argument marker preserves that count.
+    if not event:
+        raise ValueError(
+            "Cannot determine the row count of an Arrow batch with zero columns. "
+            "For zero-argument calls, send a __chalk_no_args__ column with one entry per invocation."
+        )
+    return len(next(iter(event.values())))
 
 
 def _chalk_to_pylist(column):
