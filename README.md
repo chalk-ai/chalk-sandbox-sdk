@@ -12,6 +12,40 @@ or local `chalk-remote-call-python` changes, see
 pip install chalkcompute
 ```
 
+## Cancelling deferred calls
+
+Handles returned by function and class-method `defer()` calls support cancellation:
+
+```python
+import chalkcompute as cc
+
+call = worker.defer(inputs)
+result = call.cancel()  # Succeeds only before a consumer acquires the input.
+
+try:
+    call.get()
+except cc.CallCancelledError:
+    pass
+```
+
+Inside an event loop, use `await call.cancel()`. Successful cancellation removes
+queued input, returns the cancelled status, and makes `get()` and `stream()` raise
+`CallCancelledError` without resubmitting work. Repeating a successful cancellation
+is idempotent. A result timeout does not cancel the call.
+
+Acquisition is the execution boundary: buffered/coalesced inputs and deliveries
+whose acquisition response was lost already count as acquired. Cancellation after
+that boundary fails with gRPC `FAILED_PRECONDITION` (the call has already been acquired),
+and execution, output, and normal retries continue unchanged. There is no
+cancellation-induced generator restart or output replay.
+
+Cancellation requires a Stream-backed queue whose consumer uses the DP API
+`AcquireWork` path; legacy Redis List queues do not support it. The SDK's pinned
+`chalk-remote-call-python==1.10.14` already supports that path. Generated
+function/class images advertise `CHALK_FNQ_CANCELLATION_SUPPORTED=true`; set it to
+`false` in the deployment environment to opt out. Custom images must advertise
+support only when their consumers use the DP API acquisition path.
+
 ## Quick start
 
 ```python
@@ -35,6 +69,35 @@ finally:
 `Sandbox(...)` only describes the sandbox; `.run()` builds the image, starts it
 and waits until it is ready. See [Coding agent tools](#coding-agent-tools) for a
 sandbox with Claude Code, `gh` and Git identity configured.
+
+## Model routers
+
+Define a stable model alias in Python and deploy it to your Chalk environment:
+
+```python
+import chalkcompute as cc
+
+from chalkcompute.router import Classifier, Connection
+
+provider = Connection.from_name("my-openai")
+small = provider.model("gpt-4.1-mini")
+large = provider.model("gpt-4.1")
+
+router = cc.Router(
+    "assistant",
+    default=small,
+    fallbacks=[large],
+    classifier=Classifier.heuristic(),
+    routes={"0": small, "1": large},
+).deploy()
+
+print(router.model)  # chalk/assistant
+```
+
+Construction is local; deployment creates or updates persistent route configuration.
+It uses normal Chalk credentials, reuses saved provider connections, and returns
+the same handle. See the [full router example](docs/router.md) for connection
+creation, function and model classifiers, inference, and resource lifecycle.
 
 ## Logging and progress
 
@@ -224,6 +287,68 @@ img = Image.debian_slim()  # python:3.14-slim-trixie
 # From an existing Dockerfile (contents are inlined, so you can chain more steps)
 img = Image.from_dockerfile("Dockerfile").pip_install(["extra-dep"])
 ```
+
+### Published image names
+
+Build images explicitly and publish one reference at a time. A missing tag
+means `latest`; publishing a version does not also update `latest`.
+
+```python
+from chalkcompute import Image, SandboxClient
+
+image = Image.debian_slim().pip_install(["pandas"]).build()
+image.publish("analytics")                  # analytics:latest
+image.publish("analytics:v1", "analytics:latest")  # both aliases move atomically
+
+with SandboxClient.from_env() as client:
+    sandbox = client.create(image=Image.from_name("analytics:v1"))
+Image.remove_tags("analytics:v1")          # keeps the image and running sandbox
+Image.remove_name("analytics")             # removes every remaining tag under analytics
+```
+
+`Image.from_name()` performs one lookup in the caller's active environment and
+returns a pinned image. The create call sends that concrete image reference;
+moving the name later does not change it. Plain strings such as
+`image="python:3.12"` or `image="analytics:stable"` remain registry references.
+
+Each name:tag is unique within the active environment. Publishing several
+references moves them atomically; other references remain unchanged.
+`Image.remove_tags()` requires explicit name:tag values and removes the entire
+batch only if every mapping still matches its resolved content hash.
+`Image.remove_name()` accepts a bare name and removes all its tags. Both preserve
+the underlying images. Name lookup never builds images.
+
+Use `build(publish_as=["analytics:v1", "analytics:latest"])` to build, wait for
+success, and then publish. A nonempty list implies `materialize=True` for plain
+bases. Publication is a separate RPC, so retrying after a publish failure reuses
+the built artifact. Publishing itself requires a built image and never builds
+implicitly. Images carrying pinned volume mounts cannot be published as container
+image content; bake local files with `strategy="copy"` and attach volumes when
+creating a workload instead.
+
+For notebook-compatible images, use the server-selected Chalk notebook base:
+
+```python
+image = Image.notebook().pip_install(["pandas", "numpy"]).build()
+image.publish("notebook-analytics")
+```
+
+The notebook image picker can then select the published image. Image construction
+and reference publishing stay in SDK code rather than the notebook settings form.
+
+For a plain base with no build steps, `build()` reuses its registry URI by
+default, including when pinning volumes. To publish that base, materialize it
+through Chalk's builder explicitly:
+
+```python
+image = Image.debian_slim().build(materialize=True)
+image.publish("python-base")
+```
+
+Layered images and `Image.notebook()` already use the builder and can be
+published after `build()` without this flag. Materialization reuses cached
+artifacts; it does not force a rebuild. Published names do not retain volume
+mounts, so pass those separately when creating a workload.
 
 ### Build steps
 
@@ -438,6 +563,75 @@ The external service must trust Chalk's issuer and validate the token using the
 Chalk API server's `/.well-known/jwks.json` endpoint. The existing
 `ConnectClient.get_workload_identity_token()` string API remains available.
 
+#### Sandbox principal and group limits
+
+Create a root sandbox from a session authenticated as a user or service token.
+Grant only permissions the caller holds in the target environment. The root
+needs `SANDBOX_MANAGE` to create children.
+
+```python
+import chalkcompute as cc
+
+root = cc.Sandbox(
+    image="python:3.13-slim",
+    cpu="500m",
+    memory="1Gi",
+    lifetime="1800s",
+    chalk_identity=cc.ChalkIdentity(
+        mode="sandbox",
+        permissions=[cc.Permission.SANDBOX_MANAGE, cc.Permission.SANDBOX_READ],
+        oidc_audience_policy=cc.OIDCAudiencePolicy.only([]),
+        user_provided_claims={"project": "batch"},
+    ),
+    group_limits=cc.SandboxGroupLimits(
+        max_active_descendants=2,
+        cpu="2",
+        memory="4Gi",
+        oidc_audience_policy=cc.OIDCAudiencePolicy.only([]),
+    ),
+).run()
+```
+
+With `chalkcompute` installed inside the root, use its ambient working
+credential to create a child. The server derives the group from that credential.
+The child can request a subset of the parent's permissions and retain a subset
+of its workload claims with the same values. With `SANDBOX_READ`, a sandbox
+can read any sandbox in its group, and `client.list()` lists its group. The
+parent uses this permission to wait for the child to be ready. On servers
+without group reads, use `wait=False` and have an authorized operator monitor
+the returned ID.
+
+```python
+import chalkcompute as cc
+
+with cc.SandboxClient.from_env() as client:
+    child = client.create(
+        image="python:3.13-slim",
+        cpu="500m",
+        memory="1Gi",
+        lifetime="300s",
+        chalk_identity=cc.ChalkIdentity(
+            mode="sandbox", permissions=[cc.Permission.SANDBOX_READ]
+        ),
+    )
+    print(child.id)
+```
+
+Both create entry points accept the same identity and group options. Supply
+`group_limits` only on the root. The descendant limit defaults to zero and
+excludes the root. CPU and memory ceilings include the root. An optional
+timezone-aware `expires_at` sets an absolute deadline for the group. Omitting
+permissions requests an empty grant.
+
+The group's OIDC policy caps audience authority across its members and defaults
+to `Any`. A root with no explicit identity policy uses its declared token-file
+audiences when it has files and the group ceiling otherwise. A child with no
+explicit policy inherits its parent's effective policy. Use
+`OIDCAudiencePolicy.only([])` to disable OIDC issuance, `.only(audiences)` to
+allow specific audiences, or `.any()` to request unrestricted audiences. An
+explicit policy must fit the applicable ceiling, so `.any()` requires an
+unrestricted ceiling.
+
 #### Platform-managed token files for sandboxes
 
 For a CLI or entrypoint that you cannot wrap, declare the token file in the
@@ -471,10 +665,11 @@ credentials that identify the sandbox (`sub` is
 `v1:env:<environment>:sandbox:<sandbox_id>`) instead of the user who created it.
 With the default creator identity (`chalk_identity=True`), every workload a
 developer launches is indistinguishable from that developer to the external
-service. A sandbox can mint tokens only for the audiences it declares. This is
-supported for sandboxes only; functions, classes, containers and scaling groups
-reject `ChalkIdentity(mode="sandbox")`, and `OIDCTokenFile` is rejected in image
-and per-exec `env`.
+service. The sandbox's effective OIDC audience policy governs which audiences
+it can mint tokens for, including tokens delivered as files. This is supported
+for sandboxes only. Functions, classes, containers and scaling groups reject
+`ChalkIdentity(mode="sandbox")`, and `OIDCTokenFile` is rejected in image and
+per-exec `env`.
 
 A sandbox can declare at most 8 token files, must run on host compute (the
 default; `compute_class=cc.ComputeClass.K8S` is rejected), and cannot set a
@@ -524,7 +719,26 @@ Downloading needs no dataframe library. Install `chalkcompute[sql]` for
 conversions load the full result into memory. These extras do not require
 ChalkPy.
 
-## Function names
+## Function configuration
+
+Start with `@cc.function` and add only options your workload needs, such as an
+image with its dependencies or `chalk_identity=True` for calls to Chalk services.
+These defaults also apply to `@cc.cls`:
+
+| Option | Default | When to override |
+| --- | --- | --- |
+| `name` | Python function or class name | An intentional external naming contract |
+| `min_replicas` | `1` | A deliberate scaling policy, such as scaling to zero |
+| `max_replicas` | `1` | Capacity requirements established for this workload |
+| `concurrency` | `None` (no explicit policy) | A known limit on in-flight calls |
+
+Omit these keywords in ordinary functions, tasks, and scorers. An evaluation
+with many rows does not require custom replica counts or a concurrency policy.
+`concurrency` limits in-flight calls; setting it does not enable parallelism.
+For any tuning override, document the requirement that motivates it. Avoid
+copying values from an unrelated example or explicitly repeating defaults.
+
+### Function names
 
 Omit `name=` when defining functions. The registered name defaults to the Python
 function's name, including underscores:
@@ -620,11 +834,100 @@ time; evaluation creation then pins that version. `from_id` remains a
 compatibility alias for `from_version_id`. An imperative `RemoteFunction` must
 be explicitly deployed before it can be used in an evaluation.
 
+### Creating an online evaluation
+
+Run this script with Chalk credentials for an environment with evaluations
+enabled. Set `model` to a model available through that environment's AI router.
+
+Keep the judge at module scope so its deployed handler can import it. The
+judge's arguments use the names of the telemetry columns it reads.
+
+```python
+from dataclasses import dataclass
+
+import chalkcompute as cc
+
+
+@dataclass
+class AnswerQuality:
+    score: float
+    reason: str
+
+
+judge = cc.scorers.llm_judge(
+    AnswerQuality,
+    model="gpt-5",
+    instructions="Score how well the output answers the input, from 0 to 1.",
+    inputs=("input_value", "output_value"),
+)
+
+if __name__ == "__main__":
+    evaluation = cc.OnlineEvaluation.create(
+        "LLM answer quality",
+        scope=cc.EvaluatorScope.SPAN,
+        predicate=(
+            "openinference_span_kind = 'LLM' "
+            "AND input_value IS NOT NULL AND output_value IS NOT NULL"
+        ),
+        sample_rate=0.05,
+        scorers=[judge],
+        enabled=True,
+    )
+    print(f"Saved online evaluation {evaluation.id}")
+```
+
+Creation pins the deployed judge's Function version and saves an enabled
+definition with a 5% sample rate for matching spans. The judge Function and
+evaluation definition persist after the script exits.
+
+Use `cc.OnlineEvaluation.list(enabled=True, limit=20)` to get a list of the
+20 newest enabled evaluations (or fewer if fewer match). To stream up to 20 paused evaluations, use
+`cc.OnlineEvaluation.filter_by(enabled=False).limit(20).iter()`. Pages are
+fetched as you iterate. Use `cc.OnlineEvaluation.iter()` to stream all evaluations.
+
+If another caller edits the evaluation after you fetch it, `update()` raises
+`cc.EvaluationError` with `status_code == 409`. Call
+`latest = evaluation.refresh()` to fetch the current definition into a new
+handle. Review its settings, then apply any edit you still want, for example
+`evaluation = latest.update(enabled=False)`.
+
+Online scorer IDs are their names within the evaluator.
+
+### Reading span metrics
+
+Scorers can accept `trace: cc.Trace` and read typed usage values from each span:
+
+```python
+@cc.function
+def task_token_count(trace: cc.Trace) -> int:
+    return sum(span.total_tokens or 0 for span in trace.get_spans())
+```
+
+`Span` exposes `input_tokens`, `output_tokens`, `total_tokens`,
+`cache_read_tokens`, `cache_write_tokens`, `reasoning_tokens`, `cost` (USD),
+`model`, and `provider`. These read Chalk's normalized attributes, OpenInference
+attributes, and GenAI attributes. Numeric helpers skip invalid values and return
+`None` when unavailable; recorded zeroes stay zero. An explicit total takes
+precedence; otherwise `total_tokens` adds input and output only when both are
+known. Cache and reasoning breakdowns are not added again. Values describe one
+span; when summing a trace, select the spans of interest if your instrumentation
+also emits parent rollups. The example explicitly treats missing usage as zero.
+
+These helpers make no additional requests and do not infer pricing.
+`span.attributes`, `span.attribute_int(key)`, and `span.attribute_float(key)`
+remain available for other telemetry fields.
+
 ### Built-in scorers
 
 `cc.scorers` deploys common scorers without a function body. Each one takes an
 `inputs` pair naming the candidate column and the column it is compared
 against, scores between 0 and 1, and records the raw quantity as row metadata.
+
+Function-backed scorers default to zero idle replicas and wake one replica when
+an evaluation queues work. Supplying either replica bound uses the ordinary
+function defaults for the other bound. A GPU utilization target requires a warm
+replica. The default queue trigger for Eval calls is incompatible with the
+synchronous `HOLD` scale-from-zero policy.
 
 ```python
 match = cc.scorers.exact_match(case_insensitive=True)
@@ -656,19 +959,20 @@ evaluation = cc.Evaluation.create(
 
 ### LLM judges
 
-`cc.scorers.llm_judge` deploys a scorer from a pydantic model (v1 or v2)
+`cc.scorers.llm_judge` deploys a scorer from a standard-library dataclass or a Pydantic model (v1 or v2)
 instead of a function body. The model's `score` field becomes the score; every other field
 is recorded as row metadata. The reply is requested through the OpenAI client
 with structured outputs and validated against the model, so a malformed grade
 fails the row.
 
 ```python
-from pydantic import BaseModel, Field
+from dataclasses import dataclass, field
 
-class TraceQuality(BaseModel):
-    score: float = Field(ge=0, le=1, description="Overall quality.")
-    directness: int = Field(ge=0, le=2, description="Shortest reasonable path to the goal.")
-    task_correctness: int = Field(ge=0, le=2, description="Was the task actually completed?")
+@dataclass
+class TraceQuality:
+    score: float = field(metadata={"description": "Overall quality, from 0 to 1."})
+    directness: int = field(metadata={"description": "Shortest reasonable path to the goal, from 0 to 2."})
+    task_correctness: int = field(metadata={"description": "Was the task actually completed, from 0 to 2?"})
     reason: str
 
 trace_quality = cc.scorers.llm_judge(
@@ -677,6 +981,13 @@ trace_quality = cc.scorers.llm_judge(
     instructions="You are grading a browser agent's login attempt.",
 )
 ```
+
+Dataclass judges can be declared without Pydantic installed. Their annotations
+validate JSON primitives, nested dataclasses, lists, string-keyed dictionaries,
+unions (including optional fields), literals, and enums. Descriptions come from
+`field(metadata={"description": "..."})`; use `__post_init__` for additional
+validation such as score ranges. Pydantic models retain their own validation
+and field aliases. The deployed judge installs its OpenAI client dependencies.
 
 The scorer deploys as `trace-quality`, the model's name in kebab case; pass
 `name=` to choose another. `inputs` names the dataset columns the judge reads
@@ -690,31 +1001,107 @@ it calls [Chalk's AI router](https://docs.chalk.ai/docs/ai-router) as the
 environment itself, and the router holds the provider credentials. To call a
 provider directly instead, pass `api_key=cc.Secret.from_chalk_env("OPENAI_API_KEY")`,
 and `base_url` for any other OpenAI-compatible endpoint. Every function deployed from the
-same module imports that module, so give sibling functions an image with
-`pydantic` as well. A judge is generated
+same module imports that module, so if it imports Pydantic, give sibling functions
+an image with `pydantic` as well. A judge is generated
 at import time, so it cannot be deployed in strip mode.
 
-`cc.scorers.jev` is a judge that escalates when unsure, the cascade from
-[JEV-as-a-Judge](https://arxiv.org/abs/2609.26550). The cheap model picks a
-label and gives a probability for every label; a row whose probability on its
-choice is below `threshold` is graded again by `fallback_model`, whose grade
-stands.
+`cc.scorers.vlm_judge` is `llm_judge` shown pictures. `images` names the
+columns the model sees as images (default `("output",)`, the task's result) and
+`inputs` the columns it reads as text. An image column holds a URL (`https://`
+or `data:`), which is sent as given; a path readable in the scorer's container;
+or the image bytes themselves. PNG, JPEG, GIF, and WebP bytes are inlined as
+data URLs, and a JSON array shows several pictures. `detail` asks the provider
+for `low`, `high`, or `auto` image fidelity.
 
 ```python
-judge = cc.scorers.jev(
-    labels={"Y": 1.0, "N": 0.0},
-    rubric="Y. The answer meets the criteria.\nN. It does not.",
-    model="gpt-4o-mini",
-    fallback_model="gpt-4o",
-    threshold=0.9,
-    inputs=("input", "output", "criteria"),
+@dataclass
+class ChartQuality:
+    score: float = field(metadata={"description": "Does the chart show what was asked, from 0 to 1."})
+    reason: str
+
+chart_quality = cc.scorers.vlm_judge(
+    ChartQuality,
+    model="gpt-4.1",
+    inputs=("input",),
+    images=("output",),
 )
 ```
 
-Metadata records `confidence`, `escalated`, `judge_model`, and
-`primary_confidence`, so a run shows its own escalation rate. Self-reported
-confidence is not calibrated on every task, so choose `threshold` on a small
-labeled sample. `jev` reaches models the same way `llm_judge` does.
+The judge reaches models the way `llm_judge` does, so the model must accept
+images on the route it is called through. Through Chalk's AI router that is any
+OpenAI-compatible connection; an Anthropic connection rejects image parts sent
+as chat completions, and Bedrock accepts only data URLs.
+
+## Experiments
+
+An experiment trains a model on an evaluation's task and judges the result with
+the same evaluation. It pins a baseline run when it starts, registers the
+trained model, and scores it with one final run, so the comparison is like for
+like. The evaluation is referenced, not owned, and can judge later experiments.
+
+```python
+import chalkcompute as cc
+
+experiment = cc.Experiment.start(
+    evaluation,  # a cc.Evaluation, or its id
+    base_model="Qwen/Qwen3-4B-Instruct-2507",
+    gpu="nvidia-l40s:1",
+    steps=4,
+    samples_per_row=8,
+    register_as="support-answer-qwen",
+).wait()
+
+experiment.baseline_run      # pinned at start
+experiment.training_run      # the training run behind the model
+experiment.final_run         # the trained model on the same dataset
+experiment.model_version_id  # registered under register_as
+print(experiment.result.table())  # scorer | baseline | trained | change
+```
+
+The reward is each scorer's score times its weight, summed; `reward_weights`
+defaults to every scorer of the evaluation at `1.0`. The task has to call the
+model named by the run's `agent_model` metadata for training to change what it
+answers with.
+
+The environment needs the `experiments_enabled` feature flag. Without it the
+server runs a post-training, which trains and registers a model but has no
+baseline or final run, and `wait()` raises for one.
+
+To train your own way, pass a training function as `train=`. The experiment
+runs it as its one training run, with the image, resources and data the
+function declares, between the pinned baseline and the final run. How the
+function samples, what it rewards and how many steps it takes are up to it.
+
+```python
+@cc.training(dataset="support-triage", gpu="nvidia-l40s:1")
+def train_support_policy(df, config):
+    ctx = cc.experiment_context()   # experiment, evaluation, base_model, baseline run
+    model = fine_tune(ctx.base_model, df, config)  # a PEFT model
+    ctx.finish(model)               # hands the trained model to the experiment
+
+experiment = cc.Experiment.start(
+    evaluation,
+    base_model="Qwen/Qwen3-4B-Instruct-2507",
+    train=train_support_policy,
+    config={"lr": 2e-5, "epochs": 3},
+    register_as="support-answer-qwen",
+).wait()
+```
+
+`cc.experiment_context()` names the experiment, the evaluation, the base model
+and the baseline run. `ctx.finish(model)` takes a PEFT model: it saves the LoRA
+adapter, records it as the run's checkpoint, which the experiment registers a
+model version from, and loads it into the model server the final run calls.
+The training image needs `torch`, `peft` and `chalkpy[runtime]` for it. The
+same details are in `config["experiment"]` for a function that would rather do
+this itself. `gpu`, `steps` and the other settings of the server's own trainer
+are refused alongside `train=`.
+
+`cc.Experiment.from_id` and `cc.Experiment.list_all(evaluation=...)` attach to
+existing experiments; the list holds at most the 100 most recent.
+`experiment.cancel()` stops one, and
+`experiment.retry()` resumes a failed or canceled one at its latest training
+step, reusing the rollouts already scored.
 
 ## Deployment revisions and rollback
 
@@ -1190,3 +1577,99 @@ are omitted. These values are catalog-visible; keep secrets in Chalk-managed
 secret references rather than function defaults. Clients can show descriptions,
 collect required arguments, and reconstruct declared defaults without invoking
 the function. Record and invoke the same immutable version selected by the user.
+
+
+## Function retries
+
+Configure a default with `@cc.function(retries=3)`, or scope an override to one
+handle without changing its deployment:
+
+```python
+handle = fetch_status.with_options(retries=2).defer("https://example.com")
+result = handle.get()
+result = fetch_status.with_options(
+    retries=cc.RetryPolicy.exponential(attempts=3, initial=0.5, max_wait=10)
+).remote("https://example.com")
+```
+
+Counts exclude the first execution: `retries=2` allows three attempts. Zero
+disables invocation retries; `with_options(retries=None)` inherits the deployed
+default, which is zero when no policy is configured. Method handles support the
+same API. A handler argument named `retries` remains an ordinary input.
+
+Regular `.remote()` calls retry in the native client, including calls awaited
+from an async Python program. The retry budget, backoff sleeps, and executions
+share the call timeout. Exponential policies multiply the delay up to `max_wait`;
+`linear` policies use a constant delay. Jitter uniformly samples between zero
+and that delay. Generator `.remote()` calls use the queue, like `.defer()`.
+
+Queued calls on Redis Stream queues retry on the server under the same call ID,
+even if the submitting client exits. Legacy Redis List queues ignore the retry
+policy. Queue overrides currently apply only the retry count; delay and jitter
+remain controlled by the queue's fixed reclaim interval.
+
+Terminal call failures are raised by `get()`, `stream()`, and `gather()` without
+submitting another invocation, even if the handler never started. When the
+polling connection drops, they refresh the client and re-poll the same call ID
+and cursor until the `timeout` passes, or for up to 60 seconds of continuous
+unavailability without one. Re-polls use jittered exponential backoff capped at
+5 seconds, so handles collected together do not retry in lockstep. The
+`timeout` also bounds each poll, so a hung poll cannot outlast it.
+
+Retry-enabled generators buffer output to avoid repeating already emitted
+values. Retry filters (`retry_on`) and shared retry buckets (`key`) are not
+supported and raise an error instead of being ignored.
+
+Retries can execute side effects more than once. Make retried handlers
+idempotent. Retryable execution and transport failures share the configured
+invocation retry budget. Connection setup and result polling do not create
+additional invocation budgets.
+
+## Refresh sandbox credentials
+
+After updating a secret used by a sandbox proxy rule, refresh its credentials:
+
+```python
+sandbox.refresh_credentials(timeout=60)
+```
+
+This call polls until Envoy activates the refreshed credentials. Rejected or
+superseded updates raise `SandboxError`; exceeding the timeout raises
+`TimeoutError` without cancelling the refresh. Already-open connections may
+continue using the previous credentials. Secret references and proxy rules stay
+unchanged.
+
+## Exec stream errors
+
+`Sandbox.exec()` and `exec_stream()` read the final RPC status before completing.
+On RPC failure, `ExecStreamError.code` identifies the error and `.result` retains
+the known exit status and, for `exec()`, collected output. `DATA_LOSS` is not retried.
+After a terminal event, the SDK allows 30 seconds for the final status, then cancels
+the response and raises `DEADLINE_EXCEEDED`. Running commands are unaffected.
+
+## Dashboards
+
+Create a shared monitoring dashboard in the active environment:
+
+```python
+import chalkcompute as cc
+from chalkcompute import dashboard as d
+
+traffic = d.AccessLogs().aggregate(d.Count())
+errors = d.Logs("severity:ERROR")
+spec = cc.Dashboard(
+    name="Service health",
+    widgets=[
+        d.SectionTitle("Traffic"),
+        d.Row(d.Timeseries("Requests", traffic), d.Statistic("Errors", errors.aggregate(d.Count()))),
+        d.Table("Recent errors", errors),
+    ],
+)
+saved = spec.get_or_create()
+print(saved.url)
+```
+
+Repeated calls reuse an exact visible name and preserve manual edits. Duplicate
+names require selecting a dashboard by ID. Use `cc.Dashboard.get(id)` after a
+rename. To replace a saved layout, call `saved.update(widgets=spec.widgets)`.
+See [Dashboard authoring](docs/dashboards.md) for queries, placement, and management.

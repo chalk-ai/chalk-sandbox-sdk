@@ -11,10 +11,10 @@ from typing import TYPE_CHECKING
 from connectrpc.client import ConnectClientSync
 from connectrpc.method import IdempotencyLevel, MethodInfo
 
-from .service_pb import CreateSandboxRequest, CreateSandboxResponse, GetSandboxRequest, GetSandboxResponse, ListSandboxResourcesRequest, ListSandboxResourcesResponse, ListSandboxesRequest, ListSandboxesResponse, RecordSandboxResourceRequest, RecordSandboxResourceResponse, ResumeSandboxRequest, ResumeSandboxResponse, SuspendSandboxRequest, SuspendSandboxResponse, TerminateSandboxRequest, TerminateSandboxResponse, WaitForSandboxReadinessRequest, WaitForSandboxReadinessResponse
+from .service_pb import CreateSandboxRequest, CreateSandboxResponse, GetSandboxCredentialRefreshStatusRequest, GetSandboxCredentialRefreshStatusResponse, GetSandboxRequest, GetSandboxResponse, ListSandboxResourcesRequest, ListSandboxResourcesResponse, ListSandboxesRequest, ListSandboxesResponse, RecordSandboxResourceRequest, RecordSandboxResourceResponse, RefreshSandboxCredentialsRequest, RefreshSandboxCredentialsResponse, ResumeSandboxRequest, ResumeSandboxResponse, SuspendSandboxRequest, SuspendSandboxResponse, TerminateSandboxRequest, TerminateSandboxResponse, WatchSandboxReadinessRequest, WatchSandboxReadinessResponse
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Iterable, Iterator, Mapping
 
     from connectrpc.codec import Codec
     from connectrpc.compression import Compression
@@ -60,25 +60,25 @@ class SandboxServiceClientSync(ConnectClientSync):
             headers=headers,
             timeout_ms=timeout_ms,
         )
-    def wait_for_sandbox_readiness(
+    def watch_sandbox_readiness(
         self,
-        request: WaitForSandboxReadinessRequest,
+        request: WatchSandboxReadinessRequest,
         *,
         headers: Headers | Mapping[str, str] | None = None,
         timeout_ms: int | None = None,
-    ) -> WaitForSandboxReadinessResponse:
+    ) -> Iterator[WatchSandboxReadinessResponse]:
         """
-        Waits until every requested sandbox leaves PENDING. RUNNING is the ready
-        outcome; any other returned status means readiness resolved without the
-        sandbox reaching RUNNING. Results preserve request order.
+        Streams each requested sandbox once, when it leaves PENDING, and ends after
+        the last one. RUNNING is the ready outcome; any other status means readiness
+        resolved without the sandbox reaching RUNNING.
         """
-        return self.execute_unary(
+        return self.execute_server_stream(
             request=request,
             method=MethodInfo(
-                name="WaitForSandboxReadiness",
+                name="WatchSandboxReadiness",
                 service_name="chalk.sandbox.v2.SandboxService",
-                input=WaitForSandboxReadinessRequest,
-                output=WaitForSandboxReadinessResponse,
+                input=WatchSandboxReadinessRequest,
+                output=WatchSandboxReadinessResponse,
                 idempotency_level=IdempotencyLevel.UNKNOWN,
             ),
             headers=headers,
@@ -110,6 +110,9 @@ class SandboxServiceClientSync(ConnectClientSync):
         headers: Headers | Mapping[str, str] | None = None,
         timeout_ms: int | None = None,
     ) -> SuspendSandboxResponse:
+        """
+        Use StartSandboxSnapshot with leave_running = false and poll GetSandboxSnapshot.
+        """
         return self.execute_unary(
             request=request,
             method=MethodInfo(
@@ -136,6 +139,44 @@ class SandboxServiceClientSync(ConnectClientSync):
                 service_name="chalk.sandbox.v2.SandboxService",
                 input=ResumeSandboxRequest,
                 output=ResumeSandboxResponse,
+                idempotency_level=IdempotencyLevel.UNKNOWN,
+            ),
+            headers=headers,
+            timeout_ms=timeout_ms,
+        )
+    def refresh_sandbox_credentials(
+        self,
+        request: RefreshSandboxCredentialsRequest,
+        *,
+        headers: Headers | Mapping[str, str] | None = None,
+        timeout_ms: int | None = None,
+    ) -> RefreshSandboxCredentialsResponse:
+        return self.execute_unary(
+            request=request,
+            method=MethodInfo(
+                name="RefreshSandboxCredentials",
+                service_name="chalk.sandbox.v2.SandboxService",
+                input=RefreshSandboxCredentialsRequest,
+                output=RefreshSandboxCredentialsResponse,
+                idempotency_level=IdempotencyLevel.UNKNOWN,
+            ),
+            headers=headers,
+            timeout_ms=timeout_ms,
+        )
+    def get_sandbox_credential_refresh_status(
+        self,
+        request: GetSandboxCredentialRefreshStatusRequest,
+        *,
+        headers: Headers | Mapping[str, str] | None = None,
+        timeout_ms: int | None = None,
+    ) -> GetSandboxCredentialRefreshStatusResponse:
+        return self.execute_unary(
+            request=request,
+            method=MethodInfo(
+                name="GetSandboxCredentialRefreshStatus",
+                service_name="chalk.sandbox.v2.SandboxService",
+                input=GetSandboxCredentialRefreshStatusRequest,
+                output=GetSandboxCredentialRefreshStatusResponse,
                 idempotency_level=IdempotencyLevel.UNKNOWN,
             ),
             headers=headers,

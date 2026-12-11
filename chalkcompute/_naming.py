@@ -1,9 +1,9 @@
-"""DNS-safe name sanitization for containers, scaling groups, and functions."""
+"""Name sanitization and validation for images and workloads."""
 
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
 from chalkcompute._chalk_identity import OIDCTokenFile
 from chalkcompute._secret import Secret
@@ -92,6 +92,47 @@ def sanitize_dns_label(name: str, max_length: int = 63) -> str:
     return name
 
 
+def validate_exec_command(method: str, command: object, args: Sequence[object]) -> None:
+    """Validate an exec-style ``command`` and ``args`` before any RPC.
+
+    ``method`` is the user-facing name (e.g. ``"Sandbox.exec"``) used in the
+    error message. A list or tuple passed as the command gets a hint to pass
+    the command and its args as separate strings.
+    """
+    short = method.rsplit(".", 1)[-1]
+    if isinstance(command, (list, tuple)):
+        raise TypeError(
+            f"{method}() takes the command and its args as separate "
+            f'strings: {short}("echo", "hello"), not {short}(["echo", "hello"])'
+        )
+    if not isinstance(command, str):
+        raise TypeError(
+            f"{method}() command must be a str, got {type(command).__name__}"
+        )
+    for arg in args:
+        if not isinstance(arg, str):
+            raise TypeError(
+                f"{method}() args must be str, got {type(arg).__name__}: {arg!r}"
+            )
+
+
+def stdin_bytes(method: str, data: object) -> bytes:
+    """Return stdin ``data`` as bytes, UTF-8 encoding a ``str``.
+
+    ``method`` is the user-facing name (e.g. ``"write_stdin"``) used in the
+    error message for anything that is not str or bytes-like.
+    """
+    if isinstance(data, str):
+        return data.encode("utf-8")
+    if isinstance(data, (bytearray, memoryview)):
+        return bytes(data)
+    if not isinstance(data, bytes):
+        raise TypeError(
+            f"{method}() data must be str or bytes, got {type(data).__name__}"
+        )
+    return data
+
+
 def validate_env(env: Mapping[str, str] | None) -> None:
     """Validate that an ``env`` mapping has non-empty string keys and string values.
 
@@ -144,3 +185,25 @@ def validate_env(env: Mapping[str, str] | None) -> None:
             "unset variable (which returns None) — set the variable, supply a "
             "string default, or pass it as a Secret instead."
         )
+
+
+def normalize_image_name(name: str) -> str:
+    """Return a canonical name:tag for a published image.
+
+    Names use lowercase repository paths. Tags are case-sensitive and default
+    to latest.
+    """
+    repository, separator, version = name.strip().partition(":")
+    if not separator:
+        version = "latest"
+    if (
+        not 1 <= len(repository) <= 128
+        or not 1 <= len(version) <= 128
+        or re.fullmatch(r"[a-z0-9][a-z0-9._-]*(/[a-z0-9][a-z0-9._-]*)*", repository)
+        is None
+        or re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", version) is None
+    ):
+        raise ValueError(
+            "Use a lowercase image name with an optional :tag, e.g. analytics/runtime:v1"
+        )
+    return f"{repository}:{version}"

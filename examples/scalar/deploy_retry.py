@@ -8,26 +8,29 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
+from pathlib import Path
+from tempfile import gettempdir
 
 import chalkcompute
-
-_ATTEMPTS: dict[str, int] = {}
 
 
 @chalkcompute.function(
     name=os.environ.get("CHALK_E2E_FUNCTION_NAME", "ex-retry"),
-    # A single replica makes the per-token attempt counter deterministic: the
-    # redelivered queue entry returns to the same long-lived function worker.
-    min_replicas=1,
+    # Retries share the temporary filesystem of this single replica, even
+    # when different Python workers execute the attempts.
     max_replicas=1,
     retries=1,
 )
 def retry_once(token: str) -> str:
     """Fail the first attempt for each token and succeed on its retry."""
-    attempt = _ATTEMPTS.get(token, 0) + 1
-    _ATTEMPTS[token] = attempt
-
-    if attempt == 1:
-        raise RuntimeError(f"intentional first failure for {token}")
-    return f"{token}:attempt-{attempt}"
+    marker = (
+        Path(gettempdir()) / f"chalk-retry-{hashlib.sha256(token.encode()).hexdigest()}"
+    )
+    try:
+        marker.touch(exist_ok=False)
+    except FileExistsError:
+        marker.unlink()
+        return f"{token}:attempt-2"
+    raise RuntimeError(f"intentional first failure for {token}")

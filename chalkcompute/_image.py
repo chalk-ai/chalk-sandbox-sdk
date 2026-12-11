@@ -42,7 +42,7 @@ from protobuf import Oneof
 
 import chalkcompute._proto_compat  # noqa: F401
 from chalkcompute._gen.chalk.sandbox.v1 import service_pb as pb
-from chalkcompute._naming import validate_env
+from chalkcompute._naming import normalize_image_name, validate_env
 
 logger = logging.getLogger(__name__)
 
@@ -104,6 +104,7 @@ class Image:
 
     def __init__(self, base_image: str) -> None:
         self._base_image = base_image
+        self._base_image_source: pb.CustomImageBaseImageSource | None = None
         self._steps: list[pb.BuildStep] = []
         self._entrypoint: list[str] = []
         self._cmd: list[str] = []
@@ -112,6 +113,176 @@ class Image:
         self._lazy_local_files: set[LazyLocalFile] = set()
         self._volume_mounts: tuple[VolumeMount, ...] = ()
         self._built = False
+        self._materialized = False
+
+    def publish(
+        self,
+        name: str,
+        *additional_names: str,
+        chalk_client: Any | None = None,
+    ) -> None:
+        """Atomically publish this built image under environment-local names.
+
+        ``name`` accepts a bare name or ``name:tag``.
+        An omitted tag defaults to latest. All requested references move
+        together or none do; other names and running workloads keep their images.
+        Call ``Image.build()`` first; plain bases require
+        ``Image.build(materialize=True)``. This method never builds implicitly.
+
+        Volume mounts are workload configuration and cannot be published as
+        container image content. Bake local files with ``strategy="copy"`` and
+        supply volumes when creating the workload instead.
+        """
+        names = list(
+            dict.fromkeys(
+                normalize_image_name(value) for value in (name, *additional_names)
+            )
+        )
+        if not self._built:
+            raise ValueError("Call Image.build() before publishing an image")
+        if not self._materialized:
+            message = (
+                "Image.build() reused the base image without materializing it. "
+                "Call image.build(materialize=True) and publish the returned image."
+            )
+            if self._volume_mounts:
+                message += (
+                    " Build the image separately from its volumes; published names "
+                    "cannot retain volume mounts."
+                )
+            raise ValueError(message)
+        if self._volume_mounts:
+            raise ValueError(
+                "Publishing an image with pinned volume mounts would lose its files. "
+                'Use strategy="copy" for local files and pass volumes to the workload instead.'
+            )
+        from chalkcompute._connect import ConnectClient
+        from chalkcompute._gen.chalk.sandbox.v1 import service_connect
+
+        client = ConnectClient(chalk_client=chalk_client)
+        try:
+            stub = client.stub(service_connect.CustomImageServiceClientSync)
+            client.call(
+                stub.publish_image_tags,
+                pb.PublishImageTagsRequest(
+                    image=Oneof("image_ref", self._base_image),
+                    names=names,
+                ),
+            )
+        finally:
+            client.close()
+
+    @classmethod
+    def from_name(
+        cls,
+        name: str,
+        *,
+        chalk_client: Any | None = None,
+    ) -> Image:
+        """Resolve a published name to a built image without rebuilding.
+
+        Accepts ``analytics`` or ``analytics:v1``. An omitted tag defaults
+        to latest. The returned image pins the resolved artifact and
+        works with every ``image=`` parameter.
+        """
+        name = normalize_image_name(name)
+        from chalkcompute._connect import ConnectClient, ConnectError
+        from chalkcompute._gen.chalk.sandbox.v1 import service_connect
+
+        client = ConnectClient(chalk_client=chalk_client)
+        try:
+            stub = client.stub(service_connect.CustomImageServiceClientSync)
+            response = client.call(
+                stub.get_custom_image_build,
+                pb.GetCustomImageBuildRequest(identifier=Oneof("published_name", name)),
+            )
+        finally:
+            client.close()
+        if response.build is None or not response.build.image_ref:
+            raise ConnectError("Named image response has no built image reference")
+        return cls._from_built(response.build.image_ref, ())
+
+    @staticmethod
+    def remove_tags(
+        name: str,
+        *additional_names: str,
+        chalk_client: Any | None = None,
+    ) -> None:
+        """Atomically remove explicit name:tag references, retaining their images.
+
+        Bare names are rejected. Each tag is resolved first; if any mapping
+        changed or disappeared, no tags are removed. Use remove_name() to
+        remove all tags under a bare name.
+        """
+        names = []
+        for value in (name, *additional_names):
+            if ":" not in value:
+                raise ValueError(
+                    "Image.remove_tags() requires explicit name:tag references; "
+                    "nothing was removed. Use Image.remove_name() to remove every tag under a name."
+                )
+            names.append(normalize_image_name(value))
+        names = list(dict.fromkeys(names))
+        from chalkcompute._connect import ConnectClient, ConnectError
+        from chalkcompute._gen.chalk.sandbox.v1 import service_connect
+
+        client = ConnectClient(chalk_client=chalk_client)
+        try:
+            stub = client.stub(service_connect.CustomImageServiceClientSync)
+            tags = []
+            for value in names:
+                response = client.call(
+                    stub.get_custom_image_build,
+                    pb.GetCustomImageBuildRequest(
+                        identifier=Oneof("published_name", value)
+                    ),
+                )
+                if response.build is None or not response.build.content_hash:
+                    raise ConnectError("Named image response has no content hash")
+                tags.append(
+                    pb.ImageTagToRemove(
+                        name=value,
+                        expected_content_hash=response.build.content_hash,
+                    )
+                )
+            client.call(
+                stub.remove_image_tags,
+                pb.RemoveImageTagsRequest(
+                    selector=Oneof("tags", pb.ImageTagsToRemove(tags=tags)),
+                ),
+            )
+        finally:
+            client.close()
+
+    @staticmethod
+    def remove_name(
+        name: str,
+        *,
+        chalk_client: Any | None = None,
+    ) -> None:
+        """Remove every tag under an exact bare name, retaining the images.
+
+        This includes all tags present when the removal executes, regardless
+        of which images they reference. Other names and workloads are unchanged.
+        """
+        if ":" in name:
+            raise ValueError(
+                "Image.remove_name() requires a bare name; nothing was removed. "
+                "Use Image.remove_tags() for explicit name:tag references."
+            )
+        name = normalize_image_name(name).rsplit(":", 1)[0]
+        from chalkcompute._connect import ConnectClient
+        from chalkcompute._gen.chalk.sandbox.v1 import service_connect
+
+        client = ConnectClient(chalk_client=chalk_client)
+        try:
+            stub = client.stub(service_connect.CustomImageServiceClientSync)
+            client.call(
+                stub.remove_image_tags,
+                pb.RemoveImageTagsRequest(selector=Oneof("name", name)),
+            )
+        finally:
+            client.close()
 
     @property
     def volumes(self) -> tuple[VolumeMount, ...]:
@@ -130,6 +301,8 @@ class Image:
         volumes: Iterable[tuple[str | Volume, str] | Volume | VolumeMount]
         | None = None,
         name: str | None = None,
+        materialize: bool = False,
+        publish_as: Sequence[str] | None = None,
         chalk_client: Any | None = None,
         poll_interval: float = 0.5,
         timeout: float = 600.0,
@@ -146,6 +319,17 @@ class Image:
             layout, excluding local source paths and volume file contents.
             Pass a name to share source volumes across recipes or make cleanup
             discoverable. Requires local volume files to upload.
+        materialize
+            Import a plain base image through Chalk's image builder so it can
+            be published. Defaults to False, reusing the base URI without an
+            image-build RPC. Layered and notebook recipes already use the
+            builder and are publishable without this flag. Build caching
+            still applies.
+        publish_as
+            References to publish atomically after the build succeeds. Nonempty
+            values imply materialize=True, including plain bases. Publishing
+            uses a separate RPC; retrying the build reuses the cached artifact
+            if publication fails. Empty values skip publication.
         chalk_client
             Optional client for authentication. Defaults to the environment.
         poll_interval
@@ -161,38 +345,67 @@ class Image:
         Raises
         ------
         ValueError
-            If a name is supplied without local volume files, or mounts conflict.
+            If a name is supplied without local volume files, mounts conflict,
+            or publication is requested with volume mounts or volume-backed files.
 
         Notes
         -----
-        With no additional volumes, building an already built image returns
-        an equivalent copy without network calls. Authentication, polling,
-        and timeout settings only apply when a build or volume lookup is needed.
+        With no additional volumes, rebuilding an already built image returns an
+        equivalent copy without network calls unless materialize=True is needed
+        to import a plain base. Authentication, polling, and timeout settings
+        only apply when a build or volume lookup is needed.
 
-        Backing volumes persist independently of workers. Keep them while
+        ChalkFS volumes persist independently of workers. Keep them while
         built images remain in use. Pins do not enforce runtime read-only access.
+        Empty-dir mounts are recreated for each worker.
         """
         from chalkcompute._image_build import build_image_snapshot
 
+        if isinstance(publish_as, str):
+            raise TypeError(
+                'publish_as must be a sequence of names, e.g. ["analytics:v1"]'
+            )
+        publish_names = [normalize_image_name(value) for value in publish_as or ()]
+        materialize = materialize or bool(publish_names)
+        if publish_names:
+            volumes = list(volumes) if volumes is not None else []
+            if volumes or self._volume_mounts or self._lazy_local_files:
+                raise ValueError(
+                    "Published images cannot retain volume mounts. "
+                    'Use strategy="copy" for local files and pass volumes to the workload instead.'
+                )
         if name is not None and not self._lazy_local_files:
             raise ValueError(
                 "Image.build(name=...) requires local volume files to upload"
             )
-        if self._built:
+        if self._built and (not materialize or self._materialized):
             volumes = list(volumes) if volumes is not None else []
             if not volumes:
-                return self._from_built(self._base_image, self._volume_mounts)
-        return build_image_snapshot(
+                image = self._from_built(
+                    self._base_image,
+                    self._volume_mounts,
+                    materialized=self._materialized,
+                )
+                if publish_names:
+                    image.publish(*publish_names, chalk_client=chalk_client)
+                return image
+        image = build_image_snapshot(
             self,
             volumes=volumes,
             name=name,
+            materialize=materialize,
             chalk_client=chalk_client,
             poll_interval=poll_interval,
             timeout=timeout,
         )
+        if publish_names:
+            image.publish(*publish_names, chalk_client=chalk_client)
+        return image
 
     @classmethod
-    def _from_built(cls, uri: str, volumes: Iterable[VolumeMount]) -> Image:
+    def _from_built(
+        cls, uri: str, volumes: Iterable[VolumeMount], *, materialized: bool = True
+    ) -> Image:
         """Create a built image from an image URI and pinned volumes.
 
         Parameters
@@ -202,6 +415,10 @@ class Image:
         volumes
             Pinned volumes retained by the image.
 
+        materialized
+            Whether the URI is registered as a Chalk image artifact.
+            False indicates a plain registry URI returned by the build shortcut.
+
         Returns
         -------
         Image
@@ -210,6 +427,7 @@ class Image:
         image = cls.base(uri)
         image._volume_mounts = tuple(volumes)
         image._built = True
+        image._materialized = materialized
         return image
 
     def to_json(self) -> str:
@@ -227,21 +445,26 @@ class Image:
         """
         if not self._built:
             raise ValueError("Call Image.build() before serializing an image")
-        return json.dumps(
-            {
-                "schema_version": 1,
-                "image_uri": self._base_image,
-                "volumes": [
-                    {
-                        "name": mount.name,
-                        "mount_path": mount.mount_path,
-                        "version_id": mount.version_id,
-                    }
-                    for mount in self._volume_mounts
-                ],
-            },
-            sort_keys=True,
-        )
+        volumes = []
+        for mount in self._volume_mounts:
+            volume: dict[str, str | int | None] = {
+                "name": mount.name,
+                "mount_path": mount.mount_path,
+                "version_id": mount.version_id,
+            }
+            if mount.type.value != "versioned_chalkfs":
+                volume["type"] = mount.type.value
+            if mount.size_limit is not None:
+                volume["size_limit"] = mount.size_limit
+            volumes.append(volume)
+        data = {
+            "schema_version": 1,
+            "image_uri": self._base_image,
+            "volumes": volumes,
+        }
+        if not self._materialized:
+            data["materialized"] = False
+        return json.dumps(data, sort_keys=True)
 
     @classmethod
     def from_json(cls, value: str) -> Image:
@@ -263,7 +486,7 @@ class Image:
             If the JSON value is invalid or does not describe a built image.
         """
         from chalkcompute._image_build import merge_mounts
-        from chalkcompute._volume import VolumeMount
+        from chalkcompute._volume import VolumeMount, VolumeMountType
 
         try:
             data = json.loads(value)
@@ -275,18 +498,40 @@ class Image:
                 raise ValueError("image_uri must be a string")
             if not isinstance(data["volumes"], list):
                 raise ValueError("volumes must be a list")
-            mounts = [VolumeMount(**mount) for mount in data["volumes"]]
-            for mount in mounts:
+            materialized = data.get("materialized", True)
+            if type(materialized) is not bool:
+                raise ValueError("materialized must be a boolean")
+            mounts = []
+            for volume in data["volumes"]:
+                if not isinstance(volume, dict):
+                    raise ValueError("Invalid image mount")
+                volume["type"] = VolumeMountType(
+                    volume.get("type", "versioned_chalkfs")
+                )
+                mount = VolumeMount(**volume)
                 if (
                     not isinstance(mount.name, str)
                     or not mount.name
                     or not isinstance(mount.mount_path, str)
-                    or type(mount.version_id) is not int
-                    or mount.version_id < 0
+                    or (
+                        mount.type == VolumeMountType.CHALKFS
+                        and (type(mount.version_id) is not int or mount.version_id < 0)
+                    )
+                    or (
+                        mount.type != VolumeMountType.CHALKFS
+                        and mount.version_id is not None
+                    )
+                    or (
+                        mount.size_limit is not None
+                        and not isinstance(mount.size_limit, str)
+                    )
                     or mount.ref_name is not None
                 ):
                     raise ValueError("Invalid pinned image mount")
-            return cls._from_built(data["image_uri"], merge_mounts(mounts))
+                mounts.append(mount)
+            return cls._from_built(
+                data["image_uri"], merge_mounts(mounts), materialized=materialized
+            )
         except (TypeError, KeyError) as exc:
             raise ValueError("Invalid built image spec") from exc
 
@@ -316,6 +561,18 @@ class Image:
         if not image or not image.strip():
             raise ValueError("base image reference cannot be empty")
         return cls(image)
+
+    @classmethod
+    def notebook(cls) -> Image:
+        """Use the server's pinned Chalk notebook runtime as the image base.
+
+        Add packages and layers, then build and publish the image from the SDK.
+        The server selects the compatible notebook kernel runtime for the
+        current environment; callers do not need its registry reference.
+        """
+        image = cls("")
+        image._base_image_source = pb.CustomImageBaseImageSource.NOTEBOOK_RUNTIME
+        return image
 
     @classmethod
     def debian_slim(cls, python_version: str = "3.14") -> Image:
@@ -405,6 +662,7 @@ class Image:
     def _copy(self) -> Image:
         """Return a shallow copy so that chaining is immutable."""
         new = Image(self._base_image)
+        new._base_image_source = self._base_image_source
         new._steps = list(self._steps)
         new._entrypoint = list(self._entrypoint)
         new._cmd = list(self._cmd)
@@ -972,6 +1230,7 @@ class Image:
         at any level within ``src`` (each scoped to its directory subtree,
         matching go-git's behavior).  The ``.git/`` directory is always
         excluded.  Negation patterns (``!``) are supported.
+        Symlinks whose target resolves outside ``src`` are skipped.
 
         Parameters
         ----------
@@ -1033,8 +1292,10 @@ class Image:
                 return True
             return any(_match_exclude(rel_str, pat) for pat in _extra_exclude)
 
-        def _iter_files() -> list[Path]:
+        def _iter_files() -> list[tuple[Path, Path]]:
+            root = src_path.resolve()
             result = []
+            skipped = []
             for file_path in sorted(src_path.rglob("*")):
                 if not file_path.is_file():
                     continue
@@ -1045,7 +1306,23 @@ class Image:
                     continue
                 if _is_excluded(rel_str):
                     continue
-                result.append(file_path)
+                real = file_path.resolve()
+                if not real.is_relative_to(root):
+                    skipped.append(rel)
+                    continue
+                result.append((file_path, real))
+            if skipped:
+                shown = ", ".join(str(path) for path in skipped[:3])
+                remaining = len(skipped) - 3
+                if remaining > 0:
+                    shown += f" (+{remaining} more)"
+                logger.warning(
+                    "add_local_dir skipped %d file(s) that resolve outside "
+                    "the source directory: %s. If you need them, add their targets "
+                    "explicitly with add_local_file or add_local_dir.",
+                    len(skipped),
+                    shown,
+                )
             return result
 
         if archive and strategy == "volume":
@@ -1053,7 +1330,7 @@ class Image:
             if files:
                 buf = io.BytesIO()
                 with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-                    for file_path in files:
+                    for file_path, _ in files:
                         rel = file_path.relative_to(src_path)
                         tar.add(str(file_path), arcname=str(rel))
                 data = buf.getvalue()
@@ -1073,17 +1350,15 @@ class Image:
             return new
 
         copy_size = _inline_copy_size(new._steps)
-        for file_path in _iter_files():
+        for file_path, real in _iter_files():
             rel = file_path.relative_to(src_path)
             file_dest = os.path.join(dest, str(rel))
             if strategy == "volume":
                 new._lazy_local_files.add(
-                    LazyLocalFile(
-                        src=str(file_path.resolve()), dest=file_dest, mount_root=dest
-                    )
+                    LazyLocalFile(src=str(real), dest=file_dest, mount_root=dest)
                 )
             else:
-                content = _read_copy_file(file_path)
+                content = _read_copy_file(real)
                 copy_size = _validate_copy_total_size(
                     current_size=copy_size,
                     added_size=len(content),
@@ -1394,7 +1669,8 @@ class Image:
         or image config, callers must keep sending the full image spec.
         """
         if (
-            self._steps
+            self._base_image_source is not None
+            or self._steps
             or self._entrypoint
             or self._cmd
             or self._workdir is not None

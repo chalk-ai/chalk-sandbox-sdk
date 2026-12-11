@@ -4,7 +4,8 @@ import uuid
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, Literal
 
 import pyarrow as pa
 import pytest
@@ -13,6 +14,7 @@ from connectrpc.errors import ConnectError as ConnectRpcError
 
 from chalkcompute._evaluation import (
     DatasetRevisionRef,
+    Evaluation,
     EvaluationClient,
     EvaluationError,
     EvaluationNotFoundError,
@@ -27,6 +29,7 @@ from chalkcompute import scorers
 from chalkcompute._arrow_serde import arrow_encoder_for_annotation
 from chalkcompute._function import FunctionVersionInfo, RemoteFunction, _build_schemas
 from chalkcompute._gen.chalk.evaluation.v1 import service_pb as evaluation_pb
+from chalkcompute._gen.chalk.protosql.v1 import sql_service_pb as sql_pb
 from tests._fakes import FakeMethod, StubbedConnectClient
 
 
@@ -548,7 +551,9 @@ def test_run_waits_until_success_and_exposes_result_dataset() -> None:
     assert json.loads(run_request.metadata.to_json()) == {"git_sha": "abc123"}
 
 
-def _create_run_client(run: dict[str, Any]) -> tuple[_FakeConnectClient, Any]:
+def _create_run_client(
+    run: dict[str, Any],
+) -> tuple[_FakeConnectClient, EvaluationClient, Evaluation]:
     connect = _FakeConnectClient(
         {
             "get_evaluation": [
@@ -566,11 +571,13 @@ def _create_run_client(run: dict[str, Any]) -> tuple[_FakeConnectClient, Any]:
         }
     )
     client = EvaluationClient(connect_client=connect)  # type: ignore[arg-type]
-    return connect, client.get("eval-1")
+    return connect, client, client.get("eval-1")
 
 
 def test_run_omits_execution_mode_by_default() -> None:
-    connect, evaluation = _create_run_client(_run_dict("EVALUATION_RUN_STATUS_PENDING"))
+    connect, _, evaluation = _create_run_client(
+        _run_dict("EVALUATION_RUN_STATUS_PENDING")
+    )
 
     run = evaluation.run()
 
@@ -581,49 +588,78 @@ def test_run_omits_execution_mode_by_default() -> None:
 
 
 @pytest.mark.parametrize(
-    ("execution_mode", "expected_pb", "expected_json"),
-    [
-        (
-            EvaluationRunExecutionMode.WORKFLOW,
-            evaluation_pb.EvaluationRunExecutionMode.WORKFLOW,
-            "EVALUATION_RUN_EXECUTION_MODE_WORKFLOW",
-        ),
-        (
-            "workflow",
-            evaluation_pb.EvaluationRunExecutionMode.WORKFLOW,
-            "EVALUATION_RUN_EXECUTION_MODE_WORKFLOW",
-        ),
-        (
-            "on_read",
-            evaluation_pb.EvaluationRunExecutionMode.ON_READ,
-            "EVALUATION_RUN_EXECUTION_MODE_ON_READ",
-        ),
-    ],
+    "execution_mode", [EvaluationRunExecutionMode.WORKFLOW, "workflow"]
 )
-def test_run_sends_execution_mode_and_exposes_it_on_run(
-    execution_mode: EvaluationRunExecutionMode | str,
-    expected_pb: evaluation_pb.EvaluationRunExecutionMode,
-    expected_json: str,
+def test_run_sends_explicit_workflow_mode(
+    execution_mode: EvaluationRunExecutionMode | Literal["workflow"],
 ) -> None:
-    connect, evaluation = _create_run_client(
+    connect, _, evaluation = _create_run_client(
         {
             **_run_dict("EVALUATION_RUN_STATUS_PENDING"),
-            "executionMode": expected_json,
+            "executionMode": "EVALUATION_RUN_EXECUTION_MODE_WORKFLOW",
         }
     )
 
-    run = evaluation.run(execution_mode=execution_mode)  # type: ignore[arg-type]
+    run = evaluation.run(execution_mode=execution_mode)
 
     run_request = connect.calls[-1][1]
     assert isinstance(run_request, evaluation_pb.CreateEvaluationRunRequest)
-    assert run_request.execution_mode == expected_pb
-    assert json.loads(run_request.to_json())["executionMode"] == expected_json
-    assert run.execution_mode is EvaluationRunExecutionMode(execution_mode)
+    assert (
+        run_request.execution_mode == evaluation_pb.EvaluationRunExecutionMode.WORKFLOW
+    )
+    assert json.loads(run_request.to_json())["executionMode"] == (
+        "EVALUATION_RUN_EXECUTION_MODE_WORKFLOW"
+    )
+    assert run.execution_mode is EvaluationRunExecutionMode.WORKFLOW
+
+
+@pytest.mark.parametrize(
+    "execution_mode", [EvaluationRunExecutionMode.ON_READ, "on_read"]
+)
+@pytest.mark.parametrize(
+    "assigned_mode",
+    [EvaluationRunExecutionMode.ON_READ, EvaluationRunExecutionMode.WORKFLOW],
+)
+@pytest.mark.parametrize("use_handle", [True, False], ids=["handle", "client"])
+def test_run_warns_for_explicit_on_read_and_returns_assigned_mode(
+    execution_mode: EvaluationRunExecutionMode | Literal["on_read"],
+    assigned_mode: EvaluationRunExecutionMode,
+    use_handle: bool,
+) -> None:
+    connect, client, evaluation = _create_run_client(
+        {
+            **_run_dict("EVALUATION_RUN_STATUS_PENDING"),
+            "executionMode": f"EVALUATION_RUN_EXECUTION_MODE_{assigned_mode.name}",
+        }
+    )
+
+    with pytest.warns(FutureWarning, match='"on_read" is deprecated') as caught:
+        if use_handle:
+            run = evaluation.run(execution_mode=execution_mode)
+        else:
+            run = client.run("eval-1", execution_mode=execution_mode)
+
+    assert len(caught) == 1
+    assert [method for method, _ in connect.calls] == [
+        "get_evaluation",
+        "create_evaluation_run",
+    ]
+    run_request = connect.calls[-1][1]
+    assert isinstance(run_request, evaluation_pb.CreateEvaluationRunRequest)
+    assert (
+        run_request.execution_mode == evaluation_pb.EvaluationRunExecutionMode.ON_READ
+    )
+    assert json.loads(run_request.to_json())["executionMode"] == (
+        "EVALUATION_RUN_EXECUTION_MODE_ON_READ"
+    )
+    assert run.execution_mode is assigned_mode
 
 
 @pytest.mark.parametrize("execution_mode", ["unspecified", "eventually"])
 def test_run_rejects_invalid_execution_mode(execution_mode: str) -> None:
-    connect, evaluation = _create_run_client(_run_dict("EVALUATION_RUN_STATUS_PENDING"))
+    connect, _, evaluation = _create_run_client(
+        _run_dict("EVALUATION_RUN_STATUS_PENDING")
+    )
 
     with pytest.raises(ValueError, match="execution_mode"):
         evaluation.run(execution_mode=execution_mode)  # type: ignore[arg-type]
@@ -654,6 +690,174 @@ def test_wait_raises_typed_error_for_failed_run() -> None:
         run.wait()
 
     assert raised.value.run is run
+
+
+def _evaluation_result_run(status: str) -> evaluation_pb.GetEvaluationRunResponse:
+    run = _run_dict(f"EVALUATION_RUN_STATUS_{status}")
+    if status not in {"PENDING", "FAILED", "CANCELED"}:
+        run["sqlQueryId"] = "sql-query-1"
+    return _message(evaluation_pb.GetEvaluationRunResponse, {"evaluationRun": run})
+
+
+def _result_page(
+    partition: int, *, rows: list[int] | None = None, complete: bool = False
+) -> sql_pb.ReadSqlQueryResultsResponse:
+    data = b""
+    if rows:
+        batch = pa.record_batch({"row_id": rows})
+        sink = pa.BufferOutputStream()
+        with pa.ipc.new_stream(sink, batch.schema) as writer:
+            writer.write_batch(batch)
+        data = sink.getvalue().to_pybytes()
+    return sql_pb.ReadSqlQueryResultsResponse(
+        progress=sql_pb.SqlQueryResultProgress(
+            attempt_id="attempt-1",
+            partitions=partition,
+            completed=sql_pb.SqlQueryStreamCompleted() if complete else None,
+        ),
+        arrow_ipc=data,
+        page_rows=len(rows or []),
+        next_partition=partition,
+    )
+
+
+def _mock_result_poll_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = SimpleNamespace(now=0.0)
+
+    def sleep(seconds: float) -> None:
+        clock.now += seconds
+
+    monkeypatch.setattr(
+        "chalkcompute._evaluation.time",
+        SimpleNamespace(monotonic=lambda: clock.now, sleep=sleep),
+    )
+
+
+def test_iter_result_batches_yields_live_pages_and_drains_after_sql_completion(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _mock_result_poll_clock(monkeypatch)
+    connect = _FakeConnectClient(
+        {
+            "get_evaluation_run": [
+                _evaluation_result_run(status)
+                for status in (
+                    "PENDING",
+                    "RUNNING",
+                    "RUNNING",
+                    "FINALIZING",
+                    "SUCCEEDED",
+                )
+            ],
+            "read_sql_query_results": [
+                ConnectRpcError(Code.NOT_FOUND, "results are not available yet"),
+                _result_page(1, rows=[101, 102]),
+                _result_page(1),
+                _result_page(2, rows=[103], complete=True),
+                _result_page(2, complete=True),
+                _result_page(2, complete=True),
+            ],
+        }
+    )
+    client = EvaluationClient(connect_client=connect)  # type: ignore[arg-type]
+    run = client.get_run("run-1")
+    batches = run.iter_result_batches(batch_size=2)
+
+    assert next(batches).to_pylist() == [{"row_id": 101}, {"row_id": 102}]
+    assert [method for method, _ in connect.calls].count("get_evaluation_run") == 3
+    assert [batch.to_pylist() for batch in batches] == [[{"row_id": 103}]]
+    requests = [
+        req for method, req in connect.calls if method == "read_sql_query_results"
+    ]
+    assert [(req.attempt_id, req.partition, req.row_offset) for req in requests] == [
+        ("", 0, 0),
+        ("", 0, 0),
+        ("attempt-1", 1, 0),
+        ("attempt-1", 1, 0),
+        ("attempt-1", 2, 0),
+        ("attempt-1", 2, 0),
+    ]
+    assert all(
+        req.operation_id == "sql-query-1" and req.max_rows == 2 for req in requests
+    )
+
+
+@pytest.mark.parametrize("status", ["FAILED", "CANCELED"])
+def test_iter_result_batches_reports_terminal_failure_after_live_rows(
+    monkeypatch: pytest.MonkeyPatch, status: str
+) -> None:
+    _mock_result_poll_clock(monkeypatch)
+    connect = _FakeConnectClient(
+        {
+            "get_evaluation_run": [
+                _evaluation_result_run(state)
+                for state in ("PENDING", "RUNNING", status)
+            ],
+            "read_sql_query_results": [_result_page(1, rows=[101]), _result_page(1)],
+        }
+    )
+    client = EvaluationClient(connect_client=connect)  # type: ignore[arg-type]
+    batches = client.get_run("run-1").iter_result_batches()
+
+    assert next(batches).num_rows == 1
+    with pytest.raises(EvaluationRunFailedError) as raised:
+        next(batches)
+    assert raised.value.run.status.value == status.lower()
+
+
+def test_iter_result_batches_surfaces_sql_attempt_change() -> None:
+    connect = _FakeConnectClient(
+        {
+            "get_evaluation_run": [
+                _evaluation_result_run("RUNNING"),
+                _evaluation_result_run("RUNNING"),
+            ],
+            "read_sql_query_results": [
+                _result_page(1, rows=[101]),
+                ConnectRpcError(Code.FAILED_PRECONDITION, "SQL execution retried"),
+            ],
+        }
+    )
+    client = EvaluationClient(connect_client=connect)  # type: ignore[arg-type]
+    batches = client.get_run("run-1").iter_result_batches()
+
+    assert next(batches).num_rows == 1
+    with pytest.raises(EvaluationError, match="SQL execution retried"):
+        next(batches)
+    assert connect.calls[-1][1].attempt_id == "attempt-1"
+
+
+def test_closing_result_iterator_does_not_cancel_the_run() -> None:
+    connect = _FakeConnectClient(
+        {
+            "get_evaluation_run": [_evaluation_result_run("RUNNING")] * 2,
+            "read_sql_query_results": [_result_page(1, rows=[101])],
+        }
+    )
+    client = EvaluationClient(connect_client=connect)  # type: ignore[arg-type]
+    batches = client.get_run("run-1").iter_result_batches()
+
+    assert next(batches).num_rows == 1
+    batches.close()
+    assert [method for method, _ in connect.calls] == [
+        "get_evaluation_run",
+        "get_evaluation_run",
+        "read_sql_query_results",
+    ]
+
+
+def test_iter_result_batches_times_out_waiting_for_query(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _mock_result_poll_clock(monkeypatch)
+    connect = _FakeConnectClient(
+        {"get_evaluation_run": [_evaluation_result_run("PENDING")] * 2}
+    )
+    client = EvaluationClient(connect_client=connect)  # type: ignore[arg-type]
+
+    with pytest.raises(TimeoutError, match="run-1"):
+        next(client.get_run("run-1").iter_result_batches(timeout=0.5))
+    assert [method for method, _ in connect.calls] == ["get_evaluation_run"] * 2
 
 
 def test_get_maps_not_found_to_typed_error() -> None:
@@ -880,3 +1084,514 @@ def test_rescore_raises_when_the_server_ignores_the_target_evaluation() -> None:
 
     with pytest.raises(EvaluationError, match="does not support rescoring"):
         client.rescore("run-0", evaluation_id="eval-2")
+
+
+def test_archive_evaluation_uses_attached_client_and_returns_archive_metadata() -> None:
+    raw = _evaluation_dict()
+    raw["archiveStatus"] = {
+        "archivedAt": "2026-10-30T12:00:00Z",
+        "archivedBy": "user-1",
+    }
+    transport = _FakeConnectClient(
+        {
+            "get_evaluation": [
+                _message(
+                    evaluation_pb.GetEvaluationResponse,
+                    {"evaluation": _evaluation_dict()},
+                )
+            ],
+            "archive_evaluation": [
+                _message(evaluation_pb.ArchiveEvaluationResponse, {"evaluation": raw})
+            ],
+        }
+    )
+    client = EvaluationClient(connect_client=transport)
+    original = client.get("eval-1")
+    archived = original.archive()
+    assert archived.id == original.id
+    assert archived.archived_at is not None
+    assert archived.archived_by == "user-1"
+    assert original.archived_at is None
+    assert archived._client is client
+    assert transport.calls[-1][0] == "archive_evaluation"
+    assert transport.calls[-1][1].evaluation_id == "eval-1"
+
+
+def test_archive_run_uses_attached_client() -> None:
+    transport = _FakeConnectClient(
+        {
+            "get_evaluation_run": [
+                _message(
+                    evaluation_pb.GetEvaluationRunResponse,
+                    {"evaluationRun": _run_dict("EVALUATION_RUN_STATUS_RUNNING")},
+                )
+            ],
+            "archive_evaluation_run": [
+                evaluation_pb.ArchiveEvaluationRunResponse(evaluation_run_id="run-1")
+            ],
+        }
+    )
+    run = EvaluationClient(connect_client=transport).get_run("run-1")
+    assert run.archive() is None
+    assert run.status == EvaluationRunStatus.RUNNING
+    assert transport.calls[-1][0] == "archive_evaluation_run"
+    assert transport.calls[-1][1].evaluation_run_id == "run-1"
+
+
+@pytest.mark.parametrize("method", ["archive", "archive_run"])
+def test_archive_rejects_empty_ids(method: str) -> None:
+    transport = _FakeConnectClient({})
+    with pytest.raises(ValueError, match="is required"):
+        getattr(EvaluationClient(connect_client=transport), method)("  ")
+    assert transport.calls == []
+
+
+@pytest.mark.parametrize(
+    ("method", "rpc"),
+    [("archive", "archive_evaluation"), ("archive_run", "archive_evaluation_run")],
+)
+def test_archive_translates_not_found(method: str, rpc: str) -> None:
+    transport = _FakeConnectClient({rpc: [ConnectRpcError(Code.NOT_FOUND, "missing")]})
+    with pytest.raises(EvaluationNotFoundError):
+        getattr(EvaluationClient(connect_client=transport), method)("missing")
+
+
+def test_archive_requires_evaluation_in_response() -> None:
+    transport = _FakeConnectClient(
+        {"archive_evaluation": [evaluation_pb.ArchiveEvaluationResponse()]}
+    )
+    with pytest.raises(EvaluationError, match="returned no evaluation"):
+        EvaluationClient(connect_client=transport).archive("eval-1")
+
+
+def test_archive_suite_returns_new_handle_and_archive_metadata() -> None:
+    transport = _FakeConnectClient(
+        {
+            "create_evaluation_suite": [
+                _message(
+                    evaluation_pb.CreateEvaluationSuiteResponse,
+                    {"suite": {"id": "suite-1", "name": "Release"}},
+                )
+            ],
+            "archive_evaluation_suite": [
+                _message(
+                    evaluation_pb.ArchiveEvaluationSuiteResponse,
+                    {
+                        "suite": {
+                            "id": "suite-1",
+                            "name": "Release",
+                            "archiveStatus": {
+                                "archivedAt": "2026-11-05T12:00:00Z",
+                                "archivedBy": "user-1",
+                            },
+                        }
+                    },
+                )
+            ],
+        }
+    )
+    client = EvaluationClient(connect_client=transport)
+    original = client.create_suite("Release")
+    archived = original.archive()
+    assert archived.id == original.id
+    assert archived.archived_at is not None
+    assert archived.archived_by == "user-1"
+    assert original.archived_at is None
+    assert archived._client is client
+    assert transport.calls[-1][0] == "archive_evaluation_suite"
+    assert transport.calls[-1][1].suite_id == original.id
+
+
+def test_archive_suite_validates_id_and_response() -> None:
+    transport = _FakeConnectClient(
+        {"archive_evaluation_suite": [evaluation_pb.ArchiveEvaluationSuiteResponse()]}
+    )
+    client = EvaluationClient(connect_client=transport)
+    with pytest.raises(ValueError, match="suite_id"):
+        client.archive_suite(" ")
+    assert transport.calls == []
+    with pytest.raises(EvaluationError, match="returned no suite"):
+        client.archive_suite("suite-1")
+
+
+def test_archive_suite_translates_not_found() -> None:
+    transport = _FakeConnectClient(
+        {"archive_evaluation_suite": [ConnectRpcError(Code.NOT_FOUND, "missing")]}
+    )
+    with pytest.raises(EvaluationNotFoundError):
+        EvaluationClient(connect_client=transport).archive_suite("missing")
+
+
+def test_online_evaluation_crud_pins_judge_and_uses_saved_revision(
+    monkeypatch: pytest.MonkeyPatch, no_deploy: Any
+) -> None:
+    import chalkcompute as cc
+
+    @dataclass
+    class Grade:
+        score: float
+
+    judge = scorers.llm_judge(
+        Grade, model="model", inputs=("input_value", "output_value")
+    )
+    assert isinstance(judge, RemoteFunction)
+    judge._version_info = FunctionVersionInfo(
+        id="judge-v2", function_name="grade", version=2, scaling_group_name="sg-grade"
+    )
+    predicate = "openinference_span_kind = 'LLM'"
+    raw = {
+        "id": "online-1",
+        "environmentId": "env-1",
+        "revision": "1",
+        "spec": {
+            "name": "Online quality",
+            "scope": "EVALUATOR_SCOPE_SPAN",
+            "predicate": {"sqlExpression": predicate},
+            "sampleRate": 0.05,
+            "enabled": True,
+            "scorers": [
+                {
+                    "name": "grade",
+                    "spec": {"function": {"functionVersionId": "judge-v2"}},
+                }
+            ],
+            "metadata": {"owner": "ml"},
+        },
+    }
+    updated_raw = {
+        **raw,
+        "revision": "2",
+        "spec": {
+            **raw["spec"],
+            "enabled": False,
+            "sampleRate": 1.0,
+            "predicate": {"sqlExpression": ""},
+        },
+    }
+    connect = _FakeConnectClient(
+        {
+            "create_online_evaluator": [
+                _message(
+                    evaluation_pb.CreateOnlineEvaluatorResponse,
+                    {"onlineEvaluator": raw},
+                )
+            ],
+            "get_online_evaluator": [
+                _message(
+                    evaluation_pb.GetOnlineEvaluatorResponse, {"onlineEvaluator": raw}
+                ),
+                _message(
+                    evaluation_pb.GetOnlineEvaluatorResponse,
+                    {"onlineEvaluator": updated_raw},
+                ),
+                ConnectRpcError(Code.NOT_FOUND, "online evaluator not found"),
+            ],
+            "update_online_evaluator": [
+                _message(
+                    evaluation_pb.UpdateOnlineEvaluatorResponse,
+                    {"onlineEvaluator": updated_raw},
+                ),
+                ConnectRpcError(
+                    Code.ABORTED, "online evaluator was updated concurrently"
+                ),
+                _message(
+                    evaluation_pb.UpdateOnlineEvaluatorResponse,
+                    {
+                        "onlineEvaluator": {
+                            **updated_raw,
+                            "revision": "3",
+                            "spec": {**updated_raw["spec"], "name": "Renamed"},
+                        }
+                    },
+                ),
+            ],
+            "delete_online_evaluator": [
+                evaluation_pb.DeleteOnlineEvaluatorResponse(
+                    online_evaluator_id="online-1"
+                )
+            ],
+        }
+    )
+    monkeypatch.setattr("chalkcompute._evaluation.ConnectClient", lambda **_: connect)
+
+    created = cc.OnlineEvaluation.create(
+        " Online quality ",
+        predicate=f"  {predicate}  ",
+        sample_rate=0.05,
+        scorers=[judge],
+    )
+    assert not hasattr(created, "revision")
+    create_request = connect.calls[-1][1]
+    assert create_request.spec.sample_rate == 0.05
+    assert create_request.spec.name == "Online quality"
+    assert create_request.spec.scope is cc.EvaluatorScope.SPAN
+    assert create_request.spec.predicate.sql_expression == predicate
+    assert (
+        create_request.spec.scorers[0].spec.implementation.value.function_version_id
+        == "judge-v2"
+    )
+
+    saved = cc.OnlineEvaluation.from_id(created.id)
+    assert saved.scope is cc.EvaluatorScope.SPAN
+    assert saved.predicate == predicate
+    assert saved.scorers == (
+        cc.EvaluationScorer(id="grade", function_version_id="judge-v2"),
+    )
+    updated = saved.update(
+        name=" Online quality ", enabled=False, predicate="  ", sample_rate=1.0
+    )
+    update_request = connect.calls[-1][1]
+    assert update_request.spec.sample_rate == 1.0
+    assert update_request.spec.name == "Online quality"
+    assert update_request.expected_revision == 1
+    assert update_request.spec.predicate.sql_expression == ""
+    assert update_request.spec.enabled is False
+    assert update_request.spec.metadata.to_json() == '{"owner":"ml"}'
+    assert (
+        update_request.spec.scorers[0].spec.implementation.value.function_version_id
+        == "judge-v2"
+    )
+    assert saved.predicate == predicate
+    with pytest.raises(EvaluationError, match="concurrently") as stale:
+        saved.update(enabled=False)
+    assert stale.value.status_code == 409
+    assert connect.calls[-1][1].expected_revision == 1
+
+    reread = saved.refresh()
+    assert reread.predicate == ""
+    assert reread.enabled is False
+    assert reread.scorers == saved.scorers
+
+    reread.update(name="Renamed")
+    retry = connect.calls[-1][1]
+    assert retry.expected_revision == 2
+    assert retry.spec.name == "Renamed"
+    assert retry.spec.enabled is False
+    assert retry.spec.predicate.sql_expression == ""
+    updated.delete()
+    assert connect.calls[-1][1].online_evaluator_id == updated.id
+    with pytest.raises(EvaluationNotFoundError) as missing:
+        cc.OnlineEvaluation.from_id(updated.id)
+    assert missing.value.status_code == 404
+
+
+@pytest.mark.parametrize("lazy", [True, False])
+def test_list_online_evaluations_paginates_with_enabled_filter(
+    monkeypatch: pytest.MonkeyPatch,
+    lazy: bool,
+) -> None:
+    import chalkcompute as cc
+
+    def evaluator(evaluator_id: str) -> evaluation_pb.OnlineEvaluator:
+        return evaluation_pb.OnlineEvaluator(
+            id=evaluator_id,
+            revision=1,
+            spec=evaluation_pb.OnlineEvaluatorSpec(
+                name="Span quality",
+                scope=cc.EvaluatorScope.SPAN,
+                enabled=False,
+            ),
+        )
+
+    connect = _FakeConnectClient(
+        {
+            "list_online_evaluators": [
+                evaluation_pb.ListOnlineEvaluatorsResponse(
+                    online_evaluators=[evaluator("newer")], next_cursor="page-2"
+                ),
+                evaluation_pb.ListOnlineEvaluatorsResponse(
+                    online_evaluators=[evaluator("older")], next_cursor="page-3"
+                ),
+            ],
+        }
+    )
+    monkeypatch.setattr("chalkcompute._evaluation.ConnectClient", lambda **_: connect)
+
+    if lazy:
+        iterator = cc.OnlineEvaluation.filter_by(enabled=False).limit(2).iter()
+        assert connect.calls == []
+        assert next(iterator).id == "newer"
+        assert len(connect.calls) == 1
+        assert [evaluation.id for evaluation in iterator] == ["older"]
+    else:
+        evaluations = cc.OnlineEvaluation.list(enabled=False, limit=2)
+        assert isinstance(evaluations, list)
+        assert [evaluation.id for evaluation in evaluations] == ["newer", "older"]
+
+    first, second = (request for _, request in connect.calls)
+    assert first.limit == 2
+    assert first.cursor == ""
+    assert second.limit == 1
+    assert second.cursor == "page-2"
+    assert first.filters.to_json() == '{"enabled":false}'
+    assert second.filters.to_json() == '{"enabled":false}'
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "error"),
+    [
+        ("name", None, TypeError),
+        ("predicate", None, TypeError),
+        ("sample_rate", None, TypeError),
+        ("scorers", None, TypeError),
+        ("enabled", None, TypeError),
+        ("sample_rate", 0.0, ValueError),
+        ("sample_rate", -0.01, ValueError),
+        ("sample_rate", 1.01, ValueError),
+        ("sample_rate", float("nan"), ValueError),
+        ("sample_rate", float("inf"), ValueError),
+        ("sample_rate", True, TypeError),
+        ("sample_rate", "1", TypeError),
+        ("enabled", 1, TypeError),
+        ("name", "  ", ValueError),
+        ("predicate", 1, TypeError),
+        ("predicate", "é" * 2001, ValueError),
+        ("scorers", [], ValueError),
+        (
+            "scorers",
+            [SqlExpression("score", "1"), SqlExpression("score", "2")],
+            ValueError,
+        ),
+    ],
+)
+def test_invalid_online_edits_fail_before_rpc(
+    field: str, value: Any, error: type[Exception]
+) -> None:
+    raw = evaluation_pb.OnlineEvaluator(
+        id="id", revision=1, spec=evaluation_pb.OnlineEvaluatorSpec(name="Quality")
+    )
+    connect = _FakeConnectClient(
+        {
+            "get_online_evaluator": [
+                evaluation_pb.GetOnlineEvaluatorResponse(online_evaluator=raw)
+            ]
+        }
+    )
+    client = EvaluationClient(connect_client=connect)
+    saved = client.get_online("id")
+    create_args = {
+        "name": "Quality",
+        "scorers": [SqlExpression("quality", "1")],
+        field: value,
+    }
+    expected = (
+        r"^use enabled=False to disable scoring instead of sample_rate 0\.0$"
+        if field == "sample_rate" and value == 0.0
+        else field.rstrip("s")
+    )
+    with pytest.raises(error, match=expected):
+        client.create_online(**create_args)
+    with pytest.raises(error, match=expected):
+        saved.update(**{field: value})
+    assert len(connect.calls) == 1
+
+
+def test_online_create_forwards_distinct_scorer_names_and_sql_predicate() -> None:
+    names = ["A-b", "a_b", "é", *(f"score_{i}" for i in range(30))]
+    predicate = "output_value = ';'"
+    raw = evaluation_pb.OnlineEvaluator(
+        id="id", spec=evaluation_pb.OnlineEvaluatorSpec()
+    )
+    connect = _FakeConnectClient(
+        {
+            "create_online_evaluator": [
+                evaluation_pb.CreateOnlineEvaluatorResponse(online_evaluator=raw)
+            ]
+        }
+    )
+    EvaluationClient(connect_client=connect).create_online(
+        "Quality",
+        scorers=[SqlExpression(name, "1") for name in names],
+        predicate=predicate,
+    )
+    spec = connect.calls[0][1].spec
+    assert [scorer.name for scorer in spec.scorers] == names
+    assert spec.predicate.sql_expression == predicate
+
+
+def test_online_update_validates_retained_spec_fields() -> None:
+    raw = evaluation_pb.OnlineEvaluator(
+        id="id", spec=evaluation_pb.OnlineEvaluatorSpec(name="Quality", sample_rate=2.0)
+    )
+    connect = _FakeConnectClient(
+        {
+            "get_online_evaluator": [
+                evaluation_pb.GetOnlineEvaluatorResponse(online_evaluator=raw)
+            ]
+        }
+    )
+    saved = EvaluationClient(connect_client=connect).get_online("id")
+    with pytest.raises(ValueError, match="sample_rate"):
+        saved.update(name="Renamed")
+    assert saved.name == "Quality"
+    assert [method for method, _ in connect.calls] == ["get_online_evaluator"]
+
+
+@pytest.mark.parametrize("scope", list(evaluation_pb.EvaluatorScope))
+def test_create_online_forwards_scope(scope: evaluation_pb.EvaluatorScope) -> None:
+    raw = evaluation_pb.OnlineEvaluator(
+        id="id", spec=evaluation_pb.OnlineEvaluatorSpec(scope=scope)
+    )
+    connect = _FakeConnectClient(
+        {
+            "create_online_evaluator": [
+                evaluation_pb.CreateOnlineEvaluatorResponse(online_evaluator=raw)
+            ]
+        }
+    )
+    client = EvaluationClient(connect_client=connect)
+    client.create_online(
+        "Quality", scope=scope, scorers=[SqlExpression("quality", "1")]
+    )
+    assert connect.calls[0][1].spec.scope == scope
+
+
+def test_online_lookup_and_iteration_validate_before_rpc() -> None:
+    connect = _FakeConnectClient({})
+    client = EvaluationClient(connect_client=connect)
+    for operation in (client.get_online, client.delete_online):
+        with pytest.raises(ValueError, match="evaluation_id"):
+            operation("  ")
+    for limit in (True, 1.5):
+        with pytest.raises(TypeError, match="limit"):
+            list(client.iter_online(limit=limit))
+    with pytest.raises(ValueError, match="limit"):
+        list(client.iter_online(limit=-1))
+    with pytest.raises(TypeError, match="enabled"):
+        list(client.iter_online(enabled="yes"))
+    assert list(client.iter_online(limit=0)) == []
+    assert connect.calls == []
+
+
+def test_online_evaluation_lookup_is_reusable(monkeypatch: pytest.MonkeyPatch) -> None:
+    import chalkcompute as cc
+
+    rows = [
+        evaluation_pb.OnlineEvaluator(
+            id=str(i), spec=evaluation_pb.OnlineEvaluatorSpec()
+        )
+        for i in range(3)
+    ]
+    connect = _FakeConnectClient(
+        {
+            "list_online_evaluators": [
+                evaluation_pb.ListOnlineEvaluatorsResponse(
+                    online_evaluators=rows[:2], next_cursor="more"
+                ),
+                evaluation_pb.ListOnlineEvaluatorsResponse(online_evaluators=rows),
+            ]
+        }
+    )
+    supplied_client = object()
+
+    def connect_for_client(*, chalk_client):
+        assert chalk_client is supplied_client
+        return connect
+
+    monkeypatch.setattr("chalkcompute._evaluation.ConnectClient", connect_for_client)
+    paused = cc.OnlineEvaluation.filter_by(enabled=False, chalk_client=supplied_client)
+    assert list(paused.limit(0).iter()) == []
+    assert connect.calls == []
+    assert [row.id for row in paused.limit(2).iter()] == ["0", "1"]
+    assert [row.id for row in paused.iter()] == ["0", "1", "2"]
+    assert all(request.filters.enabled is False for _, request in connect.calls)

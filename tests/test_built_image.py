@@ -6,20 +6,22 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from chalkcompute import Image, VolumeMount
+from chalkcompute import Image, VolumeMount, VolumeMountType
 from chalkcompute import _connect
 from chalkcompute import _image_build
 from chalkcompute._cls import RemoteClass, method
 from chalkcompute._container import Container
 from chalkcompute._function import RemoteFunction
 from chalkcompute._gen.chalk.container.v1 import service_pb as container_pb
+from chalkcompute._gen.chalk.sandbox.v1 import service_pb as image_pb
 from chalkcompute._gen.chalk.scalinggroup.v1 import service_pb as sg_pb
 from chalkcompute._sandbox import Sandbox
 from chalkcompute._scaling_group import ScalingGroup
 
 
 @pytest.mark.parametrize("inspection_fails", [False, True])
-def test_scaling_group_delete_cleans_up_lazy_volumes(inspection_fails):
+@pytest.mark.parametrize("volume_type", ["", VolumeMountType.CHALKFS.value])
+def test_scaling_group_delete_cleans_up_lazy_volumes(inspection_fails, volume_type):
     current = VolumeMount("chalkcompute-sg-files-current", "/app", 7)
     historical = "chalkcompute-sg-files-old"
     revisions = sg_pb.ListScalingGroupRevisionsResponse(
@@ -29,10 +31,23 @@ def test_scaling_group_delete_cleans_up_lazy_volumes(inspection_fails):
                     container_spec=container_pb.ChalkContainerSpec(
                         volumes=[
                             container_pb.VolumeMount(
-                                name=historical, mount_path="/app", version_id=7
+                                name=historical,
+                                mount_path="/app",
+                                version_id=7,
+                                type=volume_type,
                             ),
                             container_pb.VolumeMount(
                                 name="user-data", mount_path="/data"
+                            ),
+                            container_pb.VolumeMount(
+                                name="chalkcompute-sg-files-scratch",
+                                mount_path="/tmp",
+                                type="empty_dir",
+                            ),
+                            container_pb.VolumeMount(
+                                name="chalkcompute-sg-files-other",
+                                mount_path="/other",
+                                type="unknown",
                             ),
                         ]
                     )
@@ -95,8 +110,17 @@ class Worker:
         return value
 
 
-def test_round_trip_without_services():
-    spec = built_image("engine:1", (VolumeMount("assets", "/assets", 7),))
+@pytest.mark.parametrize("size_limit", [None, "64Mi"])
+@pytest.mark.parametrize(
+    "volume_type", [VolumeMountType.EMPTY_DIR, VolumeMountType.SHARED_MEMORY]
+)
+def test_round_trip_without_services(size_limit, volume_type):
+    legacy = built_image("engine:1", (VolumeMount("assets", "/assets", 7),))
+    assert json.loads(legacy.to_json())["volumes"] == [
+        {"name": "assets", "mount_path": "/assets", "version_id": 7}
+    ]
+    scratch = VolumeMount("scratch", "/tmp", type=volume_type, size_limit=size_limit)
+    spec = Image._from_built("engine:1", [*legacy.volumes, scratch])
     assert Image.from_json(spec.to_json()).to_json() == spec.to_json()
     assert Sandbox(image=Image.from_json(spec.to_json()))._referenced_volumes == list(
         spec.volumes
@@ -107,11 +131,34 @@ def test_round_trip_without_services():
     "change",
     [
         {"schema_version": 2},
+        {"materialized": "false"},
         {"image_uri": ""},
         {"volumes": {}},
+        {"volumes": [None]},
+        {"volumes": [{"name": "scratch", "mount_path": "/tmp", "type": "unknown"}]},
+        {
+            "volumes": [
+                {
+                    "name": "scratch",
+                    "mount_path": "/tmp",
+                    "type": "empty_dir",
+                    "version_id": 7,
+                }
+            ]
+        },
         {"volumes": [{"name": "assets", "mount_path": "/assets", "version_id": None}]},
         {"volumes": [{"name": "assets", "mount_path": "/assets", "version_id": -1}]},
         {"volumes": [{"name": "assets", "mount_path": "assets", "version_id": 7}]},
+        {
+            "volumes": [
+                {
+                    "name": "shm",
+                    "mount_path": "/dev/shm",
+                    "type": "shared_memory",
+                    "version_id": 7,
+                }
+            ]
+        },
     ],
 )
 def test_invalid_serialized_spec(change):
@@ -134,9 +181,16 @@ def test_invalid_serialized_spec(change):
 def test_image_build_across_surfaces(factory):
     asset = VolumeMount("assets", "/assets", 7)
     spec = built_image("engine:1", (asset,))
-    resource = factory(image=spec, volumes=[asset, ("saves", "/saves")])
+    scratch = VolumeMount(
+        "scratch", "/tmp", type=VolumeMountType.EMPTY_DIR, size_limit="64Mi"
+    )
+    resource = factory(image=spec, volumes=[asset, ("saves", "/saves"), scratch])
     assert resource._image.as_image_uri_if_possible() == "engine:1"
-    assert resource._referenced_volumes == [asset, VolumeMount("saves", "/saves")]
+    assert resource._referenced_volumes == [
+        asset,
+        VolumeMount("saves", "/saves"),
+        scratch,
+    ]
     with pytest.raises(ValueError, match="Conflicting"):
         factory(image=spec, volumes=[("other", "/assets")])
 
@@ -184,10 +238,18 @@ def test_resolve_pins_ref_and_uploads(tmp_path, monkeypatch):
     monkeypatch.setattr(_image_build, "build_image", build_image)
     spec = image.build(
         name="bridge",
-        volumes=[VolumeMount("models", "/models", ref_name="released")],
+        volumes=[
+            VolumeMount("models", "/models", ref_name="released"),
+            VolumeMount(
+                "scratch", "/tmp", type=VolumeMountType.EMPTY_DIR, size_limit="64Mi"
+            ),
+        ],
     )
     assert spec.volumes == (
         VolumeMount("models", "/models", 9),
+        VolumeMount(
+            "scratch", "/tmp", type=VolumeMountType.EMPTY_DIR, size_limit="64Mi"
+        ),
         VolumeMount("bridge-assets", "/assets", 11),
     )
     from_env.assert_called_once_with(chalk_client=None)
@@ -196,6 +258,7 @@ def test_resolve_pins_ref_and_uploads(tmp_path, monkeypatch):
         image,
         poll_interval=0.5,
         timeout=600.0,
+        materialize=False,
     )
     driver._get_volume.assert_called_once_with(
         "models", version_id=None, ref_name="released"
@@ -472,41 +535,369 @@ def test_build_extended_image_preserves_existing_and_nested_content(
 @pytest.mark.parametrize("mount_path", ["/app", "/assets", "/app/data", "/app/tests"])
 def test_deploy_with_pinned_content(factory, monkeypatch, mount_path):
     from pathlib import Path
+    from protobuf import Oneof
     from chalkcompute import _function_deployment as deployment
+    from chalkcompute._gen.chalk.externalfunctioncatalog.v1 import service_pb as pb
+    from chalkcompute._gen.chalk.volume.v2 import volume_pb as volume_pb
     from tests.test_function_deployment import Client, complete
 
     monkeypatch.setenv("CHALK_FUNCTION_STRIP_SOURCE", "0")
     image = built_image("engine:1", (VolumeMount("content", mount_path, 7),))
     resource = factory(image=image, env={"PYTHONPATH": "/custom"})
-    client = Client([complete()])
+    target = volume_pb.VolumeRef(name="server-owned", volume_id="env/immutable")
+
+    def responses():
+        yield pb.EnsureExternalFunctionResponse(
+            result=Oneof(
+                "missing_inputs",
+                pb.MissingFunctionDeploymentInputs(
+                    tree_digests=[
+                        s.tree_digest for s in client.requests[-1].spec.sources
+                    ],
+                    upload_volume=target,
+                ),
+            )
+        )
+        yield complete()
+
+    client = Client(responses())
     client._env_id = None
     resource._client = client
-    uploaded = {}
+    sources = {}
+    source_mount_paths = set()
+    prepare = deployment._source_trees
 
-    def upload(image, **kwargs):
-        uploaded.update(
-            {file.dest: Path(file.src).read_text() for file in image.lazy_local_files}
+    def prepare_sources(image):
+        source_mount_paths.update(image.lazy_local_files_grouped_for_volume_mounts())
+        sources.update(
+            {file.dest: Path(file.src).read_bytes() for file in image.lazy_local_files}
         )
-        return [
-            VolumeMount("generated", path, 9)
-            for path in image.lazy_local_files_grouped_for_volume_mounts()
-        ]
+        return prepare(image)
 
     driver = MagicMock()
-    driver._resolve_lazy_files.side_effect = upload
+    monkeypatch.setattr(deployment, "_source_trees", prepare_sources)
     monkeypatch.setattr(deployment.VolumeClient, "from_connect", lambda client: driver)
     resource.deploy()
-    container = client.requests[0].spec.version_spec.spec.container_spec
+    request = client.requests[0]
+    container = request.spec.version_spec.spec.container_spec
     mounts = {m.mount_path: (m.name, m.version_id) for m in container.volumes}
     relocated = mount_path == "/app" or (
         mount_path == "/app/tests" and isinstance(resource, RemoteFunction)
     )
     root = "/__chalk_source" if relocated else "/app"
-    assert mounts[mount_path] == ("content", 7)
-    assert mounts[root] == ("generated", 9)
+    assert mounts == {mount_path: ("content", 7)}
+    assert {s.mount_path for s in request.spec.sources} == source_mount_paths
+    assert root in source_mount_paths
+    assert all(
+        path == root or path.startswith(root + "/") for path in source_mount_paths
+    )
+    resolved = {
+        call.args[1].commit_id for call in driver._resolve_prepared.call_args_list
+    }
+    assert resolved == {s.tree_digest for s in request.spec.sources}
+    assert all(
+        call.args[0] == target.name for call in driver._resolve_prepared.call_args_list
+    )
+    assert not client.requests[1].supplied_inputs
+    driver._resolve_lazy_files.assert_not_called()
     assert container.env_vars["PYTHONPATH"] == (
         "/__chalk_source:/app:/custom" if relocated else "/custom"
     )
-    assert uploaded and all(path.startswith(root + "/") for path in uploaded)
-    for path, source in uploaded.items():
-        compile(source, path, "exec")
+    assert sources and all(path.startswith(root + "/") for path in sources)
+    for path, source in sources.items():
+        if path.endswith(".py"):
+            compile(source, path, "exec")
+
+
+@pytest.fixture
+def image_client(monkeypatch):
+    client = MagicMock()
+    monkeypatch.setattr(_connect, "ConnectClient", MagicMock(return_value=client))
+    return client
+
+
+@pytest.mark.parametrize(
+    "names,expected",
+    [
+        (("analytics",), ["analytics:latest"]),
+        (("analytics:v1", "analytics"), ["analytics:v1", "analytics:latest"]),
+    ],
+)
+def test_publish_built_image(names, expected, image_client):
+    assert built_image("registry/image:pinned").publish(*names) is None
+    method, request = image_client.call.call_args.args
+    assert method == image_client.stub.return_value.publish_image_tags
+    assert request.names == expected
+    assert request.image.field == "image_ref"
+    assert request.image.value == "registry/image:pinned"
+    image_client.call.assert_called_once()
+    image_client.close.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "image",
+    [
+        Image.debian_slim(),
+        built_image("registry/image:pinned", (VolumeMount("assets", "/assets", 7),)),
+    ],
+)
+def test_publish_rejects_unbuilt_or_volume_backed_image_before_auth(image, monkeypatch):
+    factory = MagicMock()
+    monkeypatch.setattr(_connect, "ConnectClient", factory)
+    with pytest.raises(ValueError):
+        image.publish("analytics")
+    factory.assert_not_called()
+
+
+def test_from_name_returns_pinned_image(image_client):
+    image_client.call.return_value = image_pb.GetCustomImageBuildResponse(
+        build=image_pb.CustomImageBuildSummary(
+            content_hash="hash", image_ref="registry/image:pinned"
+        )
+    )
+    image = Image.from_name("analytics")
+    assert image._built
+    assert image.as_image_uri_if_possible() == "registry/image:pinned"
+    method, request = image_client.call.call_args.args
+    assert method == image_client.stub.return_value.get_custom_image_build
+    assert request.identifier.field == "published_name"
+    assert request.identifier.value == "analytics:latest"
+    image_client.close.assert_called_once()
+
+
+@pytest.mark.parametrize("moved", [False, True])
+def test_remove_tags_is_one_conditional_batch(moved, image_client):
+    image_client.call.side_effect = [
+        image_pb.GetCustomImageBuildResponse(
+            build=image_pb.CustomImageBuildSummary(content_hash="first-hash")
+        ),
+        image_pb.GetCustomImageBuildResponse(
+            build=image_pb.CustomImageBuildSummary(content_hash="second-hash")
+        ),
+        _connect.ConnectError("reference changed")
+        if moved
+        else image_pb.RemoveImageTagsResponse(),
+    ]
+    if moved:
+        with pytest.raises(_connect.ConnectError, match="reference changed"):
+            Image.remove_tags("analytics:v1", "analytics:stable")
+    else:
+        Image.remove_tags("analytics:v1", "analytics:stable")
+    first, second, removal = image_client.call.call_args_list
+    assert first.args[1].identifier.value == "analytics:v1"
+    assert second.args[1].identifier.value == "analytics:stable"
+    assert removal.args[0] == image_client.stub.return_value.remove_image_tags
+    assert removal.args[1].selector.field == "tags"
+    assert [
+        (tag.name, tag.expected_content_hash)
+        for tag in removal.args[1].selector.value.tags
+    ] == [
+        ("analytics:v1", "first-hash"),
+        ("analytics:stable", "second-hash"),
+    ]
+    image_client.close.assert_called_once()
+
+
+def test_remove_name_sends_bare_selector_without_lookup(image_client):
+    Image.remove_name("analytics")
+    method, request = image_client.call.call_args.args
+    assert method == image_client.stub.return_value.remove_image_tags
+    assert request.selector.field == "name"
+    assert request.selector.value == "analytics"
+    image_client.call.assert_called_once()
+    image_client.close.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        lambda: built_image("registry/image:pinned").publish(":v1"),
+        lambda: Image.from_name("analytics:"),
+        lambda: Image.remove_tags("analytics:v1:extra"),
+        lambda: Image.remove_tags("analytics"),
+        lambda: Image.remove_name("analytics:v1"),
+        lambda: built_image("registry/image:pinned").publish("analytics", ":bad"),
+        lambda: Image.debian_slim().build(publish_as=[":bad"]),
+    ],
+)
+def test_image_name_validation_happens_before_auth(operation, monkeypatch):
+    factory = MagicMock()
+    monkeypatch.setattr(_connect, "ConnectClient", factory)
+    with pytest.raises(ValueError):
+        operation()
+    factory.assert_not_called()
+
+
+def test_runtime_plain_image_keeps_direct_reference():
+    client = MagicMock()
+    assert _connect.build_image(client, Image.base("python:3.12")) == "python:3.12"
+    client.call.assert_not_called()
+
+
+def test_notebook_image_uses_server_selected_runtime_and_preserves_layers():
+    base = Image.notebook()
+    image = base.pip_install(["pandas"]).run_commands("echo notebook")
+    assert base.as_image_uri_if_possible() is None
+    assert image.as_image_uri_if_possible() is None
+    client = MagicMock()
+    client.call.return_value = image_pb.GetOrBuildCustomImageResponse(
+        status="exists", image="registry/custom:notebook"
+    )
+    assert (
+        _connect.build_image(client, image, materialize=True)
+        == "registry/custom:notebook"
+    )
+    request = client.call.call_args.args[1]
+    assert (
+        request.base_image_source
+        == image_pb.CustomImageBaseImageSource.NOTEBOOK_RUNTIME
+    )
+    assert request.image_spec.base_image == ""
+    assert len(request.image_spec.steps) == 2
+    assert len(base.to_proto().steps) == 0
+
+
+def test_function_and_class_images_reject_notebook_recipes():
+    from chalkcompute._function import _make_base_image
+
+    with pytest.raises(ValueError, match=r"Image.notebook\(\).*Functions or Classes"):
+        _make_base_image(Image.notebook().pip_install(["pandas"]))
+
+
+@pytest.fixture
+def image_build_driver(monkeypatch):
+    driver = MagicMock()
+    driver._get_volume.return_value.version.version_id = 7
+    driver._connect.call.return_value = image_pb.GetOrBuildCustomImageResponse(
+        status="exists", image="registry/custom:materialized"
+    )
+    context = MagicMock()
+    context.__enter__.return_value = driver
+    monkeypatch.setattr(
+        _image_build.VolumeClient, "from_env", MagicMock(return_value=context)
+    )
+    return driver
+
+
+@pytest.mark.parametrize("volumes", [[], [VolumeMount("models", "/models", 7)]])
+def test_plain_build_skips_builder_and_explains_publish_requirement(
+    volumes, image_build_driver, monkeypatch
+):
+    auth = MagicMock()
+    monkeypatch.setattr(_connect, "ConnectClient", auth)
+    image = Image.base("python:3.12").build(volumes=volumes, publish_as=[])
+    restored = Image.from_json(image.build().to_json())
+    assert restored.as_image_uri_if_possible() == "python:3.12"
+    assert restored.volumes == tuple(volumes)
+    image_build_driver._connect.call.assert_not_called()
+    with pytest.raises(ValueError, match=r"build\(materialize=True\)"):
+        restored.publish("analytics")
+    auth.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "already_built,publish_as",
+    [
+        (True, None),
+        (False, ["analytics:v1", "analytics"]),
+        (True, ["analytics:v1", "analytics"]),
+    ],
+)
+def test_materialize_promotes_plain_build_and_remains_publishable(
+    already_built, publish_as, image_build_driver, image_client
+):
+    recipe = Image.base("python:3.12")
+    if already_built:
+        recipe = recipe.build()
+    built = recipe.build(materialize=publish_as is None, publish_as=publish_as)
+    restored = Image.from_json(built.build().to_json())
+    if publish_as is None:
+        restored.publish("analytics")
+    image_build_driver._connect.call.assert_called_once()
+    assert (
+        image_build_driver._connect.call.call_args.args[1].image_spec.base_image
+        == "python:3.12"
+    )
+    request = image_client.call.call_args.args[1]
+    assert request.image.value == "registry/custom:materialized"
+    assert request.names == (
+        ["analytics:v1", "analytics:latest"] if publish_as else ["analytics:latest"]
+    )
+    image_client.call.assert_called_once()
+    assert not recipe._materialized
+
+
+@pytest.mark.parametrize(
+    "recipe",
+    [
+        Image.base("python:3.12").pip_install(["pandas"]),
+        Image.notebook(),
+    ],
+)
+def test_layered_and_notebook_builds_are_publishable_without_materialize(
+    recipe, image_build_driver, image_client
+):
+    image = recipe.build()
+    image.publish("analytics")
+    image_build_driver._connect.call.assert_called_once()
+    image_client.call.assert_called_once()
+
+
+@pytest.mark.parametrize("source", ["explicit", "pinned", "file", "directory"])
+def test_build_publish_rejects_volume_inputs_before_remote_work(
+    source, tmp_path, monkeypatch
+):
+    build = MagicMock(side_effect=AssertionError("unexpected remote build"))
+    monkeypatch.setattr(_image_build, "build_image_snapshot", build)
+    image = Image.debian_slim()
+    volumes = None
+    if source == "explicit":
+        volumes = iter([VolumeMount("assets", "/assets")])
+    elif source == "pinned":
+        image = Image._from_built(
+            "python:3.12", [VolumeMount("assets", "/assets", 7)], materialized=False
+        )
+    else:
+        path = tmp_path / "asset.txt"
+        path.write_text("asset")
+        image = (
+            image.add_local_file(path, "/assets/asset.txt")
+            if source == "file"
+            else image.add_local_dir(tmp_path, "/assets")
+        )
+    with pytest.raises(ValueError, match='strategy="copy"'):
+        image.build(volumes=volumes, publish_as=["analytics"])
+    build.assert_not_called()
+
+
+@pytest.mark.parametrize("directory", [False, True])
+def test_build_publish_accepts_copied_local_files(
+    directory, tmp_path, image_build_driver, image_client
+):
+    path = tmp_path / "asset.txt"
+    path.write_text("asset")
+    image = Image.debian_slim()
+    image = (
+        image.add_local_dir(tmp_path, "/assets", strategy="copy")
+        if directory
+        else image.add_local_file(path, "/assets/asset.txt", strategy="copy")
+    )
+    image.build(publish_as=["analytics"])
+    image_build_driver._connect.call.assert_called_once()
+    image_client.call.assert_called_once()
+
+
+def test_build_publish_failure_can_retry_completed_artifact(image_client, monkeypatch):
+    build = MagicMock()
+    monkeypatch.setattr(_image_build, "build_image_snapshot", build)
+    image_client.call.side_effect = [
+        _connect.ConnectError("retry publication"),
+        image_pb.PublishImageTagsResponse(),
+    ]
+    completed = built_image("registry/image:built")
+    with pytest.raises(_connect.ConnectError, match="retry publication"):
+        completed.build(publish_as=["analytics"])
+    retried = completed.build(publish_as=["analytics"])
+    assert retried.as_image_uri_if_possible() == "registry/image:built"
+    build.assert_not_called()
+    assert image_client.call.call_count == image_client.close.call_count == 2

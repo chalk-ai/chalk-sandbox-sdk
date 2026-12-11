@@ -50,7 +50,7 @@ local-fn-deploy script sdk_wheel="" use_uv="1":
 
 # Run ty type checker
 ty:
-    uv run --with ty ty check chalkcompute/ --exclude chalkcompute/_gen/
+    uv run --with ty ty check chalkcompute/ tests/typing/ --exclude chalkcompute/_gen/
 
 # Run unit tests
 test *args:
@@ -60,9 +60,13 @@ test *args:
 test-sessions-e2e:
     uv run python -m pytest e2etests/test_container_sessions.py e2etests/test_container_session_pty.py -v -s --tb=short
 
-# Run container network policy e2e tests
+# Run network policy e2e tests
 test-network-policy-e2e:
     uv run python -m pytest e2etests/test_container_network_policy.py -v -s --tb=short
+
+# Run sandbox snapshot and suspend/restore e2e tests (FTQA only)
+test-sandbox-snapshots-e2e:
+    uv run python -m pytest e2etests/test_sandbox_snapshots.py -v -s --tb=short
 
 # Run eval_python MCP tool e2e tests
 test-mcp-eval-python-e2e:

@@ -98,9 +98,10 @@ def test_rpc_span_marks_failed_calls_as_errors(monkeypatch) -> None:
 
 def test_rpc_interceptors_include_retry_and_tracing() -> None:
     interceptors = _rpc.rpc_interceptors()
-    assert len(interceptors) == 2
+    assert len(interceptors) == 3
     assert isinstance(interceptors[0], _rpc.RetryInterceptor)
     assert isinstance(interceptors[1], _rpc.TracingInterceptor)
+    assert isinstance(interceptors[2], _rpc.RequestErrorInterceptor)
 
 
 def test_retry_interceptor_recovers_from_unavailable(monkeypatch) -> None:
@@ -187,3 +188,116 @@ def test_sql_execution_and_polling_are_not_retried_by_transport(method) -> None:
     with pytest.raises(ConnectError):
         _rpc.RetryInterceptor().intercept_unary_sync(execute, "query", ctx)
     assert len(attempts) == 1
+
+
+def test_function_invocation_is_not_retried_by_connect_interceptor():
+    ctx = RequestContext(
+        method=MethodInfo(
+            name="CallExternalFunction",
+            service_name="chalk.externalfunctioncatalog.v1.ExternalFunctionCatalogService",
+            input=object,
+            output=object,
+            idempotency_level=IdempotencyLevel.UNKNOWN,
+        ),
+        http_method="POST",
+        request_headers=Headers(),
+    )
+    attempts = []
+
+    def execute(request, context):
+        attempts.append(request)
+        raise ConnectError(Code.UNAVAILABLE, "response lost")
+
+    with pytest.raises(ConnectError):
+        _rpc.RetryInterceptor().intercept_unary_sync(execute, "call", ctx)
+    assert attempts == ["call"]
+
+
+@pytest.mark.parametrize(
+    "service,method",
+    [
+        ("ModelRouteService", "CreateModelRoute"),
+        ("ProviderConnectionService", "CreateProviderConnection"),
+    ],
+)
+def test_router_creation_is_not_automatically_replayed(service, method):
+    ctx = RequestContext(
+        method=MethodInfo(
+            name=method,
+            service_name=f"chalk.router.v1.{service}",
+            input=object,
+            output=object,
+            idempotency_level=IdempotencyLevel.UNKNOWN,
+        ),
+        http_method="POST",
+        request_headers=Headers(),
+    )
+    attempts = []
+
+    def execute(request, context):
+        attempts.append(request)
+        raise ConnectError(Code.UNAVAILABLE, "response lost after creation")
+
+    with pytest.raises(ConnectError):
+        _rpc.RetryInterceptor().intercept_unary_sync(execute, "create", ctx)
+    assert attempts == ["create"]
+
+
+@pytest.mark.parametrize(
+    "service,method",
+    [
+        ("SandboxSnapshotService", "GetSandboxSnapshot"),
+        ("SandboxService", "SuspendSandbox"),
+    ],
+)
+def test_snapshot_status_reads_and_suspend_are_not_retried(service, method):
+    ctx = RequestContext(
+        method=MethodInfo(
+            name=method,
+            service_name=f"chalk.sandbox.v2.{service}",
+            input=object,
+            output=object,
+            idempotency_level=IdempotencyLevel.UNKNOWN,
+        ),
+        http_method="POST",
+        request_headers=Headers(),
+    )
+    attempts = []
+
+    def execute(request, context):
+        attempts.append(request)
+        raise ConnectError(Code.UNAVAILABLE, "response lost")
+
+    with pytest.raises(ConnectError):
+        _rpc.RetryInterceptor().intercept_unary_sync(execute, "request", ctx)
+    assert attempts == ["request"]
+
+
+def test_retry_interceptor_does_not_sleep_beyond_rpc_deadline(monkeypatch):
+    now = [0.0]
+    sleeps = []
+    monkeypatch.setattr(_rpc.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(_rpc.time, "sleep", sleeps.append)
+    ctx = RequestContext(
+        method=MethodInfo(
+            name="StartSandboxSnapshot",
+            service_name="chalk.sandbox.v2.SandboxSnapshotService",
+            input=object,
+            output=object,
+            idempotency_level=IdempotencyLevel.UNKNOWN,
+        ),
+        http_method="POST",
+        request_headers=Headers(),
+        timeout_ms=10_000,
+    )
+    attempts = []
+
+    def execute(request, context):
+        attempts.append(request)
+        now[0] += 9.95
+        raise ConnectError(Code.UNAVAILABLE, "response lost near deadline")
+
+    with pytest.raises(ConnectError):
+        _rpc.RetryInterceptor().intercept_unary_sync(execute, "request", ctx)
+    assert attempts == ["request"]
+    assert sleeps == []

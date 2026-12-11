@@ -83,6 +83,7 @@ from chalkcompute._function import (
     RemoteFunction,
     SerializationFormat,
     _strip_source_for_deploy,
+    _build_output_schema,
     _callable_input_names,
     _cleanup_temp_files,
     _entrypoint_source,
@@ -120,6 +121,7 @@ from chalkcompute._volume import (
     Volume,
     VolumeClient,
     VolumeMount,
+    VolumeMountType,
     cleanup_owned_volumes,
 )
 
@@ -298,6 +300,12 @@ class _BoundRemoteMethod:
         """Enqueue a wire call and return a handle immediately."""
         return self._remote().defer(*args, **kwargs)
 
+    def with_options(
+        self, *, retries: int | RetryPolicy | None = None
+    ) -> RemoteFunction:
+        """Return a call-scoped method handle with a retry override."""
+        return self._remote().with_options(retries=retries)
+
     def with_knowledge_cutoff(self, knowledge_cutoff: Any) -> RemoteFunction:
         """Return a call-scoped remote handle with an overridden request time."""
         return self._remote().with_knowledge_cutoff(knowledge_cutoff)
@@ -425,7 +433,9 @@ def _build_method_schemas(method_func: Callable[..., Any]) -> tuple[Any, Any]:
     """
     from chalkcompute._arrow_schema import rich_to_arrow_schema
 
-    hints = typing.get_type_hints(method_func)
+    from chalkcompute._arrow_serde import unwrap_result_annotation
+
+    hints = typing.get_type_hints(method_func, include_extras=True)
     sig = inspect.signature(method_func)
 
     input_types: dict[str, type] = {}
@@ -441,7 +451,9 @@ def _build_method_schemas(method_func: Callable[..., Any]) -> tuple[Any, Any]:
     return_type = hints.get("return")
     if return_type is None:
         raise TypeError("Method must have a return type annotation")
-    output_schema = rich_to_arrow_schema({"result": return_type})
+    output_schema = _build_output_schema(
+        method_func, unwrap_result_annotation(return_type)
+    )
 
     return input_schema, output_schema
 
@@ -481,6 +493,7 @@ def _generate_class_handler_shim(
     *,
     batched: bool = False,
     bind_models: bool = False,
+    output_field: Any | None = None,
 ) -> str:
     """Generate a handler shim for a single method on a class.
 
@@ -593,10 +606,35 @@ def _generate_class_handler_shim(
     )
 
     method_caller = "_instance" if method_has_self else class_name
+    from chalkcompute._arrow_serde import handler_runtime_source
+    from chalkcompute._catalog_collections import output_dtype_source
+
+    parts.extend([handler_runtime_source(), output_dtype_source(output_field)])
+    parts.append(
+        textwrap.dedent(f"""\
+        _target = inspect.unwrap({method_caller}.{method_name})
+        _input_decoders = {{
+            name: _chalk_column_decoder(annotation)
+            for name, annotation in _chalk_typing.get_type_hints(_target, include_extras=True).items()
+            if name != "return"
+        }}
+        _output_encoder = _chalk_encoder(_chalk_result_annotation(_target), dtype=_output_dtype)
+
+
+        def _decoded_columns(event):
+            return {{
+                name: _input_decoders.get(name, _chalk_to_pylist)(column)
+                for name, column in event.items() if name != _ROW_METADATA_COLUMN
+            }}
+
+
+        def _encoded(value):
+            return value if _output_encoder is None else _output_encoder(value)
+        """)
+    )
     if batched:
         parts.append(
             textwrap.dedent(f"""\
-            _target = inspect.unwrap({method_caller}.{method_name})
             _is_coroutine = inspect.iscoroutinefunction(_target)
 
 
@@ -611,18 +649,14 @@ def _generate_class_handler_shim(
                             row_metadata = (
                                 row_metadata.to_pylist() if row_metadata is not None else None
                             )
-                            columns = {{
-                                k: v.to_pylist()
-                                for k, v in event.items()
-                                if k != _ROW_METADATA_COLUMN
-                            }}
+                            columns = _decoded_columns(event)
                             n = len(next(iter(columns.values())))
                             per_caller = []
                             for i in range(n):
                                 kwargs = {{k: v[i] for k, v in columns.items()}}
                                 with _call_scope(context, row_metadata, i, False):
-                                    per_caller.append(await {method_caller}.{method_name}(**kwargs))
-                            results.append(per_caller)
+                                    per_caller.append(_encoded(await {method_caller}.{method_name}(**kwargs)))
+                            results.append(_output_rows(per_caller))
                         return results
                     return asyncio.run(_run_all())
                 results = []
@@ -632,25 +666,20 @@ def _generate_class_handler_shim(
                     row_metadata = (
                         row_metadata.to_pylist() if row_metadata is not None else None
                     )
-                    columns = {{
-                        k: v.to_pylist()
-                        for k, v in event.items()
-                        if k != _ROW_METADATA_COLUMN
-                    }}
+                    columns = _decoded_columns(event)
                     n = len(next(iter(columns.values())))
                     per_caller = []
                     for i in range(n):
                         kwargs = {{k: v[i] for k, v in columns.items()}}
                         with _call_scope(context, row_metadata, i, False):
-                            per_caller.append({method_caller}.{method_name}(**kwargs))
-                    results.append(per_caller)
+                            per_caller.append(_encoded({method_caller}.{method_name}(**kwargs)))
+                    results.append(_output_rows(per_caller))
                 return results
             """).rstrip()
         )
     else:
         parts.append(
             textwrap.dedent(f"""\
-            _target = inspect.unwrap({method_caller}.{method_name})
             _is_sync_gen = inspect.isgeneratorfunction(_target)
             _is_async_gen = inspect.isasyncgenfunction(_target)
             _is_coroutine = inspect.iscoroutinefunction(_target) and not _is_async_gen
@@ -658,40 +687,39 @@ def _generate_class_handler_shim(
 
             def handler(event, context):
                 row_metadata = event.get(_ROW_METADATA_COLUMN)
-                event = {{
-                    k: v for k, v in event.items() if k != _ROW_METADATA_COLUMN
-                }}
-                n = len(next(iter(event.values())))
+                columns = _decoded_columns(event)
+                n = len(next(iter(columns.values())))
                 if _is_sync_gen:
                     def _gen():
                         for i in range(n):
-                            kwargs = {{k: v[i].as_py() for k, v in event.items()}}
+                            kwargs = {{k: v[i] for k, v in columns.items()}}
                             with _call_scope(context, row_metadata, i, True):
-                                yield from {method_caller}.{method_name}(**kwargs)
+                                for item in {method_caller}.{method_name}(**kwargs):
+                                    yield _output_item(_encoded(item))
                     return _gen()
                 elif _is_async_gen:
                     async def _agen():
                         for i in range(n):
-                            kwargs = {{k: v[i].as_py() for k, v in event.items()}}
+                            kwargs = {{k: v[i] for k, v in columns.items()}}
                             with _call_scope(context, row_metadata, i, True):
                                 async for item in {method_caller}.{method_name}(**kwargs):
-                                    yield item
+                                    yield _output_item(_encoded(item))
                     return _agen()
                 elif _is_coroutine:
                     import asyncio
                     results = []
                     for i in range(n):
-                        kwargs = {{k: v[i].as_py() for k, v in event.items()}}
+                        kwargs = {{k: v[i] for k, v in columns.items()}}
                         with _call_scope(context, row_metadata, i, True):
-                            results.append(asyncio.run({method_caller}.{method_name}(**kwargs)))
-                    return results
+                            results.append(_encoded(asyncio.run({method_caller}.{method_name}(**kwargs))))
+                    return _output_rows(results)
                 else:
                     results = []
                     for i in range(n):
-                        kwargs = {{k: v[i].as_py() for k, v in event.items()}}
+                        kwargs = {{k: v[i] for k, v in columns.items()}}
                         with _call_scope(context, row_metadata, i, True):
-                            results.append({method_caller}.{method_name}(**kwargs))
-                    return results
+                            results.append(_encoded({method_caller}.{method_name}(**kwargs)))
+                    return _output_rows(results)
             """).rstrip()
         )
 
@@ -727,8 +755,6 @@ class RemoteClass:
     ...     image=img,
     ...     cpu="2",
     ...     memory="4Gi",
-    ...     min_replicas=1,
-    ...     max_replicas=2,
     ... )
     ... class Embedder:
     ...     @chalkcompute.before
@@ -1168,6 +1194,8 @@ class RemoteClass:
         from chalkcompute._model import MODELS_ENV_VAR
 
         bind_models = bool(self._env.get(MODELS_ENV_VAR))
+        from chalkcompute._catalog_collections import collection_output_field
+
         # Generate one handler shim per method
         for method_info in self._methods.values():
             shim_content = _generate_class_handler_shim(
@@ -1180,6 +1208,7 @@ class RemoteClass:
                 after_has_self=_has_self(after_func) if after_func else False,
                 batched=self._max_batching_size is not None,
                 bind_models=bind_models,
+                output_field=collection_output_field(method_info.func),
             )
             shim_path = _write_temp(shim_content)
             temp_files.append(shim_path)
@@ -1246,12 +1275,8 @@ class RemoteClass:
             self._volumes = list(self._referenced_volumes)
             self._volume_driver = None
             deploy_volumes = resolve_function_volumes(
-                self._client,
                 image=deploy_image,
-                volume_name=self._explicit_name or self._class_name,
                 referenced=self._volumes,
-                poll_interval=poll_interval,
-                timeout=build_timeout,
             )
             resolved_secrets, local_secrets = prepare_lazy_secrets(self._secrets)
 
@@ -1503,7 +1528,7 @@ class RemoteClass:
                 method_info.remote_function.delete()
                 method_info.remote_function = None
 
-        if self._volumes:
+        if any(mount.type == VolumeMountType.CHALKFS for mount in self._volumes):
             # Driver is used here only to perform the delete action, not to
             # derive a mount type.
             driver = self._volume_driver or VolumeClient.from_connect(self._client)
@@ -1773,6 +1798,13 @@ def cls(
 ) -> Callable[..., RemoteClass | _NoOpClass] | RemoteClass | _NoOpClass:
     """Decorator that deploys a class as versioned remote functions.
 
+    Prefer ``@cc.cls`` or ``@cc.cls(image=...)`` without ``name=``; the
+    registered name defaults to the Python class's name. Add other options
+    only for a concrete workload requirement. Normally omit ``min_replicas``,
+    ``max_replicas``, and ``concurrency``: defaults are one replica per method
+    and no explicit concurrency policy. Document necessary tuning overrides
+    rather than copying unrelated examples' settings or repeating defaults.
+
     **Locally** (at decoration time):
 
     1. Scans the class for ``@method``, ``@before``, ``@after``
@@ -1809,8 +1841,10 @@ def cls(
         Optional registered-name override. Omit this in normal usage to use
         the class's ``__name__``. Set it only when a different registered name
         is intentional, such as preserving existing deployments after renaming
-        the Python class. Changing or removing an override changes the target
-        functions; it does not rename existing deployments.
+        the Python class. For a new class, choose a descriptive Python name
+        instead of adding a prefix via this option. Changing or removing an
+        override changes the target functions; it does not rename existing
+        deployments.
     env
         Environment variables as strings or single-value Secret references.
         The mapping key sets the injected name, overriding aliases and prefixes.
@@ -1821,9 +1855,11 @@ def cls(
         ``(name_or_volume, mount_path)`` tuples for persistent storage.
         Volume handles preserve their selected ref or pinned version.
     min_replicas
-        Minimum number of replicas per method.
+        Minimum number of replicas per method. Defaults to 1; normally omit.
+        Set to 0 only when deliberately choosing scale-to-zero behavior.
     max_replicas
-        Maximum number of replicas per method.
+        Maximum number of replicas per method. Defaults to 1; normally omit.
+        Increase only when the workload needs additional replica capacity.
     shutdown_delay_seconds
         Graceful termination period in seconds before replicas are forcibly
         killed during scale-down. Defaults to 30s on the server.
@@ -1857,10 +1893,10 @@ def cls(
         Defaults to 10 when batching is enabled.
     retries
         Retry policy for handler invocations. An ``int`` is the number of
-        retries after the initial execution. Redis Stream function queues
-        currently honor ``max_retries`` with a fixed reclaim delay; the
-        backoff, jitter, key, and exception-filter fields are reserved for
-        other invocation paths.
+        retries after the initial execution. Direct calls apply the policy's
+        backoff and jitter client-side; Redis Stream queues apply the count
+        with a fixed reclaim delay. Override per call using ``with_options``.
+        Exception filters and shared retry keys are not supported.
     rate_limit
         Rate limit policy for outbound calls. Pass an ``int`` for a simple
         "N per second" cap with a per-method key, or a
@@ -1869,7 +1905,9 @@ def cls(
         one bucket — used when a downstream service imposes a throughput
         limit across callers.
     concurrency
-        Concurrency policy: cap on in-flight handler invocations. Pass an
+        Optional cap on in-flight handler invocations. Defaults to ``None``
+        (no explicit policy); normally omit. It does not enable parallel
+        execution. Set only for a known in-flight limit. Pass an
         ``int`` for a simple ``max_concurrent`` cap with a per-method key,
         or a :class:`~chalkcompute.ConcurrencyPolicy` for full control
         (``max_concurrent``, ``key``). Multiple methods sharing the same

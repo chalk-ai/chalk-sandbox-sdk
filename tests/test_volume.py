@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import gc
+import json
 import weakref
 from pathlib import Path
 from typing import Any
@@ -20,6 +21,7 @@ from chalkcompute._volume import (
     VolumeNotFoundError,
 )
 from chalkcompute import _volume as vv
+from chalkcompute._volume_commit import _PreparedVolumeCommit
 from chalkcompute._volume import (
     CommitStatus,
     ForkInfo,
@@ -28,13 +30,6 @@ from chalkcompute._volume import (
     VolumeClient,
     VolumeMount,
     _BATCH_MAX_FILES,
-    _CHUNK_MAX_RETRIES,
-    _CHUNK_CONCURRENCY,
-    _CHUNK_SIZE_BYTES,
-    _COMMIT_MAX_REBASE_RETRIES,
-    _FILE_CONCURRENCY,
-    _MAX_PACK_BYTES,
-    _RATE_LIMIT_MAX_RETRIES,
     _dataset_output_path,
     pinned_volume_mount,
     _read_file_response,
@@ -168,7 +163,8 @@ def test_put_dir_propagates_upload_failure(tmp_path, monkeypatch):
     assert volume.version.id == 10
 
 
-def test_upload_lazy_files_preserves_mutable_mount(tmp_path, monkeypatch):
+@pytest.mark.parametrize("mode", [None, 0o755, 0])
+def test_upload_lazy_files_forwards_mode_and_pins_version(tmp_path, monkeypatch, mode):
     from chalkcompute import Image
 
     client = _make_client(monkeypatch)
@@ -178,13 +174,20 @@ def test_upload_lazy_files_preserves_mutable_mount(tmp_path, monkeypatch):
     _prepare_upload(client, version_id=12)
     source = tmp_path / "bridge.py"
     source.write_text("pass")
+    source.chmod(0o644)
     mounts = client.upload_lazy_files(
-        Image.base("engine:1").add_local_file(str(source), "/assets/bridge.py")
+        Image.base("engine:1").add_local_file(
+            str(source), "/assets/bridge.py", mode=mode
+        )
     )
+    expected = (
+        ("bridge.py", source) if mode is None else ("bridge.py", source, {"mode": mode})
+    )
+    assert client._inner.upload.call_args.args[1] == [expected]
     assert len(mounts) == 1
-    assert mounts[0].version_id is None
+    assert mounts[0].version_id == 12
     assert mounts[0].ref_name is None
-    assert "versionId" not in mounts[0].to_spec_dict()
+    assert mounts[0].to_spec_dict()["versionId"] == 12
 
 
 def test_volume_client_from_env(monkeypatch):
@@ -444,17 +447,7 @@ def test_put_file_delegates_to_native_upload(monkeypatch: pytest.MonkeyPatch) ->
     client._inner.upload.assert_called_once_with(
         "models",
         [("models/latest.bin", b"hello")],
-        {
-            "chunk_size": _CHUNK_SIZE_BYTES,
-            "max_pack_bytes": _MAX_PACK_BYTES,
-            "file_concurrency": _FILE_CONCURRENCY,
-            "chunk_concurrency": _CHUNK_CONCURRENCY,
-            "batch_size": _BATCH_MAX_FILES,
-            "max_chunk_retries": _CHUNK_MAX_RETRIES,
-            "max_rate_limit_retries": _RATE_LIMIT_MAX_RETRIES,
-            "max_commit_retries": _COMMIT_MAX_REBASE_RETRIES,
-        },
-        None,
+        ref_name=None,
     )
     client._rpc.commit_version.assert_not_called()
     assert vol.version == VersionInfo(id=11, ref="main", commit_id="commit-11")
@@ -477,11 +470,6 @@ def test_batch_upload_microbatches_by_file_count(
         [("data/0.txt", b"value-0"), ("data/1.txt", b"value-1")],
         [("data/2.txt", b"value-2"), ("data/3.txt", b"value-3")],
         [("data/4.txt", b"value-4")],
-    ]
-    assert [call.args[2]["batch_size"] for call in calls] == [
-        _BATCH_MAX_FILES,
-        _BATCH_MAX_FILES,
-        _BATCH_MAX_FILES,
     ]
 
 
@@ -599,9 +587,7 @@ def test_load_dataset_retries_and_commits_once(
     client._inner.commit_staged.assert_called_once_with(
         "models",
         first_staged,
-        None,
-        _COMMIT_MAX_REBASE_RETRIES,
-        None,
+        ref_name=None,
     )
     assert progress == [(2, 3), (3, 6)]
 
@@ -744,6 +730,7 @@ def test_fork_creates_ref_from_pinned_version(
         id=7,
         ref="sandbox-a",
         commit_id="base-commit",
+        sequence_number=0,
     )
 
 
@@ -781,7 +768,7 @@ def test_fork_writes_and_lists_versions_on_its_ref(
     fork.put_file("result.txt", b"done")
     versions = fork.versions()
 
-    assert client._inner.upload.call_args.args[-1] == "sandbox-a"
+    assert client._inner.upload.call_args.kwargs["ref_name"] == "sandbox-a"
     versions_request = client._rpc.list_volume_versions.call_args.args[0]
     assert versions_request.ref == "sandbox-a"
     assert [version.id for version in versions] == [8]
@@ -806,6 +793,7 @@ def test_forks_and_delete_fork_delegate_to_native(
             name="sandbox-a",
             version_id=7,
             parent_version_id=4,
+            sequence_number=0,
         )
     ]
     volume.delete_fork()
@@ -999,6 +987,188 @@ def test_signed_download_translates_timeout(
         vv._read_file_from_signed_uri("https://storage/chunk")
 
 
+@pytest.mark.parametrize("sequence", [0, 3])
+def test_version_sequence_survives_metadata_sources(sequence: int) -> None:
+    # Snapshot IDs and a fork's commit sequence are separate counters.
+    version = vv._proto_to_version_info(
+        pb_v2.VersionInfo(version_id=42, sequence_number=sequence)
+    )
+    ref = vv._proto_to_ref_info(
+        pb_v2.RefInfo(name="training", version_id=42, sequence_number=sequence)
+    )
+    native = vv._dict_to_commit_status(
+        {
+            "commit_id": "attempt-1",
+            "result": "committed",
+            "version": {"version_id": 42, "sequence_number": sequence},
+            "latest_version": {"version_id": 43, "sequence_number": sequence + 1},
+        }
+    )
+
+    assert version.id == 42
+    assert version.sequence_number == sequence
+    assert ref.sequence_number == sequence
+    assert vv._ref_to_version_info(ref).sequence_number == sequence
+    assert native.version is not None
+    assert native.version.sequence_number == sequence
+    assert native.latest_version is not None
+    assert native.latest_version.sequence_number == sequence + 1
+
+
+def test_legacy_native_version_without_sequence_is_unknown() -> None:
+    assert vv._dict_to_version_info({"version_id": 42}).sequence_number is None
+
+
+def _staged_path_intent(**overrides: Any) -> pb_v2.CommitIntent:
+    fields: dict[str, Any] = {
+        "volume": pb_v2.VolumeRef(name="models"),
+        "commit_id": "native-generated-id",
+        "ref": "main",
+        "deltas": Oneof(
+            "path_deltas",
+            pb_v2.PathDeltaList(removes=[pb_v2.PathRemoveDelta(path="obsolete")]),
+        ),
+    }
+    fields.update(overrides)
+    return pb_v2.CommitIntent(**fields)
+
+
+@pytest.mark.parametrize("sequence", [0, 7])
+def test_private_prepared_commit_freezes_one_request_without_publication(
+    monkeypatch: pytest.MonkeyPatch, sequence: int
+) -> None:
+    client = _make_client(monkeypatch)
+    client._rpc.get_volume.return_value = _get_volume_response()
+    native = _staged_path_intent()
+    client._inner.staged_intent.return_value = native.to_binary()
+    volume = Volume("models", client=client)
+
+    prepared = volume._prepare_commit(
+        [("weights", b"payload"), ("CURRENT", b"v1")],
+        commit_id="training-attempt-1",
+        expected_sequence=sequence,
+    )
+    restored = _PreparedVolumeCommit.from_bytes(prepared.to_bytes())
+    intent = restored.intent()
+
+    assert restored == prepared
+    assert intent.volume == pb_v2.VolumeRef(name="models", volume_id="vol-123")
+    assert intent.commit_id == "training-attempt-1"
+    assert intent.has_field("base_sequence_number")
+    assert intent.base_sequence_number == sequence
+    assert not intent.has_field("base_version_id")
+    assert intent.deltas == native.deltas
+    assert prepared.server == "go-api"
+    assert prepared.environment_id == "env-1"
+    frozen = prepared.intent_bytes
+    intent.commit_id = "mutated"
+    assert prepared.intent_bytes == frozen
+    assert prepared.intent().commit_id == "training-attempt-1"
+    client._inner.stage.assert_called_once()
+    client._inner.upload.assert_not_called()
+    client._inner.commit_staged.assert_not_called()
+    client._rpc.commit_version.assert_not_called()
+    client._rpc.create_volume.assert_not_called()
+
+
+def test_private_prepare_does_not_create_missing_volume(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _make_client(monkeypatch)
+    client._rpc.get_volume.side_effect = ConnectRpcError(Code.NOT_FOUND, "missing")
+    with pytest.raises(VolumeNotFoundError):
+        Volume("models", client=client)._prepare_commit(
+            [("CURRENT", b"v1")], commit_id="attempt", expected_sequence=0
+        )
+    client._rpc.create_volume.assert_not_called()
+    client._inner.stage.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"base_version_id": 0},
+        {"base_sequence_number": 0},
+        {"ref": "other"},
+        {"volume": pb_v2.VolumeRef(name="other")},
+        {"volume": pb_v2.VolumeRef(name="models", volume_id="other-id")},
+        {"deltas": Oneof("inode_deltas", pb_v2.InodeDeltaList())},
+        {"deltas": Oneof("uploaded_deltas", pb_v2.UploadedObjectReference())},
+    ],
+)
+def test_private_prepare_rejects_changed_native_provenance(
+    monkeypatch: pytest.MonkeyPatch, overrides: dict[str, Any]
+) -> None:
+    client = _make_client(monkeypatch)
+    client._rpc.get_volume.return_value = _get_volume_response()
+    client._inner.staged_intent.return_value = _staged_path_intent(
+        **overrides
+    ).to_binary()
+    with pytest.raises((VolumeError, ValueError)):
+        Volume("models", client=client)._prepare_commit(
+            [("CURRENT", b"v1")], commit_id="attempt", expected_sequence=0
+        )
+    client._rpc.commit_version.assert_not_called()
+
+
+@pytest.mark.parametrize("sequence", [-1, 2**64, True, "0"])
+def test_private_prepare_rejects_invalid_sequence_before_network(
+    monkeypatch: pytest.MonkeyPatch, sequence: Any
+) -> None:
+    client = _make_client(monkeypatch)
+    with pytest.raises(ValueError):
+        Volume("models", client=client)._prepare_commit(
+            [("CURRENT", b"v1")], commit_id="attempt", expected_sequence=sequence
+        )
+    client._rpc.get_volume.assert_not_called()
+    client._inner.stage.assert_not_called()
+
+
+def test_prepared_envelope_binds_identity_and_owns_bytes() -> None:
+    intent = _staged_path_intent(
+        volume=pb_v2.VolumeRef(name="models", volume_id="vol-123"),
+        base_sequence_number=0,
+    )
+    original = intent.to_binary()
+    buffer = bytearray(original)
+    prepared = _PreparedVolumeCommit("server", "env-1", buffer)  # type: ignore[arg-type]
+    buffer[:] = b"changed"
+    assert prepared.intent_bytes == original
+    for field in ("server", "environment_id", "intent"):
+        envelope = json.loads(prepared.to_bytes())
+        envelope[field] += "changed"
+        with pytest.raises(ValueError):
+            _PreparedVolumeCommit.from_bytes(json.dumps(envelope).encode())
+
+
+@pytest.mark.parametrize("count", [0, _BATCH_MAX_FILES + 1])
+def test_private_prepare_never_splits_batches(
+    monkeypatch: pytest.MonkeyPatch, count: int
+) -> None:
+    client = _make_client(monkeypatch)
+    with pytest.raises(ValueError, match="bounded nonempty"):
+        Volume("models", client=client)._prepare_commit(
+            [(f"file-{index}", b"data") for index in range(count)],
+            commit_id="attempt",
+            expected_sequence=0,
+        )
+    client._rpc.get_volume.assert_not_called()
+    client._inner.stage.assert_not_called()
+
+
+def test_private_prepare_requires_environment_before_network(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _make_client(monkeypatch)
+    client._connect._env_id = ""
+    with pytest.raises(VolumeError, match="environment identity"):
+        Volume("models", client=client)._prepare_commit(
+            [("CURRENT", b"v1")], commit_id="attempt", expected_sequence=0
+        )
+    client._rpc.get_volume.assert_not_called()
+    client._inner.stage.assert_not_called()
+
+
 def test_dict_commit_status_conversion() -> None:
     created_at_ms = 1_700_000_000_123
     assert vv._dict_to_commit_status(
@@ -1069,27 +1239,24 @@ def test_remove_file_delegates_to_native_remove_files(
     client._inner.remove_files.assert_called_once_with(
         "models",
         [("old/model.bin", False)],
-        _COMMIT_MAX_REBASE_RETRIES,
-        None,
+        ref_name=None,
     )
 
 
-def _lazy_image(tmp_path, dest: str = "/app/f.txt"):
+def _lazy_image(tmp_path, dest: str = "/app/f.txt", *, mode: int | None = None):
     from chalkcompute._image import Image, LazyLocalFile
 
     src = tmp_path / "f.txt"
     src.write_bytes(b"hi")
     image = Image.base("python:3.14")
-    image._lazy_local_files = {LazyLocalFile(src=str(src), dest=dest)}
+    image._lazy_local_files = {LazyLocalFile(src=str(src), dest=dest, mode=mode)}
     return image, src
 
 
 def test_stage_lazy_files_creates_source_code_volume_and_returns_intent(
     monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:
-    from pathlib import Path
-
-    image, src = _lazy_image(tmp_path)
+    image, src = _lazy_image(tmp_path, mode=0o755)
     client = _make_client(monkeypatch)
     client._rpc.get_volume.side_effect = _not_found()
     client._rpc.create_volume.return_value = pb_v2.CreateVolumeResponse(
@@ -1111,8 +1278,7 @@ def test_stage_lazy_files_creates_source_code_volume_and_returns_intent(
     staged = client._inner.stage.return_value
     client._inner.stage.assert_called_once_with(
         "fn-src-add-app",
-        [("f.txt", Path(str(src)))],
-        vv._default_upload_config(),
+        [("f.txt", src, {"mode": 0o755})],
     )
     client._inner.staged_intent.assert_called_once_with(
         "fn-src-add-app",
@@ -1179,6 +1345,7 @@ def test_resolve_lazy_files_prepares_and_pins_each_mount(
         .add_local_file(str(model), "/models/model.bin")
     )
     client = _make_client(monkeypatch)
+    monkeypatch.setattr(vv._native, "prepare_files", client._inner.prepare_files)
     prepared = [MagicMock(), MagicMock()]
     client._inner.prepare_files.side_effect = prepared
     client._inner.resolve_prepared_files.side_effect = [
@@ -1208,7 +1375,7 @@ def test_resolve_lazy_files_prepares_and_pins_each_mount(
     for index, name in enumerate(("predict", "predict-models")):
         args = client._inner.resolve_prepared_files.call_args_list[index].args
         assert args[:3] == (name, "source_code", prepared[index])
-        assert args[3]["upload"] == vv._default_upload_config()
+        assert "upload" not in args[3]
         assert args[3]["poll_interval_ms"] == 250
         assert 0 < args[3]["timeout_ms"] <= 5_000
 
@@ -1218,6 +1385,7 @@ def test_resolve_lazy_files_maps_native_errors(
 ) -> None:
     image, _ = _lazy_image(tmp_path)
     client = _make_client(monkeypatch)
+    monkeypatch.setattr(vv._native, "prepare_files", client._inner.prepare_files)
     client._inner.prepare_files.side_effect = RuntimeError("unavailable", "retry")
 
     with pytest.raises(VolumeError, match="retry") as raised:
@@ -1231,6 +1399,7 @@ def test_resolve_lazy_files_requires_a_version(
 ) -> None:
     image, _ = _lazy_image(tmp_path)
     client = _make_client(monkeypatch)
+    monkeypatch.setattr(vv._native, "prepare_files", client._inner.prepare_files)
     client._inner.resolve_prepared_files.return_value = {}
 
     with pytest.raises(VolumeError, match="returned no version"):

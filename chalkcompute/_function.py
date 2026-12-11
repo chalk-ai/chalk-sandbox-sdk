@@ -39,6 +39,7 @@ import json
 import linecache
 import logging
 import os
+import random
 import shutil
 import sys
 import tempfile
@@ -76,7 +77,9 @@ from chalkcompute._logging import _StatusLogger
 from chalkcompute._traceback import format_exception, format_frame
 from chalkcompute._terminal import styled, supports_color
 from chalkcompute._function_error import (
+    CallCancelledError,
     FunctionError,
+    decode_deferred_failure,
     decode_remote_error,
     remote_error_from_exception,
 )
@@ -124,7 +127,12 @@ from chalkcompute._remote_function_tracing import (
 )
 from chalkcompute._image_build import normalize_image_volumes
 from chalkcompute._retry import RetryPolicy
-from chalkcompute._rpc import RPC_READ_MAX_BYTES, rpc_interceptors
+from chalkcompute._rpc import (
+    RPC_READ_MAX_BYTES,
+    RPC_RETRY_BACKOFF_MULTIPLIER,
+    RPC_RETRY_INITIAL_BACKOFF_SECONDS,
+    rpc_interceptors,
+)
 from chalkcompute._secret import prepare_lazy_secrets
 from chalkcompute._tracing import (
     _instrumented,
@@ -156,8 +164,19 @@ KnowledgeCutoff = str | _dt.datetime
 
 _REMOTE_ENV_VAR = "CHALK_REMOTE_FUNCTION"
 _FNQ_STREAMS_SUPPORTED_ENV_VAR = "CHALK_FNQ_STREAMS_SUPPORTED"
+_FNQ_CANCELLATION_SUPPORTED_ENV_VAR = "CHALK_FNQ_CANCELLATION_SUPPORTED"
 _REQUEST_TIMESTAMP_HEADER = "x-chalk-request-timestamp"
 _DEFAULT_CALL_TIMEOUT: float | None = 60.0
+# A poll that starts at or after a result deadline still gets this long, so
+# collecting a result always observes the call at least once.
+_MIN_RESULT_POLL_TIMEOUT = 1.0
+# Without a result deadline, stop re-polling once the polling connection has
+# been unavailable for this long.
+_POLL_UNAVAILABLE_TIMEOUT = 60.0
+# Cap on the jittered re-poll backoff while the polling connection is down.
+# It matches the native client's poll backoff cap, so an outage never polls
+# faster than a healthy running call.
+_POLL_UNAVAILABLE_MAX_BACKOFF = 5.0
 _NO_ARGS_SENTINEL_COLUMN = "__chalk_no_args__"
 # Reserved column carrying the caller's per-row metadata blob. Stripped from the argument
 # mapping by the handler shim and published through a context variable instead, so a
@@ -179,6 +198,7 @@ def _remote_call_container_env(
         "PYTHONPATH": "/app",
         _REMOTE_ENV_VAR: "1",
         _FNQ_STREAMS_SUPPORTED_ENV_VAR: "true",
+        _FNQ_CANCELLATION_SUPPORTED_ENV_VAR: "true",
         **user_env,
     }
     # Preserve legacy overrides unless relocated handlers need another path.
@@ -446,8 +466,23 @@ class DeployedFunction(Protocol):
     def __call__(self, *args: Any, **kwargs: Any) -> Any: ...
     def remote(self, *args: Any, **kwargs: Any) -> Any: ...
     def defer(self, *args: Any, **kwargs: Any) -> FunctionCallHandle: ...
-    def deploy(self, **kwargs: Any) -> DeployedFunction: ...
-    def wait_ready(self, **kwargs: Any) -> DeployedFunction: ...
+    def with_options(
+        self, *, retries: int | RetryPolicy | None = None
+    ) -> RemoteFunction: ...
+    def deploy(
+        self,
+        *,
+        poll_interval: float = 0.5,
+        build_timeout: float = 600.0,
+        ready_timeout: float = 300.0,
+        force_new_version: bool = False,
+    ) -> DeployedFunction: ...
+    def wait_ready(
+        self,
+        *,
+        timeout: float = 120.0,
+        poll_interval: float = 2.0,
+    ) -> DeployedFunction: ...
     def delete(self) -> None: ...
     def refresh(self) -> Any: ...
 
@@ -586,6 +621,7 @@ def _generate_handler_shim(
     module_name: str = _USER_MODULE_NAME,
     batched: bool = False,
     bind_models: bool = False,
+    output_field: Any | None = None,
 ) -> str:
     """Generate a ``handler.py`` that bridges Arrow columnar data to scalar calls.
 
@@ -629,7 +665,9 @@ def _generate_handler_shim(
     from chalkcompute._arrow_serde import handler_runtime_source
 
     bootstrap += "__chalk_generated_handler__ = True\n"
-    serde_runtime = handler_runtime_source()
+    from chalkcompute._catalog_collections import output_dtype_source
+
+    serde_runtime = handler_runtime_source() + "\n" + output_dtype_source(output_field)
     if batched:
         # Flatten all (caller_idx, row_idx, kwargs) across every caller so
         # each item is an independent unit of work.  Results are collected in
@@ -660,7 +698,7 @@ def _generate_handler_shim(
                 for name, annotation in _input_types.items()
                 if name != "return"
             }}
-            _output_encoder = _chalk_encoder(_output_type)
+            _output_encoder = _chalk_encoder(_output_type, dtype=_output_dtype)
 
 
             def _flatten_events(events, contexts):
@@ -696,7 +734,7 @@ def _generate_handler_shim(
                 bucket = {{}}
                 for (ci, ri, _, _, _), val in zip(work, flat_results):
                     bucket.setdefault(ci, {{}})[ri] = val
-                return [[bucket[ci][ri] for ri in sorted(bucket[ci])]
+                return [_output_rows([bucket[ci][ri] for ri in sorted(bucket[ci])])
                         for ci in range(n_callers)]
 
 
@@ -769,7 +807,7 @@ def _generate_handler_shim(
                         if _output_encoder is not None:
                             value = _output_encoder(value)
                         bucket.setdefault(ci, {{}})[ri] = value
-                return [[bucket[ci][ri] for ri in sorted(bucket[ci])]
+                return [_output_rows([bucket[ci][ri] for ri in sorted(bucket[ci])])
                         for ci in range(len(events))]
             """)
         )
@@ -798,7 +836,7 @@ def _generate_handler_shim(
             for name, annotation in _input_types.items()
             if name != "return"
         }}
-        _output_encoder = _chalk_encoder(_output_type)
+        _output_encoder = _chalk_encoder(_output_type, dtype=_output_dtype)
 
 
         def _kwargs_for_row(columns, row):
@@ -851,7 +889,7 @@ def _generate_handler_shim(
                                 yield from {func_name}(**kwargs)
                             else:
                                 for item in {func_name}(**kwargs):
-                                    yield _output_encoder(item)
+                                    yield _output_item(_output_encoder(item))
                 return _gen()
             elif _is_async_gen:
                 async def _agen():
@@ -859,7 +897,7 @@ def _generate_handler_shim(
                         kwargs = _kwargs_for_row(columns, i)
                         with _call_scope(context, row_metadata, i):
                             async for item in {func_name}(**kwargs):
-                                yield item if _output_encoder is None else _output_encoder(item)
+                                yield item if _output_encoder is None else _output_item(_output_encoder(item))
                 return _agen()
             elif _is_coroutine:
                 import asyncio
@@ -871,7 +909,7 @@ def _generate_handler_shim(
                     if _output_encoder is not None:
                         result = _output_encoder(result)
                     results.append(result)
-                return results
+                return _output_rows(results)
             else:
                 results = []
                 for i in range(n):
@@ -881,7 +919,7 @@ def _generate_handler_shim(
                     if _output_encoder is not None:
                         result = _output_encoder(result)
                     results.append(result)
-                return results
+                return _output_rows(results)
         """)
     )
 
@@ -1009,17 +1047,11 @@ def _is_stale_remote_call_error_message(message: str | None) -> bool:
     )
 
 
-def _is_retryable_stale_remote_call_error_message(message: str | None) -> bool:
-    if not message:
-        return False
-    lower = message.lower()
-    return "fd shutdown" in lower or "goaway" in lower
-
-
 def _is_stale_remote_call_error(error: BaseException) -> bool:
     from chalkcompute._remote_call_client import (
         RemoteCallStatusError,
         RemoteCallTransportError,
+        RemoteCallUnavailableError,
     )
 
     if isinstance(error, RemoteCallStatusError):
@@ -1029,7 +1061,7 @@ def _is_stale_remote_call_error(error: BaseException) -> bool:
         and remote_error_from_exception(error, "") is not None
     ):
         return False
-    if isinstance(error, RemoteCallTransportError):
+    if isinstance(error, (RemoteCallTransportError, RemoteCallUnavailableError)):
         return True
     if isinstance(error, ConnectRpcError) and error.code == Code.UNAVAILABLE:
         return True
@@ -1044,12 +1076,6 @@ def _is_stale_remote_call_error(error: BaseException) -> bool:
     return _is_stale_remote_call_error_message(_remote_call_error_message(error))
 
 
-def _is_retryable_stale_remote_call_error(error: BaseException) -> bool:
-    return _is_retryable_stale_remote_call_error_message(
-        _remote_call_error_message(error)
-    )
-
-
 def _should_retry_stale_remote_call(
     retry_stale: bool | Callable[[BaseException], bool],
     error: BaseException,
@@ -1059,75 +1085,20 @@ def _should_retry_stale_remote_call(
     return retry_stale
 
 
-# Exception "kind" values that mark a transient, infra-level failure originating
-# *outside* the user's handler — a dropped proxy/queue connection rather than an
-# exception raised by the function body. Safe to retry by resubmitting the call.
-#
-# A failed call's ``error_message`` is a JSON-encoded ``chalk.common.v1.ChalkError``
-# flattened to ``{"exc_type": <ChalkException.kind>, "message": ...}``. We classify
-# on the discrete ``exc_type`` rather than substring-matching the free-text message,
-# so a user error whose message merely mentions an infra term is not misclassified,
-# and rewording the message can't silently flip retry behavior. The in-pod runtime
-# wraps every user-handler failure as RuntimeError/ValueError/TypeError, so those
-# kinds are (correctly) absent here and never retried.
-#
-# Confirmed from observed engine output: the function proxy reports
-# ``{"exc_type": "ProxyError", "message": "CallFunction RPC failed"}`` when it
-# cannot reach or stream from the function pod. Extend this set as additional
-# infra kinds are confirmed against the engine's error taxonomy.
-_RETRYABLE_EXC_TYPES = frozenset(
-    {
-        "ProxyError",
-    }
-)
-# Total attempts (initial + retries) for a deferred call that fails transiently
-# before any result is observed. Overridable per-handle for testing.
-_STREAM_MAX_ATTEMPTS = 3
-# Base delay for exponential backoff between resubmissions, in seconds.
-_STREAM_RETRY_BASE_DELAY = 0.5
-
-
-def _failed_call_exc_type(error_message: str | None) -> str | None:
-    """Extract the structured exception kind from a failed call's error payload.
-
-    The queue surfaces a failed call's error as a JSON string of the form
-    ``{"exc_type": ..., "message": ...}`` — a flattened
-    ``chalk.common.v1.ChalkError`` whose ``exception.kind`` becomes ``exc_type``.
-    Returns ``None`` when the payload is missing or not that structured shape.
-    """
-    if not error_message:
-        return None
-    try:
-        payload = json.loads(error_message)
-    except (ValueError, TypeError):
-        return None
-    if not isinstance(payload, dict):
-        return None
-    exc_type = payload.get("exc_type")
-    return exc_type if isinstance(exc_type, str) else None
-
-
-def _is_transient_call_error(error_message: str | None) -> bool:
-    """Whether a failed call is a retryable infra blip, by its structured exc_type.
-
-    Unknown or unstructured errors are treated as non-retryable, so retry stays
-    conservative: we never resubmit a call we can't positively classify as infra.
-    """
-    return (
-        decode_remote_error(error_message, "") is None
-        and _failed_call_exc_type(error_message) in _RETRYABLE_EXC_TYPES
-    )
-
-
 class FunctionCallHandle:
-    """Handle returned by :meth:`RemoteFunction.defer`."""
+    """Handle returned by :meth:`RemoteFunction.defer`.
+
+    Result retrieval polls the original call and never submits another
+    invocation. Failures the server reports for the call, including proxy
+    errors, are raised to the caller. Server-side execution retries require
+    Redis Stream transport and follow the configured retry policy under
+    the same call ID.
+    """
 
     def __init__(
         self,
         function: RemoteFunction,
         call_id: str,
-        *,
-        request_bytes: bytes | None = None,
     ) -> None:
         self._function = function
         self._call_id = call_id
@@ -1135,17 +1106,42 @@ class FunctionCallHandle:
         self._is_async = bool(getattr(function, "_is_async", False))
         self._cursor = ""
         self._poll_count = 0
-        # The serialized request, retained so the call can be resubmitted after
-        # a transient failure. ``None`` disables retry (the call cannot be
-        # reconstructed, e.g. a handle built without its request payload).
-        self._request_bytes = request_bytes
-        self._max_attempts = _STREAM_MAX_ATTEMPTS
+        self._last_status = "unknown"
+        self._cancelled = False
+        self._lifecycle_lock = threading.RLock()
 
     @property
     def call_id(self) -> str:
         return self._call_id
 
+    def cancel(self) -> Any:
+        """Cancel this Stream-backed call before a consumer acquires it.
+
+        Successful repeats are idempotent. An acquired call that has not finished
+        raises gRPC FAILED_PRECONDITION and continues executing. A completed or
+        failed call returns its existing status instead; in that case,
+        ``result.is_cancelled`` is ``False``.
+        Inside an event loop, await the returned coroutine.
+        """
+        if _has_running_event_loop():
+            return _run_in_worker_thread(self._sync_cancel)
+        return self._sync_cancel()
+
+    def _sync_cancel(self) -> Any:
+        with self._lifecycle_lock:
+            result = self._function._cancel(self._call_id)
+            if result.is_cancelled:
+                self._cancelled = True
+            return result
+
+    def _raise_if_cancelled(self) -> None:
+        if self._cancelled:
+            raise CallCancelledError(f"Remote call {self._call_id} was cancelled")
+
     def poll(self) -> Any:
+        return self._poll_once(None, retry_stale=True)
+
+    def _poll_once(self, deadline: float | None, *, retry_stale: bool) -> Any:
         from chalkcompute._remote_call_client import RemoteCallNotFoundError
 
         try:
@@ -1153,6 +1149,8 @@ class FunctionCallHandle:
                 self._call_id,
                 cursor=self._cursor,
                 poll_count=self._poll_count,
+                deadline=deadline,
+                retry_stale=retry_stale,
             )
         except RemoteCallNotFoundError:
             raise FunctionError(
@@ -1160,38 +1158,85 @@ class FunctionCallHandle:
             ) from None
         self._cursor = result.cursor
         self._poll_count = result.poll_count
+        self._last_status = result.status_name
+        if result.is_cancelled:
+            self._cancelled = True
         return result
 
-    def _can_retry(self, attempt: int, message: str | None) -> bool:
-        """Whether a transient failure on ``attempt`` is worth resubmitting."""
-        return (
-            attempt < self._max_attempts
-            and self._request_bytes is not None
-            and _is_transient_call_error(message)
-        )
+    def _poll_for_result(self, deadline: float | None) -> Any:
+        """Poll once, re-polling the same cursor while the connection is down.
 
-    def _retry_delay(self, retry_index: int) -> float:
-        """Exponential backoff (seconds) before the ``retry_index``-th retry."""
-        return _STREAM_RETRY_BASE_DELAY * (2 ** (retry_index - 1))
-
-    def _resubmit(self) -> None:
-        """Re-enqueue the original request and reset poll state to the new call."""
-        assert self._request_bytes is not None  # guarded by _can_retry
-        new_call_id = self._function._enqueue(self._request_bytes)
-        logger.warning(
-            "Remote call %s failed transiently; resubmitted as %s",
-            self._call_id,
-            new_call_id,
-        )
-        self._call_id = new_call_id
-        self._cursor = ""
-        self._poll_count = 0
+        Polling only reads results after the cursor, so a retry cannot
+        execute the call again. Retries stop at ``deadline``, or after
+        ``_POLL_UNAVAILABLE_TIMEOUT`` of unavailability without one. Each
+        retry is a single attempt after a fully jittered backoff, so handles
+        collected together do not retry in lockstep.
+        """
+        unavailable_since: float | None = None
+        delay = RPC_RETRY_INITIAL_BACKOFF_SECONDS
+        while True:
+            self._raise_if_cancelled()
+            try:
+                # This loop owns retries; an extra immediate attempt per
+                # iteration would only add traffic during an outage.
+                return self._poll_once(deadline, retry_stale=False)
+            except TimeoutError as exc:
+                if deadline is not None and time.monotonic() >= deadline:
+                    raise self._timeout_error(self._last_status) from exc
+                raise
+            except Exception as exc:
+                if not _is_stale_remote_call_error(exc):
+                    raise
+                now = time.monotonic()
+                if unavailable_since is None:
+                    unavailable_since = now
+                wait = random.uniform(0.0, delay)
+                if deadline is not None:
+                    if now >= deadline:
+                        raise self._timeout_error(self._last_status) from exc
+                    wait = min(wait, deadline - now)
+                elif now - unavailable_since >= _POLL_UNAVAILABLE_TIMEOUT:
+                    raise
+                logger.debug(
+                    "Polling call %s for %r failed; re-polling in %.1fs: %s",
+                    self._call_id,
+                    self._func_name,
+                    wait,
+                    exc,
+                )
+                time.sleep(wait)
+                delay = min(
+                    delay * RPC_RETRY_BACKOFF_MULTIPLIER, _POLL_UNAVAILABLE_MAX_BACKOFF
+                )
 
     def _timeout_error(self, last_status: str) -> TimeoutError:
         return TimeoutError(
             f"Remote call {self._call_id} ({self._func_name!r}) timed out "
             f"(last status: {last_status})"
         )
+
+    def _raise_if_terminal(self, result: Any, deadline: float | None) -> bool:
+        """Raise failures or timeouts; return whether the call completed."""
+        if result.is_expired:
+            raise FunctionError("Remote call results have expired")
+
+        if result.is_cancelled:
+            raise CallCancelledError(f"Remote call {self._call_id} was cancelled")
+
+        if result.is_failed:
+            message = result.error_message or "Remote call failed"
+            raise (
+                decode_deferred_failure(message, self._func_name, call_id=self._call_id)
+                or FunctionError(message)
+            ) from None
+
+        if result.is_completed:
+            return True
+
+        if deadline is not None and time.monotonic() >= deadline:
+            raise self._timeout_error(result.status_name)
+
+        return False
 
     def get(self, timeout: float | None = None) -> Any:
         if _has_running_event_loop():
@@ -1200,42 +1245,16 @@ class FunctionCallHandle:
 
     def _sync_get(self, timeout: float | None = None) -> Any:
         deadline = None if timeout is None else time.monotonic() + timeout
-        attempt = 1
 
+        chunks: list[bytes] = []
         while True:
-            # Each attempt re-collects from scratch; partial chunks from a failed
-            # attempt are discarded, so resubmitting after partial output is safe
-            # for get() (unlike stream(), which has already yielded to a caller).
-            chunks: list[bytes] = []
-            last_status = "unknown"
-            while True:
-                result = self.poll()
-                last_status = result.status_name
-                chunks.extend(result.chunks)
+            self._raise_if_cancelled()
+            result = self._poll_for_result(deadline)
+            self._raise_if_cancelled()
+            chunks.extend(result.chunks)
 
-                if result.is_expired:
-                    raise FunctionError("Remote call results have expired")
-
-                if result.is_failed:
-                    message = result.error_message or "Remote call failed"
-                    if self._can_retry(attempt, message):
-                        break
-                    raise (
-                        decode_remote_error(
-                            message, self._func_name, call_id=self._call_id
-                        )
-                        or FunctionError(message)
-                    ) from None
-
-                if result.is_completed:
-                    return self._function._materialize_result_chunks(chunks)
-
-                if deadline is not None and time.monotonic() >= deadline:
-                    raise self._timeout_error(last_status)
-
-            attempt += 1
-            time.sleep(self._retry_delay(attempt - 1))
-            self._resubmit()
+            if self._raise_if_terminal(result, deadline):
+                return self._function._materialize_result_chunks(chunks)
 
     async def _async_get(self, timeout: float | None = None) -> Any:
         return await _run_in_worker_thread(self._sync_get, timeout)
@@ -1249,88 +1268,37 @@ class FunctionCallHandle:
         import pyarrow as pa
 
         deadline = None if timeout is None else time.monotonic() + timeout
-        attempt = 1
-        yielded_any = False
 
         while True:
-            last_status = "unknown"
-            while True:
-                result = self.poll()
-                last_status = result.status_name
-                for chunk in result.chunks:
-                    reader = pa.ipc.open_stream(pa.BufferReader(chunk))
-                    for batch in reader:
-                        yielded_any = True
-                        yield batch
+            self._raise_if_cancelled()
+            result = self._poll_for_result(deadline)
+            self._raise_if_cancelled()
+            for chunk in result.chunks:
+                reader = pa.ipc.open_stream(pa.BufferReader(chunk))
+                for batch in reader:
+                    self._raise_if_cancelled()
+                    yield batch
 
-                if result.is_expired:
-                    raise FunctionError("Remote call results have expired")
-
-                if result.is_failed:
-                    message = result.error_message or "Remote call failed"
-                    # Once any batch has reached the caller the stream cannot be
-                    # cleanly restarted (it would replay from the beginning), so
-                    # only retry a failure that happened before the first yield.
-                    if not yielded_any and self._can_retry(attempt, message):
-                        break
-                    raise (
-                        decode_remote_error(
-                            message, self._func_name, call_id=self._call_id
-                        )
-                        or FunctionError(message)
-                    ) from None
-
-                if result.is_completed:
-                    return
-
-                if deadline is not None and time.monotonic() >= deadline:
-                    raise self._timeout_error(last_status)
-
-            attempt += 1
-            time.sleep(self._retry_delay(attempt - 1))
-            self._resubmit()
+            if self._raise_if_terminal(result, deadline):
+                return
 
     async def _async_stream(self, timeout: float | None = None) -> Any:
         import pyarrow as pa
 
         deadline = None if timeout is None else time.monotonic() + timeout
-        attempt = 1
-        yielded_any = False
 
         while True:
-            last_status = "unknown"
-            while True:
-                result = await asyncio.to_thread(self.poll)
-                last_status = result.status_name
-                for chunk in result.chunks:
-                    reader = pa.ipc.open_stream(pa.BufferReader(chunk))
-                    for batch in reader:
-                        yielded_any = True
-                        yield batch
+            self._raise_if_cancelled()
+            result = await asyncio.to_thread(self._poll_for_result, deadline)
+            self._raise_if_cancelled()
+            for chunk in result.chunks:
+                reader = pa.ipc.open_stream(pa.BufferReader(chunk))
+                for batch in reader:
+                    self._raise_if_cancelled()
+                    yield batch
 
-                if result.is_expired:
-                    raise FunctionError("Remote call results have expired")
-
-                if result.is_failed:
-                    message = result.error_message or "Remote call failed"
-                    if not yielded_any and self._can_retry(attempt, message):
-                        break
-                    raise (
-                        decode_remote_error(
-                            message, self._func_name, call_id=self._call_id
-                        )
-                        or FunctionError(message)
-                    ) from None
-
-                if result.is_completed:
-                    return
-
-                if deadline is not None and time.monotonic() >= deadline:
-                    raise self._timeout_error(last_status)
-
-            attempt += 1
-            await asyncio.sleep(self._retry_delay(attempt - 1))
-            await asyncio.to_thread(self._resubmit)
+            if self._raise_if_terminal(result, deadline):
+                return
 
 
 def gather(
@@ -1857,6 +1825,11 @@ def _make_base_image(
     """Create the base deploy image with SDK packages and optional local overlay."""
     from chalkcompute._image import Image
 
+    if user_image is not None and user_image._base_image_source is not None:
+        raise ValueError(
+            "Image.notebook() recipes cannot be used to deploy Functions or Classes. "
+            "Use Image.debian_slim() or another concrete base image instead."
+        )
     base = user_image if user_image is not None else Image.debian_slim()
     return typing.cast(
         "_Image",
@@ -1898,6 +1871,16 @@ def _cleanup_temp_files(paths: list[str]) -> None:
 # ---------------------------------------------------------------------------
 # Schema helpers
 # ---------------------------------------------------------------------------
+
+
+def _build_output_schema(func: Callable[..., Any], return_type: Any) -> Any:
+    from chalkcompute._arrow_schema import rich_to_arrow_schema
+
+    output_schema = rich_to_arrow_schema({"result": return_type})
+    description = inspect.getdoc(func)
+    if description:
+        output_schema.metadata["chalk.function.description"] = description
+    return output_schema
 
 
 def _build_schemas(func: Callable[..., Any]) -> tuple[Any, Any]:
@@ -1978,11 +1961,7 @@ def _build_schemas(func: Callable[..., Any]) -> tuple[Any, Any]:
             if args:
                 return_type = args[0]
 
-    output_schema = rich_to_arrow_schema({"result": return_type})
-
-    description = inspect.getdoc(func)
-    if description:
-        output_schema.metadata["chalk.function.description"] = description
+    output_schema = _build_output_schema(func, return_type)
 
     # Store function traits in schema metadata for client discovery.
     if is_generator:
@@ -2072,6 +2051,12 @@ def _apply_function_version(
     *,
     is_current: bool,
 ) -> None:
+    if efv.config is not None:
+        function._retries = (
+            None
+            if efv.config.retry_policy is None
+            else RetryPolicy.from_proto(efv.config.retry_policy)
+        )
     function._function_id = efv.function_id or None
     function._version_info = _parse_function_version(efv, is_current=is_current)
     # A locally defined handle keeps its Python name, signature (including
@@ -2086,7 +2071,20 @@ def _apply_function_version(
     function._call_parameter_names, function._bind_call_arguments = (
         _compile_catalog_argument_binder(function._input_field_names)
     )
-    function._arrow_input_serializers = (None,) * len(function._call_parameter_names)
+    from chalkcompute._catalog_collections import catalog_collection_codec
+
+    input_fields = getattr(efv.input_arrow_schema, "columns", None)
+    function._arrow_input_serializers = (
+        tuple(catalog_collection_codec(field, encoding=True) for field in input_fields)
+        if input_fields is not None
+        else (None,) * len(function._call_parameter_names)
+    )
+    output_fields = getattr(efv.output_arrow_schema, "columns", None)
+    function._arrow_result_deserializer = (
+        catalog_collection_codec(output_fields[0], encoding=False)
+        if output_fields and len(output_fields) == 1
+        else None
+    )
     function._is_generator, function._is_async = _extract_function_traits(efv)
 
 
@@ -2264,6 +2262,21 @@ def _compile_catalog_argument_binder(
 # ---------------------------------------------------------------------------
 
 
+def _is_eval_function(func: Callable, registered_name: str) -> bool:
+    if getattr(func, "__chalk_eval_function__", False):
+        return True
+    # The dashboard imports user code in its deploy sandbox. Only the named
+    # Eval functions in that module should receive Eval defaults.
+    names_json = os.environ.get("CHALK_EVAL_FUNCTION_NAMES")
+    if not names_json:
+        return False
+    try:
+        names = json.loads(names_json)
+    except ValueError:
+        return False
+    return isinstance(names, list) and registered_name in names
+
+
 class RemoteFunction:
     """A versioned remote function backed by ExternalFunctionCatalogService.
 
@@ -2286,10 +2299,6 @@ class RemoteFunction:
     ...         Image.debian_slim()
     ...         .pip_install(["numpy"])
     ...     ),
-    ...     cpu="1",
-    ...     memory="2Gi",
-    ...     min_replicas=1,
-    ...     max_replicas=4,
     ... )
     ... def embed(text: str) -> list[float]:
     ...     import numpy as np
@@ -2300,21 +2309,18 @@ class RemoteFunction:
     Imperative form, for constructing a ``RemoteFunction`` from an existing
     callable:
 
-    >>> from chalkcompute import RemoteFunction, Image
+    >>> from chalkcompute import RemoteFunction
     >>> def square(x: int) -> int:
     ...     return x * x
-    >>> fn = RemoteFunction(
-    ...     square,
-    ...     image=Image.debian_slim(),
-    ...     min_replicas=1,
-    ...     max_replicas=2,
-    ... )
+    >>> fn = RemoteFunction(square)
     >>> fn.deploy()
     >>> fn.remote(7)
     49
     >>> fn(7)  # runs the local Python body in-process
     49
     """
+
+    _call_retry_override: RetryPolicy | None
 
     def __init__(
         self,
@@ -2335,8 +2341,8 @@ class RemoteFunction:
         chalk_identity: bool | ChalkIdentity = False,
         authenticated: bool = False,
         readiness_probe: _ReadinessProbe | None = None,
-        min_replicas: int = 1,
-        max_replicas: int = 1,
+        min_replicas: int | None = None,
+        max_replicas: int | None = None,
         shutdown_delay_seconds: int | None = None,
         scaling_interval_seconds: int | None = None,
         target_cpu_utilization_percentage: int | None = None,
@@ -2411,6 +2417,18 @@ class RemoteFunction:
             tags=tags,
             chalk_identity=chalk_identity,
         )
+        if (
+            min_replicas is None
+            and max_replicas is None
+            # A GPU utilization target needs a running replica for measurements.
+            and target_gpu_utilization_percentage is None
+            and _is_eval_function(func, name or self._func_name)
+        ):
+            min_replicas = 0
+            if target_queue_depth is None:
+                target_queue_depth = 1
+        min_replicas = 1 if min_replicas is None else min_replicas
+        max_replicas = 1 if max_replicas is None else max_replicas
         validate_replica_and_utilization(
             min_replicas=min_replicas,
             max_replicas=max_replicas,
@@ -2805,9 +2823,12 @@ class RemoteFunction:
         """Generate the handler shim and finalize the deploy image env."""
         from chalkcompute._model import MODELS_ENV_VAR
 
+        from chalkcompute._catalog_collections import collection_output_field
+
         handler_shim = _generate_handler_shim(
             self._func_name,
             module_name=shim_module,
+            output_field=collection_output_field(self._func),
             batched=self._max_batching_size is not None,
             bind_models=bool(self._env.get(MODELS_ENV_VAR)),
         )
@@ -3053,12 +3074,8 @@ class RemoteFunction:
             self._volumes = deploy_volumes
             self._volume_driver = None
             deploy_volumes = resolve_function_volumes(
-                self._client,
                 image=deploy_image,
-                volume_name=registered_name,
                 referenced=deploy_volumes,
-                poll_interval=poll_interval,
-                timeout=build_timeout,
             )
 
             # 3. Register function version
@@ -3361,21 +3378,17 @@ class RemoteFunction:
         *,
         queue: bool,
         call: Callable[[Any], _RemoteCallResult],
-        stale_result: Callable[[_RemoteCallResult], bool] | None = None,
     ) -> _RemoteCallResult:
         # This scope lives in the RPC worker, so a Python deadline does not
         # release a lease while the uncancelled native RPC is still running.
         cache = self._transport_cache(queue=queue)
         with cache.borrow(key=self._remote_call_identity_token()) as client:
             try:
-                result = call(client)
+                return call(client)
             except Exception as exc:
                 if _is_stale_remote_call_error(exc):
                     self._drop_remote_call_client(queue=queue, expected=client)
                 raise
-            if stale_result is not None and stale_result(result):
-                self._drop_remote_call_client(queue=queue, expected=client)
-            return result
 
     def _drop_remote_call_clients(
         self, *, direct: bool = True, queue: bool = True
@@ -3463,13 +3476,12 @@ class RemoteFunction:
         operation: str,
         call: Callable[[], _RemoteCallResult],
         retry_stale: bool | Callable[[BaseException], bool] = False,
-        stale_result: Callable[[_RemoteCallResult], bool] | None = None,
         timeout: float | None = None,
     ) -> _RemoteCallResult:
         deadline = None if timeout is None else time.monotonic() + timeout
         for attempt in range(2):
             try:
-                result = self._call_with_deadline(
+                return self._call_with_deadline(
                     call, deadline, configured_timeout=timeout
                 )
             except Exception as exc:
@@ -3484,20 +3496,6 @@ class RemoteFunction:
                     )
                     continue
                 raise
-
-            if stale_result is not None and stale_result(result):
-                if attempt == 0:
-                    logger.debug(
-                        "Detected stale remote-call result during %s for %r; "
-                        "refreshing and retrying",
-                        operation,
-                        self._queue_function_name(),
-                    )
-                    continue
-                raise FunctionError(
-                    f"Remote call {operation} failed after refreshing stale client"
-                )
-            return result
 
         raise FunctionError(
             f"Remote call {operation} failed after refreshing stale client"
@@ -3614,23 +3612,10 @@ class RemoteFunction:
                 feather_stream=feather_bytes,
             )
 
-        from chalkcompute._remote_call_client import (
-            _is_retryable_unavailable_in_place,
-            _retry_direct_call,
-        )
-
-        responses = _retry_direct_call(
-            function_name,
-            lambda: list(
-                stub.call_function(
-                    requests(), headers=dict(metadata), timeout_ms=timeout_ms
-                )
-            ),
-            lambda error: (
-                isinstance(error, ConnectRpcError)
-                and error.code == Code.UNAVAILABLE
-                and _is_retryable_unavailable_in_place(error)
-            ),
+        responses = list(
+            stub.call_function(
+                requests(), headers=dict(metadata), timeout_ms=timeout_ms
+            )
         )
         return [resp.feather_stream for resp in responses]
 
@@ -3641,8 +3626,19 @@ class RemoteFunction:
         metadata: list[tuple[str, str]],
     ) -> list[bytes]:
         def call(client: Any) -> list[bytes]:
+            policy = self._effective_retry_policy()
             if callable(getattr(client, "call_ipc", None)):
-                return client.call_ipc(function_name, feather_bytes, metadata=metadata)
+                return client.call_ipc(
+                    function_name,
+                    feather_bytes,
+                    metadata=metadata,
+                    retry_policy=policy.to_dict(),
+                    timeout=self._call_timeout,
+                )
+            if policy.max_retries:
+                raise FunctionError(
+                    "Handler retries require the native remote-call client"
+                )
             fallback_metadata = [
                 *self._remote_call_metadata(),
                 *metadata,
@@ -3661,27 +3657,18 @@ class RemoteFunction:
         return self._using_remote_call_client(queue=False, call=call)
 
     def _call_direct_chunks(self, feather_bytes: bytes) -> list[bytes]:
-        from chalkcompute._remote_call_client import (
-            RemoteCallTransportError,
-            _retry_direct_call,
-        )
-
         function_name = self._queue_function_name()
         metadata = self._per_call_metadata()
-        return _retry_direct_call(
-            function_name,
-            lambda: self._with_remote_call_transport(
-                queue=False,
-                operation="direct call",
-                retry_stale=_is_retryable_stale_remote_call_error,
-                timeout=self._call_timeout,
-                call=lambda: self._call_direct_chunks_once(
-                    feather_bytes,
-                    function_name,
-                    metadata,
-                ),
+        # Only the native engine owns retries once dispatch begins. An ambiguous
+        # transport failure must not reset the configured invocation budget.
+        return self._with_remote_call_transport(
+            queue=False,
+            operation="direct call",
+            retry_stale=False,
+            timeout=self._call_timeout,
+            call=lambda: self._call_direct_chunks_once(
+                feather_bytes, function_name, metadata
             ),
-            lambda error: isinstance(error, RemoteCallTransportError),
         )
 
     def _queue_function_name(self) -> str:
@@ -3700,7 +3687,7 @@ class RemoteFunction:
             for value, serializer in zip(values, self._arrow_input_serializers):
                 if serializer is not None:
                     serialized = serializer(value)
-                    arrays.append(pa.array([serialized], type=serialized.type))
+                    arrays.append(pa.repeat(serialized, 1))
                 else:
                     arrays.append(pa.array([value]))
             names = self._call_parameter_names
@@ -3754,8 +3741,55 @@ class RemoteFunction:
         bytes
             Response Arrow IPC bytes.
         """
-        if self._version_info is None:
+        version_info = self._version_info
+        if version_info is None:
             raise FunctionError("No function version — call .deploy() first.")
+        policy = self._effective_retry_policy()
+        from chalkcompute._remote_call_client import (
+            RemoteCallClient,
+            RemoteCallClientUnavailable,
+        )
+
+        self._client._ensure_auth()
+        endpoint = getattr(self._client, "_api_server", None)
+        client = None
+        if endpoint:
+            try:
+                client = RemoteCallClient(
+                    endpoint,
+                    metadata=[
+                        *self._remote_call_metadata(),
+                        ("x-chalk-server", "go-api"),
+                    ],
+                    api_mode=True,
+                )
+            except RemoteCallClientUnavailable:
+                if policy.max_retries:
+                    raise
+        elif policy.max_retries:
+            raise FunctionError("Metadata API endpoint is unavailable")
+        if client is not None:
+            try:
+                chunks = self._with_remote_call_transport(
+                    queue=False,
+                    operation="API call",
+                    timeout=self._call_timeout,
+                    call=lambda: client.call_external_ipc(
+                        version_info.function_name,
+                        version_info.version or None,
+                        feather_bytes,
+                        metadata=self._per_call_metadata(),
+                        retry_policy=policy.to_dict(),
+                        timeout=self._call_timeout,
+                    ),
+                )
+                if len(chunks) != 1:
+                    raise FunctionError(
+                        "Expected one response from CallExternalFunction"
+                    )
+                return chunks[0]
+            finally:
+                client.close()
 
         trace_metadata = self._per_call_metadata()
         stub = self._client.stub(
@@ -3765,8 +3799,8 @@ class RemoteFunction:
             stub.call_external_function,
             catalog_pb.CallExternalFunctionRequest(
                 function=catalog_pb.ExternalFunctionVersionKey(
-                    function_name=self._version_info.function_name,
-                    version=self._version_info.version or None,
+                    function_name=version_info.function_name,
+                    version=version_info.version or None,
                 ),
                 body=Oneof(
                     "remote_call_request",
@@ -3776,7 +3810,7 @@ class RemoteFunction:
                     ),
                 ),
             ),
-            timeout=300,
+            timeout=self._call_timeout or 300,
             extra_headers=dict(trace_metadata) if trace_metadata else None,
         )
         if response.body is None or response.body.field != "remote_call_response":
@@ -3786,6 +3820,32 @@ class RemoteFunction:
         if not response.body.value.feather_stream:
             raise FunctionError("No featherStream in CallExternalFunction response")
         return response.body.value.feather_stream
+
+    def with_options(
+        self, *, retries: int | RetryPolicy | None = None
+    ) -> RemoteFunction:
+        """Return an immutable call-scoped handle. None inherits deployed defaults.
+
+        Retry counts exclude the initial execution. Direct calls execute retries
+        in the client. Queued execution retries require Redis Stream transport
+        and use the server's retry budget and fixed delay.
+        Handler keyword arguments, including ``retries``, remain unchanged.
+        """
+        self._wait_for_background_deploy()
+        policy = None if retries is None else RetryPolicy.from_int_or_policy(retries)
+        if policy is not None:
+            policy.validate_execution()
+        clone = self.__class__.__new__(self.__class__)
+        clone.__dict__ = self.__dict__.copy()
+        clone._call_retry_override = policy
+        return clone
+
+    def _effective_retry_policy(self) -> RetryPolicy:
+        policy = getattr(self, "_call_retry_override", None) or self._retries
+        if policy is None:
+            policy = RetryPolicy(max_retries=0)
+        policy.validate_execution()
+        return policy
 
     def with_knowledge_cutoff(
         self, knowledge_cutoff: KnowledgeCutoff
@@ -3853,6 +3913,7 @@ class RemoteFunction:
 
     def _call_sync(self, *args: Any, **kwargs: Any) -> Any:
         self._wait_for_background_deploy()
+        self._effective_retry_policy()
         feather_bytes = self._serialize_call_args(*args, **kwargs)
         call_type = "api" if _should_call_via_api() else "direct"
 
@@ -3880,14 +3941,16 @@ class RemoteFunction:
         return results
 
     def _enqueue(self, feather_bytes: bytes) -> str:
-        """Enqueue a pre-serialized call payload and return its call id.
+        """Enqueue a serialized call and return its stable call ID.
 
-        Shared by :meth:`defer` and :meth:`FunctionCallHandle` resubmission, so a
-        retried call goes through the exact same queue path (fresh per-call
-        metadata included).
+        The server owns all execution retries for this queued invocation;
+        per-call retry-count overrides travel with its admission request.
         """
         self._wait_for_background_deploy()
         function_name = self._queue_function_name()
+        self._effective_retry_policy()
+        override = getattr(self, "_call_retry_override", None)
+        options = {} if override is None else {"max_retries": override.max_retries}
         with remote_function_call_span(function_name, "queue"):
             return self._with_remote_call_transport(
                 queue=True,
@@ -3899,6 +3962,7 @@ class RemoteFunction:
                         function_name,
                         feather_bytes,
                         metadata=self._per_call_metadata(),
+                        **options,
                     ),
                 ),
             )
@@ -3910,11 +3974,13 @@ class RemoteFunction:
         the returned handle's own ``.get()``/``.stream()`` take their own
         ``timeout`` for how long to wait on the *result*.
 
+        Collecting results only polls this invocation. Failed calls are raised
+        to the caller without enqueueing a replacement invocation.
         """
         self._wait_for_background_deploy()
         feather_bytes = self._serialize_call_args(*args, **kwargs)
         call_id = self._enqueue(feather_bytes)
-        return FunctionCallHandle(self, call_id, request_bytes=feather_bytes)
+        return FunctionCallHandle(self, call_id)
 
     def poll(
         self,
@@ -3922,23 +3988,45 @@ class RemoteFunction:
         *,
         cursor: str = "",
         poll_count: int = 0,
+        deadline: float | None = None,
+        retry_stale: bool = True,
     ) -> Any:
-        """Poll a deferred call once."""
+        """Poll a deferred call once.
+
+        ``deadline`` is the caller's :func:`time.monotonic` result deadline.
+        It shortens ``call_timeout`` so a hung poll cannot outlast it, but a
+        poll always gets at least one second. ``retry_stale`` re-polls once
+        on a fresh client when the connection is stale; callers that retry
+        themselves turn it off.
+        """
         self._wait_for_background_deploy()
+        timeout = self._call_timeout
+        if deadline is not None:
+            remaining = max(deadline - time.monotonic(), _MIN_RESULT_POLL_TIMEOUT)
+            timeout = remaining if timeout is None else min(timeout, remaining)
+        # Returned errors describe the call, not this polling connection.
+        # Only raised polling errors may trigger a transport refresh.
         return self._with_remote_call_transport(
             queue=True,
             operation="poll",
-            retry_stale=True,
-            stale_result=lambda result: _is_stale_remote_call_error_message(
-                result.error_message
+            retry_stale=retry_stale,
+            timeout=timeout,
+            call=lambda: self._using_remote_call_client(
+                queue=True,
+                call=lambda client: client.poll_next(call_id, cursor, poll_count),
             ),
+        )
+
+    def _cancel(self, call_id: str) -> Any:
+        self._wait_for_background_deploy()
+        return self._with_remote_call_transport(
+            queue=True,
+            operation="cancel",
+            retry_stale=True,
             timeout=self._call_timeout,
             call=lambda: self._using_remote_call_client(
                 queue=True,
-                stale_result=lambda result: _is_stale_remote_call_error_message(
-                    result.error_message
-                ),
-                call=lambda client: client.poll_next(call_id, cursor, poll_count),
+                call=lambda client: client.cancel(call_id),
             ),
         )
 
@@ -4165,6 +4253,11 @@ class _NoOpFunction:
     def defer(self, *args: Any, **kwargs: Any) -> FunctionCallHandle:
         return self._bound().defer(*args, **kwargs)
 
+    def with_options(
+        self, *, retries: int | RetryPolicy | None = None
+    ) -> RemoteFunction:
+        return self._bound().with_options(retries=retries)
+
     def with_knowledge_cutoff(
         self, knowledge_cutoff: KnowledgeCutoff
     ) -> RemoteFunction:
@@ -4222,8 +4315,8 @@ def function(
     chalk_identity: bool | ChalkIdentity = False,
     authenticated: bool = False,
     readiness_probe: _ReadinessProbe | None = None,
-    min_replicas: int = 1,
-    max_replicas: int = 1,
+    min_replicas: int | None = None,
+    max_replicas: int | None = None,
     shutdown_delay_seconds: int | None = None,
     scaling_interval_seconds: int | None = None,
     target_cpu_utilization_percentage: int | None = None,
@@ -4264,8 +4357,8 @@ def function(
     chalk_identity: bool | ChalkIdentity = False,
     authenticated: bool = False,
     readiness_probe: _ReadinessProbe | None = None,
-    min_replicas: int = 1,
-    max_replicas: int = 1,
+    min_replicas: int | None = None,
+    max_replicas: int | None = None,
     shutdown_delay_seconds: int | None = None,
     scaling_interval_seconds: int | None = None,
     target_cpu_utilization_percentage: int | None = None,
@@ -4307,8 +4400,8 @@ def function(
     chalk_identity: bool | ChalkIdentity = False,
     authenticated: bool = False,
     readiness_probe: _ReadinessProbe | None = None,
-    min_replicas: int = 1,
-    max_replicas: int = 1,
+    min_replicas: int | None = None,
+    max_replicas: int | None = None,
     shutdown_delay_seconds: int | None = None,
     scaling_interval_seconds: int | None = None,
     target_cpu_utilization_percentage: int | None = None,
@@ -4334,6 +4427,14 @@ def function(
     Prefer ``@cc.function`` or ``@cc.function(image=...)`` without ``name=``.
     The registered name defaults to the Python function's name, including
     underscores, and can be used with ``RemoteFunction.from_name(...)``.
+
+    Add optional configuration only for a concrete workload requirement.
+    Ordinary functions default to one replica and no explicit concurrency
+    policy. Function-backed scorers from ``cc.scorers`` and functions deployed
+    by the Eval dashboard default to zero idle replicas. Multiple evaluation
+    rows do not require overriding these settings. Document why any tuning
+    override is needed; do not copy unrelated examples' settings or explicitly
+    repeat defaults.
 
     **Locally**, decoration validates the function, starts deployment in a
     background worker, and returns. The worker:
@@ -4378,8 +4479,11 @@ def function(
         Optional registered-name override. Omit this in normal usage to use
         the function's ``__name__``. Set it only when a different registered
         name is intentional, such as preserving an existing deployment's name
-        after renaming the Python function. Changing or removing an override
-        changes the target function; it does not rename an existing deployment.
+        after renaming the Python function. For a new task or scorer, choose
+        a descriptive Python name instead of adding a prefix or replacing
+        underscores with hyphens via this option. Changing or removing an
+        override changes the target function; it does not rename an existing
+        deployment.
     env
         Environment variables as strings or single-value Secret references.
         The mapping key sets the injected name, overriding aliases and prefixes.
@@ -4390,9 +4494,12 @@ def function(
         ``(name_or_volume, mount_path)`` tuples for persistent storage.
         Volume handles preserve their selected ref or pinned version.
     min_replicas
-        Minimum number of replicas.
+        Minimum number of replicas. Defaults to 1 for ordinary functions.
+        Eval deployments default to 0 when both bounds are omitted and no GPU
+        utilization target is set. Pass 1 to keep a replica warm.
     max_replicas
-        Maximum number of replicas.
+        Maximum number of replicas. Defaults to 1; normally omit. Increase
+        only when the workload needs additional replica capacity.
     shutdown_delay_seconds
         Graceful termination period in seconds before replicas are forcibly
         killed during scale-down. Defaults to 30s on the server.
@@ -4426,10 +4533,10 @@ def function(
         Defaults to 10 when batching is enabled.
     retries
         Retry policy for handler invocations. An ``int`` is the number of
-        retries after the initial execution. Redis Stream function queues
-        currently honor ``max_retries`` with a fixed reclaim delay; the
-        backoff, jitter, key, and exception-filter fields are reserved for
-        other invocation paths.
+        retries after the initial execution. Direct calls apply the policy's
+        backoff and jitter client-side; Redis Stream queues apply the count
+        with a fixed reclaim delay. Override per call using ``with_options``.
+        Exception filters and shared retry keys are not supported.
     rate_limit
         Rate limit policy for outbound calls. Pass an ``int`` for a simple
         "N per second" cap with a per-function key, or a
@@ -4438,7 +4545,9 @@ def function(
         one bucket — used when a downstream service imposes a throughput
         limit across callers.
     concurrency
-        Concurrency policy: cap on in-flight handler invocations. Pass an
+        Optional cap on in-flight handler invocations. Defaults to ``None``
+        (no explicit policy); normally omit. It does not enable parallel
+        execution. Set only for a known in-flight limit. Pass an
         ``int`` for a simple ``max_concurrent`` cap with a per-function key,
         or a :class:`~chalkcompute.ConcurrencyPolicy` for full control
         (``max_concurrent``, ``key``). Multiple functions sharing the same

@@ -33,7 +33,7 @@ import logging
 import time
 import uuid
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Literal
@@ -56,8 +56,16 @@ from chalkcompute._env import normalize_env
 from chalkcompute._deployment_proto import scaling_spec as build_scaling_spec
 from chalkcompute._gen.chalk.scalinggroup.v1 import service_connect as sg_connect
 from chalkcompute._gen.chalk.scalinggroup.v1 import service_pb as sg_pb
-from chalkcompute._http import HTTPResponse, SYNC_HTTP_CLIENT
+from chalkcompute._http import (
+    HTTPResponse,
+    HTTP_TRANSPORT_ERRORS,
+    SYNC_HTTP_CLIENT,
+    SYNC_HTTP_VERSION,
+    SyncClient,
+    SyncHTTPTransport,
+)
 from chalkcompute._naming import sanitize_dns_label
+from chalkcompute._quota_error import QuotaExceededError, _translate_quota_error
 from chalkcompute._image_build import normalize_image_volumes
 from chalkcompute._secret import SecretScope, resolve_lazy_secrets
 from chalkcompute._remote_function_tracing import (
@@ -70,6 +78,7 @@ from chalkcompute._volume import (
     Volume,
     VolumeClient,
     VolumeMount,
+    VolumeMountType,
     cleanup_owned_volumes,
     referenced_volume_mount,
 )
@@ -89,6 +98,10 @@ _GATEWAY_UNAVAILABLE_MARKERS = (
 _COLD_START_INITIAL_BACKOFF_SECONDS = 0.25
 _COLD_START_MAX_BACKOFF_SECONDS = 5.0
 _COLD_START_STATUS_CHECK_SECONDS = 10.0
+_ROUTE_READY_TIMEOUT_SECONDS = 20.0
+_ROUTE_READY_REQUEST_TIMEOUT_SECONDS = 5.0
+_ROUTE_READY_INITIAL_BACKOFF_SECONDS = 0.25
+_ROUTE_READY_MAX_BACKOFF_SECONDS = 2.0
 _FAILED_STATUSES = ("Failed", "Error", "Unhealthy")
 
 
@@ -112,6 +125,10 @@ class ScalingGroupError(Exception):
 
 class ScalingGroupBuildError(ScalingGroupError):
     """Raised when the custom image build fails."""
+
+
+class _ScalingGroupQuotaExceededError(QuotaExceededError, ScalingGroupError):
+    """A quota rejection from a scaling group deployment."""
 
 
 # ---------------------------------------------------------------------------
@@ -291,6 +308,9 @@ class ScalingGroupInfo:
     current_revision_id: str | None = None
     """Immutable revision currently selected to serve traffic."""
 
+    metadata: dict[str, str] = field(default_factory=dict)
+    """User-defined metadata from the scaling group's spec (see ``ScalingGroup``)."""
+
 
 @dataclass(frozen=True)
 class ScalingGroupRevisionInfo:
@@ -318,14 +338,26 @@ class ScalingGroup:
     Orchestrates image building, local file upload via volumes, and
     scaling-group lifecycle in a single high-level API.
 
-    ``readiness_probe`` checks each replica directly. Optional ``startup_probe``
-    checks the externally routed endpoint before deployment becomes ready, e.g.
-    ``StartupProbe.http("/health")``. Use ``protocol="grpc"`` with
-    ``StartupProbe.grpc(...)``. External startup probes are not supported with
-    ``authenticated=True``.
+    ``readiness_probe`` checks each replica. ``startup_probe`` checks the public
+    endpoint before ``deploy()`` returns.
+
+    HTTP deployments may also wait up to 20 extra seconds for the public URL.
+    If the route check times out, deployment logs a warning and returns normally.
 
     ``network_policy`` configures host egress. Omit it for the server default;
     ``NetworkPolicy()`` denies all egress. Kubernetes groups do not support it.
+
+    ``metadata`` is a ``dict[str, str]`` stored on the scaling group's spec.
+    Unlike ``tags``, it is never turned into Kubernetes labels, so values may
+    be free text or URLs. These keys list the group on the environment's Apps
+    page (``/projects/<project>/environments/<env>/apps``):
+
+    - ``chalk.ai/app-name``: display name. Required for the group to appear.
+    - ``chalk.ai/app-description``: short description shown on the tile.
+    - ``chalk.ai/app-logo``: ``https://`` or ``data:image/`` URL of the logo.
+
+    The server reserves the ``chalk.ai/`` prefix for these keys and limits the
+    map to 64 entries.
 
     Examples
     --------
@@ -375,6 +407,7 @@ class ScalingGroup:
         scale_from_zero_request_policy: ScaleFromZeroRequestPolicy | None = None,
         workflow_task_queue: str | None = None,
         tags: dict[str, str] | None = None,
+        metadata: Mapping[str, str] | None = None,
         chalk_identity: bool | ChalkIdentity = False,
         tracing: TracingPolicyConfig | None = None,
         chalk_client: Any | None = None,
@@ -469,6 +502,13 @@ class ScalingGroup:
             )
         self._workflow_task_queue = workflow_task_queue
         self._tags = dict(tags or {})
+        if metadata is not None:
+            if not isinstance(metadata, Mapping):
+                raise TypeError("metadata must be a dict[str, str]")
+            for key, value in metadata.items():
+                if not isinstance(key, str) or not isinstance(value, str):
+                    raise TypeError("metadata must be a dict[str, str]")
+        self._metadata = dict(metadata or {})
         self._chalk_identity = chalk_identity
 
         # Set after .deploy()
@@ -574,6 +614,7 @@ class ScalingGroup:
         sg._workflow_task_queue = None
         sg._scale_from_zero_request_policy = None
         sg._tags = {}
+        sg._metadata = {}
         sg._chalk_identity = False
         sg._built_image_uri = None
         sg._scaling_group_id = None
@@ -593,6 +634,9 @@ class ScalingGroup:
     ) -> ScalingGroup:
         """Build the image, upload local files, and create the scaling group.
 
+        HTTP deployments may wait up to 20 extra seconds for the public URL.
+        If the route check times out, log a warning and return normally.
+
         Parameters
         ----------
         poll_interval
@@ -610,6 +654,9 @@ class ScalingGroup:
 
         Raises
         ------
+        QuotaExceededError
+            If the server rejects the deployment because it exceeds a quota.
+            Subclass of ``ScalingGroupError``.
         ScalingGroupError
             If deployment fails or times out.
         """
@@ -750,30 +797,34 @@ class ScalingGroup:
                 scale_from_zero_request_policy=self._scale_from_zero_request_policy,
                 workflow_task_queue=self._workflow_task_queue,
             ),
+            metadata=dict(self._metadata),
         )
 
         logger.info("Deploying scaling group '%s'...", sg_name)
         progress_update(key, detail="Deploying")
         stub = self._client.stub(sg_connect.ScalingGroupManagerServiceClientSync)
         try:
-            if self._scaling_group_id is None:
-                response = self._client.call(
-                    stub.create_scaling_group,
-                    sg_pb.CreateScalingGroupRequest(spec=spec),
-                    timeout=60,
-                )
-                operation = "CreateScalingGroup"
-            else:
-                response = self._client.call(
-                    stub.update_scaling_group,
-                    sg_pb.UpdateScalingGroupRequest(
-                        scaling_group_id=self._scaling_group_id,
-                        spec=spec,
-                        update_mask=FieldMask(paths=["spec"]),
-                    ),
-                    timeout=60,
-                )
-                operation = "UpdateScalingGroup"
+            with _translate_quota_error(_ScalingGroupQuotaExceededError):
+                if self._scaling_group_id is None:
+                    response = self._client.call(
+                        stub.create_scaling_group,
+                        sg_pb.CreateScalingGroupRequest(spec=spec),
+                        timeout=60,
+                    )
+                    operation = "CreateScalingGroup"
+                else:
+                    response = self._client.call(
+                        stub.update_scaling_group,
+                        sg_pb.UpdateScalingGroupRequest(
+                            scaling_group_id=self._scaling_group_id,
+                            spec=spec,
+                            update_mask=FieldMask(paths=["spec"]),
+                        ),
+                        timeout=60,
+                    )
+                    operation = "UpdateScalingGroup"
+        except QuotaExceededError:
+            raise
         except ConnectRpcError as exc:
             operation = (
                 "UpdateScalingGroup"
@@ -803,7 +854,82 @@ class ScalingGroup:
                 require_ready_replicas=self._min_replicas > 0,
             )
 
+        if (
+            self._min_replicas > 0
+            and self._protocol != "grpc"
+            and self._startup_probe is None
+            and self._scaling_group_info.web_url is not None
+        ):
+            progress_update(key, detail="Waiting for route")
+            try:
+                self._wait_for_route()
+            except Exception as exc:
+                logger.warning(
+                    "Scaling group %s route check skipped (%s)",
+                    self._name or self._scaling_group_id,
+                    type(exc).__name__,
+                )
+
         return self
+
+    def _wait_for_route(self) -> None:
+        """Briefly retry transient HTTP gateway failures after replica readiness."""
+        deadline = time.monotonic() + _ROUTE_READY_TIMEOUT_SECONDS
+        delay = _ROUTE_READY_INITIAL_BACKOFF_SECONDS
+        last_status = "unknown"
+        with SyncHTTPTransport(
+            http_version=SYNC_HTTP_VERSION,
+            tls_include_system_certs=True,
+            follow_redirects=False,
+        ) as transport:
+            client = SyncClient(transport=transport)
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                try:
+                    ready, last_status = self._probe_route(
+                        client,
+                        min(_ROUTE_READY_REQUEST_TIMEOUT_SECONDS, remaining),
+                    )
+                    if ready:
+                        return
+                except (TimeoutError, *HTTP_TRANSPORT_ERRORS) as exc:
+                    last_status = type(exc).__name__
+
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                time.sleep(min(delay, remaining))
+                delay = min(delay * 2, _ROUTE_READY_MAX_BACKOFF_SECONDS)
+
+        logger.warning(
+            "Scaling group %s route was not ready after %.1fs (last status=%s)",
+            self._name or self._scaling_group_id,
+            _ROUTE_READY_TIMEOUT_SECONDS,
+            last_status,
+        )
+
+    def _probe_route(self, client: SyncClient, timeout: float) -> tuple[bool, str]:
+        url, headers = self._prepare_http_request("/", None)
+        with client.stream("GET", url, headers=headers, timeout=timeout) as response:
+            status = str(response.status)
+            # Accept non-503 responses without reading their body.
+            if response.status != 503:
+                return True, status
+
+            prefix = bytearray()
+            try:
+                for chunk in response.content:
+                    prefix.extend(memoryview(chunk)[: 512 - len(prefix)])
+                    if _has_gateway_unavailable_marker(prefix):
+                        return False, status
+                    if len(prefix) == 512:
+                        break
+            except (TimeoutError, *HTTP_TRANSPORT_ERRORS):
+                # An inconclusive application response must not hold up deployment.
+                return True, status
+            return True, status
 
     def revisions(
         self,
@@ -998,23 +1124,7 @@ class ScalingGroup:
         ScalingGroupError
             If the scaling group has no ``web_url`` yet.
         """
-        if self._scaling_group_info is None or self._scaling_group_info.web_url is None:
-            raise ScalingGroupError(
-                "Scaling group has no web_url. Call .deploy() first or .refresh() to update."
-            )
-        url = f"{self._scaling_group_info.web_url}{path}"
-        request_headers = dict(headers) if headers is not None else None
-        has_authorization = any(
-            key.lower() == "authorization" for key in request_headers or {}
-        )
-        if self._authenticated and not has_authorization:
-            self._client._ensure_auth()
-            if not self._client._access_token:
-                raise ScalingGroupError("Unable to authenticate scaling-group request.")
-            request_headers = {
-                **(request_headers or {}),
-                "Authorization": f"Bearer {self._client._access_token}",
-            }
+        url, request_headers = self._prepare_http_request(path, headers)
         content = data if data is not None else json
         deadline = time.monotonic() + cold_start_timeout
         next_status_check = time.monotonic() + _COLD_START_STATUS_CHECK_SECONDS
@@ -1044,6 +1154,27 @@ class ScalingGroup:
             )
             time.sleep(retry_delay)
             delay = min(delay * 2, _COLD_START_MAX_BACKOFF_SECONDS)
+
+    def _prepare_http_request(
+        self, path: str, headers: dict[str, str] | None
+    ) -> tuple[str, dict[str, str] | None]:
+        if self._scaling_group_info is None or self._scaling_group_info.web_url is None:
+            raise ScalingGroupError(
+                "Scaling group has no web_url. Call .deploy() first or .refresh() to update."
+            )
+        request_headers = dict(headers) if headers is not None else None
+        has_authorization = any(
+            key.lower() == "authorization" for key in request_headers or {}
+        )
+        if self._authenticated and not has_authorization:
+            self._client._ensure_auth()
+            if not self._client._access_token:
+                raise ScalingGroupError("Unable to authenticate scaling-group request.")
+            request_headers = {
+                **(request_headers or {}),
+                "Authorization": f"Bearer {self._client._access_token}",
+            }
+        return f"{self._scaling_group_info.web_url}{path}", request_headers
 
     def _has_failed(self) -> bool:
         try:
@@ -1167,7 +1298,10 @@ class ScalingGroup:
                 if container_spec is None:
                     continue
                 for volume in container_spec.volumes:
-                    if volume.name.startswith(f"{_OWNED_VOLUME_PREFIX}-"):
+                    if volume.type in (
+                        "",
+                        VolumeMountType.CHALKFS.value,
+                    ) and volume.name.startswith(f"{_OWNED_VOLUME_PREFIX}-"):
                         result[volume.name] = VolumeMount(
                             name=volume.name,
                             mount_path=volume.mount_path,
@@ -1264,6 +1398,7 @@ def _parse_scaling_group_response(data: sg_pb.ScalingGroupResponse) -> ScalingGr
         ready_replicas=data.ready_replicas,
         available_replicas=data.available_replicas,
         current_revision_id=data.revision_id or None,
+        metadata=dict(data.spec.metadata) if data.spec is not None else {},
     )
 
 
@@ -1294,7 +1429,11 @@ def _scaling_group_response_is_authenticated(data: sg_pb.ScalingGroupResponse) -
 def _is_gateway_unavailable(response: HTTPResponse[bytes]) -> bool:
     if response.status != 503:
         return False
-    body = bytes(response.content[:512]).lower()
+    return _has_gateway_unavailable_marker(response.content)
+
+
+def _has_gateway_unavailable_marker(body: bytes | bytearray) -> bool:
+    body = body[:512].lower()
     return any(marker in body for marker in _GATEWAY_UNAVAILABLE_MARKERS)
 
 

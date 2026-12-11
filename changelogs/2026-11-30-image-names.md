@@ -1,0 +1,3 @@
+- Add environment-local image names with default latest tags, atomic multi-reference publication, pinned lookup, and tag/name removal that preserves images and checks explicit mappings for concurrent changes.
+- Support build(publish_as=[...]) and explicit materialize=True while preserving ordinary plain-base build shortcuts and volume behavior; publish errors explain when materialization is required.
+- Add Image.notebook() for the server-selected notebook runtime and reject notebook recipes in function/class deployments.

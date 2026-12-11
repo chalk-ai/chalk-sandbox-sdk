@@ -204,6 +204,55 @@ def test_main_happy_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Non
     fake_func.assert_called_once()
 
 
+def test_main_gives_an_experiments_function_its_context(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from protobuf.wkt import Struct
+
+    import chalkcompute
+
+    monkeypatch.setenv("CHALK_TRAINING_RUN_ID", "abcdef12-0000-0000-0000-000000000000")
+    monkeypatch.setenv("CHALK_TRAINING_MODULE", "my_mod.train")
+    monkeypatch.setenv("CHALK_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("CHALK_CHECKPOINT_DIR", str(tmp_path / "ckpt"))
+    monkeypatch.setenv("CHALK_DATASET_REVISION_ID", "")
+    # The entrypoint writes this itself; registering it here restores it afterwards.
+    monkeypatch.setenv("CHALK_EXPERIMENT_CONTEXT", "")
+
+    experiment = {
+        "experiment_id": "exp-1",
+        "evaluation_id": "eval-1",
+        "base_model": "Qwen/Qwen3-4B-Instruct-2507",
+        "adapter_out": "adapter-exp-1-1",
+        "adapter_dir": "/chalk/adapters",
+        "policy_server_url": "http://policy.internal:8000",
+        "policy_adapter_dir": "/chalk/adapters",
+    }
+    mock_client = MagicMock()
+    mock_client.call.return_value = tr_pb.GetTrainingRunResponse(
+        training_run=tr_pb.TrainingRun(
+            id="abcdef12-0000-0000-0000-000000000000",
+            config=Struct.from_python({"lr": 0.01, "experiment": experiment}),
+        ),
+    )
+    seen: list[str] = []
+
+    def train(df: object, config: object) -> None:
+        seen.append(chalkcompute.experiment_context().adapter_name)
+
+    with (
+        patch(
+            "chalkcompute._training_entrypoint.ConnectClient", return_value=mock_client
+        ),
+        patch(
+            "chalkcompute._training_entrypoint._discover_function", return_value=train
+        ),
+    ):
+        main()
+
+    assert seen == ["adapter-exp-1-1"]
+
+
 def test_main_function_error(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     from protobuf.wkt import Struct
 
@@ -399,13 +448,68 @@ def test_retry_increments_counter_on_failure(
     assert tr_pb.TrainingRunStatus.FAILED not in statuses
 
 
-def test_retry_exhausted(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_last_retry_runs_the_function(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from protobuf.wkt import Struct
+
+    # One attempt has started, so max_retries=1 still allows this restart.
     monkeypatch.setenv("CHALK_TRAINING_RUN_ID", "abcdef12-0000-0000-0000-000000000000")
     monkeypatch.setenv("CHALK_TRAINING_MODULE", "my_mod.train")
     monkeypatch.setenv("CHALK_DATA_DIR", str(tmp_path))
     ckpt_dir = tmp_path / "ckpt"
     ckpt_dir.mkdir()
     (ckpt_dir / ".retry_count_abcdef12-0000-0000-0000-000000000000").write_text("1")
+    monkeypatch.setenv("CHALK_CHECKPOINT_DIR", str(ckpt_dir))
+    monkeypatch.setenv("CHALK_DATASET_REVISION_ID", "")
+    monkeypatch.setenv("CHALK_MAX_RETRIES", "1")
+    monkeypatch.setenv("CHALK_TRAINING_RUN_NAME", "my-run")
+
+    mock_run = tr_pb.TrainingRun(
+        id="abcdef12-0000-0000-0000-000000000000",
+        config=Struct.from_python({}),
+    )
+    mock_client = MagicMock()
+    mock_client.call.return_value = tr_pb.GetTrainingRunResponse(
+        training_run=mock_run,
+    )
+    fake_func = MagicMock(side_effect=ValueError("crash again"))
+    mock_commit = MagicMock()
+
+    with (
+        patch(
+            "chalkcompute._training_entrypoint.ConnectClient", return_value=mock_client
+        ),
+        patch(
+            "chalkcompute._training_entrypoint._discover_function",
+            return_value=fake_func,
+        ),
+        patch("chalkcompute._training_entrypoint._commit_retry_count", mock_commit),
+        pytest.raises(SystemExit, match="1"),
+    ):
+        main()
+
+    fake_func.assert_called_once()
+    mock_commit.assert_called_once_with(
+        "training-ckpt-my-run", ".retry_count_abcdef12-0000-0000-0000-000000000000", 2
+    )
+    update_calls = [
+        c
+        for c in mock_client.call.call_args_list
+        if len(c[0]) >= 2 and isinstance(c[0][1], tr_pb.UpdateTrainingRunRequest)
+    ]
+    assert update_calls[-1][0][1].update.status == tr_pb.TrainingRunStatus.FAILED
+    assert "crash again" in update_calls[-1][0][1].update.error_message
+
+
+def test_retry_exhausted(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    # The first attempt and the one retry both started; a crash in the retry restarts here.
+    monkeypatch.setenv("CHALK_TRAINING_RUN_ID", "abcdef12-0000-0000-0000-000000000000")
+    monkeypatch.setenv("CHALK_TRAINING_MODULE", "my_mod.train")
+    monkeypatch.setenv("CHALK_DATA_DIR", str(tmp_path))
+    ckpt_dir = tmp_path / "ckpt"
+    ckpt_dir.mkdir()
+    (ckpt_dir / ".retry_count_abcdef12-0000-0000-0000-000000000000").write_text("2")
     monkeypatch.setenv("CHALK_CHECKPOINT_DIR", str(ckpt_dir))
     monkeypatch.setenv("CHALK_DATASET_REVISION_ID", "")
     monkeypatch.setenv("CHALK_MAX_RETRIES", "1")

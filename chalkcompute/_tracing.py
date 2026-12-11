@@ -13,12 +13,20 @@ import contextlib
 import functools
 import importlib
 import inspect
+import logging
 import os
+import threading
 import weakref
 from collections.abc import Callable, Generator
 from typing import Any, NamedTuple, TypeVar, cast, overload
 
 F = TypeVar("F", bound=Callable[..., Any])
+
+_logger = logging.getLogger(__name__)
+_SESSION_FLUSH_TIMEOUT_MILLIS = 30000
+# Bounds the final metric push at exit. Session teardown never pushes metrics: the counters are
+# cumulative and pushed every second, and a flush there could wait on a stalled background push.
+_METRICS_SHUTDOWN_TIMEOUT_MILLIS = 1000
 
 _TRACER_NAME = "chalkcompute"
 _DEFAULT_PUBLIC_SPAN_NAME = "chalkcompute.span"
@@ -72,11 +80,18 @@ Read when the blob parses as a UTF-8 JSON object, from
 rows belong to different conversations has to use.
 """
 
+CALL_ID_ATTRIBUTE = "chalk.call.id"
+CALL_SPAN_COUNT_ATTRIBUTE = "chalk.call.expected_span_count"
+_SESSION_COUNTER_KEY = "chalkcompute.session_span_counter"
+
 SESSION_ROOT_SPAN_NAME = "chalkcompute.session"
 """Name of the root span :func:`enter_session` opens for a session's own trace."""
 
 _initialized = False
 _provider: Any | None = None
+# The meter provider for the SDK self-metrics of the tracer provider this module built; None
+# for an adopted provider, an SDK older than 1.45.0, or when the switch is off.
+_meter_provider: Any | None = None
 _user_tracing_configured = False
 _ambient_context_adopted = False
 _tracer: Any | None = None
@@ -132,12 +147,54 @@ def _has_tracing_intent() -> bool:
     return _provider is not None or _user_tracing_configured or _is_enabled()
 
 
+class _SessionSpanCounter:
+    """Count sampled spans started with this call context before teardown."""
+
+    def __init__(self, call_id: str) -> None:
+        super().__init__()
+        self.call_id = call_id
+        self._span_ids: set[tuple[int, int]] = set()
+        self._closed = False
+        self._late_warning_emitted = False
+        self._lock = threading.Lock()
+
+    def record(self, span: Any) -> None:
+        context = span.get_span_context()
+        if not context.trace_flags.sampled:
+            return
+        span.set_attribute(CALL_ID_ATTRIBUTE, self.call_id)
+        with self._lock:
+            if self._closed:
+                if not self._late_warning_emitted:
+                    self._late_warning_emitted = True
+                    _logger.warning(
+                        "Call %s started spans after teardown; its completion count is no longer final",
+                        self.call_id,
+                    )
+            else:
+                # Concurrent processor installation can register this callback twice.
+                self._span_ids.add((context.trace_id, context.span_id))
+
+    def close(self) -> int:
+        with self._lock:
+            self._closed = True
+            return 1 + len(self._span_ids)
+
+
+def current_call_id() -> str | None:
+    """The local call to exclude when a scorer reads its own session."""
+    context_api = _get_context_api()
+    counter = context_api.get_value(_SESSION_COUNTER_KEY) if context_api else None
+    return counter.call_id if isinstance(counter, _SessionSpanCounter) else None
+
+
 def _session_processor_class() -> Any:
     """Build the session-stamping processor class, lazily.
 
     Defined inside a function because it subclasses an optional dependency.
     """
     import opentelemetry.baggage as baggage_api
+    from opentelemetry import context as context_api
     from opentelemetry.sdk.trace import SpanProcessor
 
     class _SessionIdSpanProcessor(SpanProcessor):
@@ -163,6 +220,15 @@ def _session_processor_class() -> Any:
             )
             if session_id:
                 span.set_attribute(SESSION_ID_ATTRIBUTE, str(session_id))
+            counter = context_api.get_value(
+                _SESSION_COUNTER_KEY, context=parent_context
+            )
+            if isinstance(counter, _SessionSpanCounter):
+                counter.record(span)
+
+        def force_flush(self, timeout_millis: int = 30000) -> bool:
+            # This processor buffers nothing and must not veto exporter flushes.
+            return True
 
     return _SessionIdSpanProcessor
 
@@ -200,6 +266,7 @@ class _SessionScope(NamedTuple):
 
     context: object
     span: Any | None
+    counter: _SessionSpanCounter | None
 
 
 def _open_session_trace(
@@ -222,14 +289,30 @@ def _open_session_trace(
 
     Returns ``(span, context)`` — the opened span, and a context with it current.
     """
+    from opentelemetry import context as context_api
+
     enclosing = trace_api.get_current_span(context).get_span_context()
     links = []
     if enclosing.is_valid:
         links.append(trace_api.Link(enclosing, {"chalk.link.kind": "enclosing_call"}))
         # A span only starts a new trace when its context names no valid parent.
         context = trace_api.set_span_in_context(trace_api.INVALID_SPAN, context)
+    # A nested, different session owns its spans rather than incrementing its parent's count.
+    context = context_api.set_value(_SESSION_COUNTER_KEY, None, context=context)
     span = get_tracer().start_span(SESSION_ROOT_SPAN_NAME, context=context, links=links)
     span.set_attribute(SESSION_ID_ATTRIBUTE, session_id)
+    span_context = span.get_span_context()
+    if (
+        _install_session_processor(trace_api.get_tracer_provider())
+        and span.is_recording()
+        and span_context.trace_flags.sampled
+    ):
+        call_id = f"{span_context.trace_id:032x}/{span_context.span_id:016x}"
+        # Trace IDs also include remote spans; this marker identifies the local counter.
+        span.set_attribute(CALL_ID_ATTRIBUTE, call_id)
+        context = context_api.set_value(
+            _SESSION_COUNTER_KEY, _SessionSpanCounter(call_id), context=context
+        )
     return span, trace_api.set_span_in_context(span, context)
 
 
@@ -271,7 +354,11 @@ def enter_session(session_id: str) -> object | None:
     span = None
     if trace_api is not None and not already_in_session:
         span, context = _open_session_trace(trace_api, context, session_id)
-    return _SessionScope(otel_context.attach(context), span)
+    return _SessionScope(
+        otel_context.attach(context),
+        span,
+        otel_context.get_value(_SESSION_COUNTER_KEY, context=context),
+    )
 
 
 def exit_session(token: object) -> None:
@@ -285,7 +372,11 @@ def exit_session(token: object) -> None:
     if otel_context is not None:
         otel_context.detach(context)
     if span is not None:
+        if isinstance(token, _SessionScope) and token.counter is not None:
+            # Count starts, including unfinished children, so root arrival cannot hide a slow child.
+            span.set_attribute(CALL_SPAN_COUNT_ATTRIBUTE, token.counter.close())
         span.end()
+        flush_session_tracing()
 
 
 def current_session_id() -> str | None:
@@ -295,6 +386,38 @@ def current_session_id() -> str | None:
         return None
     value = baggage_api.get_baggage(SESSION_ID_ATTRIBUTE)
     return None if value is None else str(value)
+
+
+def flush_session_tracing() -> None:
+    """Flush ended spans through the installed provider, without changing call outcomes.
+
+    The provider is process-wide, so this may also flush concurrent calls' ended spans.
+    Exporter completion does not acknowledge queryability in the downstream trace store.
+    """
+    trace_api = _get_trace_api()
+    if trace_api is None:
+        return
+    provider = _installed_provider(trace_api)
+    if provider is None:
+        return
+    try:
+        force_flush = getattr(provider, "force_flush", None)
+        if force_flush is None or not force_flush(_SESSION_FLUSH_TIMEOUT_MILLIS):
+            _logger.warning(
+                "OpenTelemetry did not flush session telemetry within the teardown deadline"
+            )
+    except Exception:
+        # Teardown also runs while unwinding user exceptions; telemetry must not mask them.
+        _logger.warning(
+            "Failed to flush session telemetry at call teardown", exc_info=True
+        )
+
+
+def _shutdown_sdk_metrics(meter_provider: Any) -> None:
+    try:
+        meter_provider.shutdown(timeout_millis=_METRICS_SHUTDOWN_TIMEOUT_MILLIS)
+    except Exception:
+        _logger.debug("Failed to shut down SDK self-metrics", exc_info=True)
 
 
 def _installed_provider(trace_api: Any) -> Any | None:
@@ -320,7 +443,7 @@ def _default_sample_rate() -> float | None:
 
 
 def _install_tracer_provider(sample_rate: float | None) -> None:
-    global _provider, _tracer
+    global _provider, _meter_provider, _tracer
     if _provider is not None:
         return
 
@@ -339,34 +462,77 @@ def _install_tracer_provider(sample_rate: float | None) -> None:
         _tracer = None
         return
 
-    from opentelemetry.sdk.resources import Resource
-    from opentelemetry.sdk.trace import TracerProvider
-    from opentelemetry.sdk.trace.sampling import ParentBased, TraceIdRatioBased
-
-    resource_attributes = {"service.name": "chalkcompute"}
-    if environment_id := os.environ.get("CHALK_ENVIRONMENT_ID"):
-        resource_attributes["chalk.environment_id"] = environment_id
-    resource = Resource.create(resource_attributes)
-    # ``sampler=None`` makes the SDK read the OTEL_TRACES_SAMPLER environment;
-    # see ``_default_sample_rate``.
-    sampler = (
-        None if sample_rate is None else ParentBased(TraceIdRatioBased(sample_rate))
-    )
-    provider = TracerProvider(resource=resource, sampler=sampler)
-
-    if _is_enabled():
-        from chalkcompute._telemetry_export import create_span_exporter
-        from opentelemetry.sdk.trace.export import BatchSpanProcessor
-
-        provider.add_span_processor(BatchSpanProcessor(create_span_exporter()))
+    provider, meter_provider = _build_tracer_provider(sample_rate)
 
     # Before set_tracer_provider, so no span can start unstamped.
     _install_session_processor(provider)
 
     trace_api.set_tracer_provider(provider)
     _provider = provider
+    _meter_provider = meter_provider
     _tracer = None
+    if meter_provider is not None:
+        # atexit runs handlers in reverse: the tracer provider shuts down first, so the final
+        # metric push includes its last export.
+        atexit.register(_shutdown_sdk_metrics, meter_provider)
     atexit.register(provider.shutdown)
+
+
+def _build_tracer_provider(sample_rate: float | None) -> tuple[Any, Any | None]:
+    """The tracer provider chalkcompute installs, and the meter provider for its self-metrics.
+
+    The meter provider exists only when the process exports SDK self-metrics; it is passed to
+    the provider, processor and exporter explicitly and never installed globally, and the
+    resource is marked so Chalk counts this process's spans against those metrics.
+    """
+    from opentelemetry.sdk.resources import Resource
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.sampling import ParentBased, TraceIdRatioBased
+
+    from chalkcompute import _sdk_metrics
+
+    from chalkcompute._telemetry_export import span_metric_destination
+
+    exporting = _is_enabled()
+    resource_attributes = {"service.name": "chalkcompute"}
+    if environment_id := os.environ.get("CHALK_ENVIRONMENT_ID"):
+        resource_attributes["chalk.environment_id"] = environment_id
+    resource = Resource.create(resource_attributes)
+    meter_provider = None
+    # Unmarked when the spans' destination has no known metrics endpoint: the counts must
+    # reach the same collector as the spans they describe.
+    destination = span_metric_destination() if exporting else None
+    if destination is not None and _sdk_metrics.sdk_metrics_enabled():
+        marked = resource.merge(
+            Resource({_sdk_metrics.SDK_METRICS_RESOURCE_ATTRIBUTE: "true"})
+        )
+        try:
+            meter_provider = _sdk_metrics.create_meter_provider(marked, destination)
+            resource = marked
+        except Exception:
+            # Self-metrics are diagnostic: tracing proceeds unmarked if they can't be set up.
+            _logger.debug(
+                "Failed to set up OpenTelemetry SDK self-metrics", exc_info=True
+            )
+    # Older SDKs don't accept ``meter_provider``.
+    metrics = {} if meter_provider is None else {"meter_provider": meter_provider}
+    # ``sampler=None`` makes the SDK read the OTEL_TRACES_SAMPLER environment;
+    # see ``_default_sample_rate``.
+    sampler = (
+        None if sample_rate is None else ParentBased(TraceIdRatioBased(sample_rate))
+    )
+    provider = TracerProvider(resource=resource, sampler=sampler, **metrics)
+
+    if exporting:
+        from chalkcompute._telemetry_export import create_span_exporter
+        from opentelemetry.sdk.trace.export import BatchSpanProcessor
+
+        provider.add_span_processor(
+            BatchSpanProcessor(
+                create_span_exporter(meter_provider=meter_provider), **metrics
+            )
+        )
+    return provider, meter_provider
 
 
 def _configure_tracing(*, sample_rate: float | None = 1.0) -> None:

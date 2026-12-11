@@ -17,6 +17,9 @@ class _RecordingClient:
         self.calls.append(("trigger_workflow", args, kwargs))
         return "triggered"
 
+    def cancel_workflow(self, *args: Any, **kwargs: Any) -> None:
+        self.calls.append(("cancel_workflow", args, kwargs))
+
 
 @pytest.fixture
 def client(monkeypatch: pytest.MonkeyPatch) -> _RecordingClient:
@@ -36,3 +39,25 @@ def test_trigger_workflow_delegates_to_chalk_client(client: _RecordingClient) ->
         ("trigger_workflow", ("my_workflow", None), {"workflow_id": None, "wait": True})
     ]
     assert client.environments == [None]
+
+
+def test_cancel_workflow_delegates_to_chalk_client(client: _RecordingClient) -> None:
+    cc.cancel_workflow("order-42", reason="Order withdrawn", environment="staging")
+    assert client.calls == [
+        (
+            "cancel_workflow",
+            ("order-42",),
+            {"run_id": None, "reason": "Order withdrawn"},
+        )
+    ]
+    assert client.environments == ["staging"]
+
+
+def test_cancel_workflow_explains_an_old_chalkpy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        _workflow, "chalk_client_from_env", lambda *, environment=None: object()
+    )
+    with pytest.raises(cc.WorkflowError, match="newer chalkpy"):
+        cc.cancel_workflow("order-42")

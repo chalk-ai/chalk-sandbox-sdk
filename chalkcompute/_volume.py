@@ -25,9 +25,10 @@ import uuid
 import weakref
 from collections.abc import Callable, Generator, Iterable, Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import KW_ONLY, dataclass
+from enum import Enum
 from pathlib import Path, PurePosixPath
-from typing import Any, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn, TypeAlias
 
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError as ConnectRpcError
@@ -41,12 +42,12 @@ from chalkcompute._gen.chalk.volume.v2 import volume_pb as pb_v2
 from chalkcompute._http import HTTP_TRANSPORT_ERRORS, SYNC_HTTP_CLIENT
 from chalkcompute._image import Image
 from chalkcompute._tracing import traced
+from chalkcompute._volume_commit import _PreparedVolumeCommit
+
+if TYPE_CHECKING:
+    from chalkcompute._native import PreparedFiles
 
 logger = logging.getLogger(__name__)
-
-#: Mount type stamped into container/sandbox specs for every Chalk volume.
-MOUNT_TYPE = "versioned_chalkfs"
-
 
 # ---------------------------------------------------------------------------
 # Exceptions
@@ -102,6 +103,8 @@ class ForkInfo:
     """Metadata for a volume fork.
 
     A fork is an independent version lineage created by :meth:`Volume.fork`.
+    ``sequence_number`` is the server-reported ref sequence, which can differ
+    from ``version_id``. ``None`` means the metadata source did not provide it.
     """
 
     name: str
@@ -109,6 +112,15 @@ class ForkInfo:
     commit_id: str | None = None
     updated_at: datetime.datetime | None = None
     parent_version_id: int | None = None
+    sequence_number: int | None = None
+
+
+class VolumeMountType(Enum):
+    """Storage backing a volume mount."""
+
+    CHALKFS = "versioned_chalkfs"
+    EMPTY_DIR = "empty_dir"
+    SHARED_MEMORY = "shared_memory"
 
 
 @dataclass(frozen=True)
@@ -125,14 +137,25 @@ class VolumeMount:
         Optional immutable version to mount.
     ref_name
         Optional mutable fork to mount.
+    type
+        Mount type: ``VolumeMountType.CHALKFS`` (default), ``EMPTY_DIR``, or
+        ``SHARED_MEMORY`` (memory-backed).
+    size_limit
+        Optional empty-dir or shared-memory size, such as ``10Gi``.
+        Omit for the platform default.
     """
 
     name: str
     mount_path: str
     version_id: int | None = None
     ref_name: str | None = None
+    _: KW_ONLY
+    type: VolumeMountType = VolumeMountType.CHALKFS
+    size_limit: str | None = None
 
     def __post_init__(self) -> None:
+        if not isinstance(self.type, VolumeMountType):
+            raise TypeError("type must be a VolumeMountType")
         if self.ref_name == "":
             raise ValueError("ref_name must not be empty")
         if self.version_id is not None and self.ref_name is not None:
@@ -143,8 +166,10 @@ class VolumeMount:
         spec: dict[str, str | int] = {
             "name": self.name,
             "mountPath": self.mount_path,
-            "type": MOUNT_TYPE,
+            "type": self.type.value,
         }
+        if self.size_limit is not None:
+            spec["sizeLimit"] = self.size_limit
         if self.version_id is not None:
             spec["versionId"] = self.version_id
         if self.ref_name is not None:
@@ -206,14 +231,6 @@ def _read_file_from_signed_uri(signed_download_uri: str) -> bytes:
     return response.content
 
 
-_CHUNK_SIZE_BYTES: int = 8 * 1024 * 1024
-_MAX_PACK_BYTES: int = 64 * 1024 * 1024
-_COMMIT_MAX_REBASE_RETRIES: int = 3
-_TRANSFER_MAX_WORKERS: int = 32
-_FILE_CONCURRENCY: int = _TRANSFER_MAX_WORKERS
-_CHUNK_CONCURRENCY: int = _TRANSFER_MAX_WORKERS
-_CHUNK_MAX_RETRIES: int = 3
-_RATE_LIMIT_MAX_RETRIES: int = 8
 _BATCH_MAX_FILES: int = 200
 _DATASET_INGEST_MAX_FILES: int = 500
 _DATASET_INGEST_MAX_BYTES: int = 4 * 1024 * 1024 * 1024
@@ -232,17 +249,41 @@ def _dataset_output_path(object_path: str, dest_prefix: str = "") -> str:
     return "/".join([*prefix_parts, *relative_parts])
 
 
-def _default_upload_config() -> dict[str, int]:
-    return {
-        "chunk_size": _CHUNK_SIZE_BYTES,
-        "max_pack_bytes": _MAX_PACK_BYTES,
-        "file_concurrency": _FILE_CONCURRENCY,
-        "chunk_concurrency": _CHUNK_CONCURRENCY,
-        "batch_size": _BATCH_MAX_FILES,
-        "max_chunk_retries": _CHUNK_MAX_RETRIES,
-        "max_rate_limit_retries": _RATE_LIMIT_MAX_RETRIES,
-        "max_commit_retries": _COMMIT_MAX_REBASE_RETRIES,
-    }
+_UploadEntry: TypeAlias = tuple[str, bytes | Path] | tuple[str, Path, dict[str, int]]
+
+
+def _local_upload_entry(
+    path: str, local_path: str | Path, mode: int | None
+) -> _UploadEntry:
+    if mode is None:
+        return path, Path(local_path)
+    return path, Path(local_path), {"mode": mode}
+
+
+def _prepare_source_files(image: Image) -> builtins.list[tuple[str, PreparedFiles]]:
+    """Prepare local sources once for manifests and uploads."""
+    groups = image.lazy_local_files_grouped_for_volume_mounts()
+    if not groups:
+        return []
+    if _native is None:
+        raise ImportError(
+            "Source preparation requires the native chalkcompute extension"
+        )
+    prepared = []
+    for mount_path, files in groups.items():
+        source = [
+            _local_upload_entry(
+                os.path.relpath(file.dest, mount_path).replace(os.sep, "/"),
+                file.src,
+                file.mode,
+            )
+            for file in files
+        ]
+        try:
+            prepared.append((mount_path, _native.prepare_files(source, "main")))
+        except _native_error_types() as exc:
+            _raise_volume_error(exc, mount_path)
+    return prepared
 
 
 _native: Any | None
@@ -278,6 +319,10 @@ class VersionInfo:
         Ref this version was committed on, if known.
     commit_id
         Client-supplied commit identifier that produced this version.
+    sequence_number
+        Server-reported commit sequence for this ref. This may differ from
+        the snapshot identifier. ``None`` means the metadata source did not
+        provide it; zero is a valid sequence.
     """
 
     id: int
@@ -285,6 +330,7 @@ class VersionInfo:
     created_at: datetime.datetime | None = None
     ref: str | None = None
     commit_id: str | None = None
+    sequence_number: int | None = None
 
     @property
     def version_id(self) -> int:
@@ -712,7 +758,6 @@ class Volume:
         status = self._client._remove_files(
             self._name,
             [(path, False)],
-            max_commit_retries=_COMMIT_MAX_REBASE_RETRIES,
             ref_name=self._selector_ref(),
         )
         self._update_version_from_statuses([status])
@@ -956,9 +1001,7 @@ class Volume:
             status = self._client._inner.commit_staged(
                 self._name,
                 staged,
-                None,
-                _COMMIT_MAX_REBASE_RETRIES,
-                self._selector_ref(),
+                ref_name=self._selector_ref(),
             )
         except _native_error_types() as exc:
             _raise_volume_error(exc, self._name)
@@ -1182,6 +1225,67 @@ class Volume:
             self._name,
             Path(local_dir),
             version_id=self._read_version_id(),
+        )
+
+    def _prepare_commit(
+        self,
+        files: Sequence[tuple[str, bytes | Path]],
+        *,
+        commit_id: str,
+        expected_sequence: int,
+    ) -> _PreparedVolumeCommit:
+        """Stage one frozen request without publishing (private groundwork).
+
+        The expected sequence must come from an observed ref. Staging may upload
+        unreferenced objects, but never creates a volume or changes its ref.
+        There is no verified submission API until the server persists and
+        returns proof of the full request associated with a commit ID.
+        """
+        self._ensure_mutable()
+        self._raise_if_closed()
+        self._client._raise_if_closed()
+        if not commit_id or not isinstance(commit_id, str):
+            raise ValueError("commit_id must be a nonempty string")
+        if type(expected_sequence) is not int or not 0 <= expected_sequence < 2**64:
+            raise ValueError("expected_sequence must be an unsigned 64-bit integer")
+        if not files or len(files) > _BATCH_MAX_FILES:
+            raise ValueError("Prepared commit requires one bounded nonempty file batch")
+        environment_id = self._client._connect._env_id
+        if not environment_id or not self._client._chalk_server:
+            raise VolumeError(
+                "Prepared commit requires authenticated environment identity"
+            )
+        ref = self._selector_ref() or "main"
+        # Bypass the create-if-missing behavior of _fetch_info, even for a new
+        # default Volume handle. Freeze the server's stable volume identity.
+        response = self._client._get_volume(self._name, ref_name=ref)
+        if response.volume is None or not response.volume.volume_id:
+            raise VolumeError("GetVolume returned no stable volume identity")
+        if response.volume.name != self._name:
+            raise VolumeError("GetVolume returned a different volume name")
+        try:
+            staged = self._client._inner.stage(self._name, builtins.list(files))
+            serialized = self._client._inner.staged_intent(self._name, staged, ref)
+        except _native_error_types() as exc:
+            _raise_volume_error(exc, self._name)
+        intent = pb_v2.CommitIntent.from_binary(bytes(serialized))
+        if intent.volume is None or intent.volume.name != self._name:
+            raise VolumeError("Staged intent changed volume identity")
+        if intent.volume.volume_id not in ("", response.volume.volume_id):
+            raise VolumeError("Staged intent changed stable volume identity")
+        if intent.ref != ref:
+            raise VolumeError("Staged intent changed ref")
+        if intent.has_field("base_version_id") or intent.has_field(
+            "base_sequence_number"
+        ):
+            raise VolumeError("Staged intent unexpectedly captured a base")
+        intent.volume.volume_id = response.volume.volume_id
+        intent.commit_id = commit_id
+        intent.base_sequence_number = expected_sequence
+        return _PreparedVolumeCommit(
+            server=self._client._chalk_server,
+            environment_id=environment_id,
+            intent_bytes=intent.to_binary(),
         )
 
     def _commit_files(self, files: list[tuple[str, bytes]]) -> VersionInfo:
@@ -1497,7 +1601,8 @@ class VolumeClient:
         """Upload an image's lazy local files into volumes.
 
         Creates one volume per destination directory and commits files in
-        batches. Returned mounts follow the default mutable ref.
+        batches. Returned mounts are pinned to the uploaded version, so
+        writes under them are discarded with the mount.
 
         Parameters
         ----------
@@ -1524,8 +1629,14 @@ class VolumeClient:
                 created.append(vol)
                 with vol.batch_upload() as batch:
                     for lf in files:
-                        batch.put_file(os.path.relpath(lf.dest, dest_dir), lf.src)
-                volumes.append(VolumeMount(name=vol.name, mount_path=dest_dir))
+                        batch.put_file(
+                            os.path.relpath(lf.dest, dest_dir), lf.src, mode=lf.mode
+                        )
+                volumes.append(
+                    VolumeMount(
+                        name=vol.name, mount_path=dest_dir, version_id=vol.version.id
+                    )
+                )
         except BaseException:
             for vol in reversed(created):
                 try:
@@ -1592,16 +1703,13 @@ class VolumeClient:
                 else self.create(name, volume_type="source_code")
             )
             source = [
-                (os.path.relpath(lf.dest, dest_dir), Path(lf.src)) for lf in files
+                _local_upload_entry(os.path.relpath(lf.dest, dest_dir), lf.src, lf.mode)
+                for lf in files
             ]
             self._raise_if_closed()
             removes = [("/", True)] if existed else []
             try:
-                staged = self._inner.stage(
-                    vol.name,
-                    source,
-                    _default_upload_config(),
-                )
+                staged = self._inner.stage(vol.name, source)
                 intent_bytes = self._inner.staged_intent(
                     vol.name,
                     staged,
@@ -1615,6 +1723,58 @@ class VolumeClient:
             volumes.append(VolumeMount(name=vol.name, mount_path=dest_dir))
         return volumes, intents
 
+    def _stage_source_inputs(
+        self, volume: str, groups: dict[PreparedFiles, builtins.list[str]]
+    ) -> pb_v2.CommitIntent:
+        """Stage requested content using its prepared identity."""
+        self._raise_if_closed()
+        staged = None
+        try:
+            for prepared, digests in groups.items():
+                batch = self._inner.stage_prepared_files(
+                    volume, prepared.select_by_digest(digests)
+                )
+                if staged is None:
+                    staged = batch
+                else:
+                    staged.extend(batch)
+            if staged is None:
+                raise ValueError("source upload requires at least one file")
+            return pb_v2.CommitIntent.from_binary(
+                bytes(
+                    self._inner.staged_intent(volume, staged, "main", [], "source_code")
+                )
+            )
+        except _native_error_types() as exc:
+            _raise_volume_error(exc, volume)
+
+    def _resolve_prepared(
+        self,
+        name: str,
+        prepared: PreparedFiles,
+        *,
+        timeout: float,
+        poll_interval: float,
+    ) -> int:
+        """Upload missing objects and commit the tree under its commit ID."""
+        self._raise_if_closed()
+        try:
+            version = self._inner.resolve_prepared_files(
+                name,
+                "source_code",
+                prepared,
+                {
+                    "timeout_ms": max(1, int(timeout * 1_000)),
+                    "poll_interval_ms": max(1, int(poll_interval * 1_000)),
+                },
+            )
+        except _native_error_types() as exc:
+            _raise_volume_error(exc, name)
+        version_id = version.get("version_id")
+        if not isinstance(version_id, int):
+            raise VolumeError("Source file resolution returned no version")
+        return version_id
+
     @traced("chalkcompute.volume.resolve_lazy_files")
     def _resolve_lazy_files(
         self,
@@ -1627,48 +1787,26 @@ class VolumeClient:
         """Resolve lazy local files to immutable source volume mounts."""
         from chalkcompute._naming import sanitize_dns_label
 
+        self._raise_if_closed()
+        deadline = time.monotonic() + timeout
         try:
-            groups = image.lazy_local_files_grouped_for_volume_mounts()
+            groups = _prepare_source_files(image)
         except ValueError as exc:
             raise VolumeError(str(exc)) from exc
 
-        deadline = time.monotonic() + timeout
         mounts: builtins.list[VolumeMount] = []
-        for mount_path, files in groups.items():
+        for mount_path, prepared in groups:
             name = (
                 volume_name
                 if mount_path == "/app"
                 else sanitize_dns_label(f"{volume_name}-{mount_path}")
             )
-            source: builtins.list[tuple[Any, ...]] = []
-            for file in files:
-                path = os.path.relpath(file.dest, mount_path).replace(os.sep, "/")
-                entry: tuple[Any, ...] = (path, Path(file.src))
-                if file.mode is not None:
-                    entry = (*entry, {"mode": file.mode})
-                source.append(entry)
-
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise VolumeError("Source file resolution timed out")
-            self._raise_if_closed()
-            try:
-                prepared = self._inner.prepare_files(source, "main")
-                version = self._inner.resolve_prepared_files(
-                    name,
-                    "source_code",
-                    prepared,
-                    {
-                        "upload": _default_upload_config(),
-                        "timeout_ms": max(1, int(remaining * 1_000)),
-                        "poll_interval_ms": max(1, int(poll_interval * 1_000)),
-                    },
-                )
-            except _native_error_types() as exc:
-                _raise_volume_error(exc, name)
-            version_id = version.get("version_id")
-            if not isinstance(version_id, int):
-                raise VolumeError("Source file resolution returned no version")
+            version_id = self._resolve_prepared(
+                name, prepared, timeout=remaining, poll_interval=poll_interval
+            )
             mounts.append(
                 VolumeMount(
                     name=name,
@@ -1853,7 +1991,7 @@ class VolumeClient:
     def _upload(
         self,
         volume: str,
-        files: Sequence[tuple[str, bytes | Path]],
+        files: Sequence[_UploadEntry],
         *,
         ref_name: str | None = None,
     ) -> builtins.list[CommitStatus]:
@@ -1864,8 +2002,7 @@ class VolumeClient:
             statuses = self._inner.upload(
                 volume,
                 builtins.list(files),
-                _default_upload_config(),
-                ref_name,
+                ref_name=ref_name,
             )
         except _native_error_types() as exc:
             _raise_volume_error(exc, volume)
@@ -1876,7 +2013,6 @@ class VolumeClient:
         volume: str,
         paths: builtins.list[tuple[str, bool]],
         *,
-        max_commit_retries: int,
         ref_name: str | None = None,
     ) -> CommitStatus:
         self._raise_if_closed()
@@ -1884,8 +2020,7 @@ class VolumeClient:
             status = self._inner.remove_files(
                 volume,
                 paths,
-                max_commit_retries,
-                ref_name,
+                ref_name=ref_name,
             )
         except _native_error_types() as exc:
             _raise_volume_error(exc, volume)
@@ -1961,6 +2096,7 @@ def _proto_to_version_info(info: pb_v2.VersionInfo) -> VersionInfo:
         created_at=_timestamp_to_datetime(info.created_at),
         ref=_optional_str(info.ref),
         commit_id=_optional_str(info.commit_id),
+        sequence_number=info.sequence_number,
     )
 
 
@@ -1973,6 +2109,7 @@ def _proto_to_ref_info(info: pb_v2.RefInfo) -> ForkInfo:
         parent_version_id=(
             info.parent_version_id if info.has_field("parent_version_id") else None
         ),
+        sequence_number=info.sequence_number,
     )
 
 
@@ -1982,6 +2119,7 @@ def _ref_to_version_info(ref: ForkInfo) -> VersionInfo:
         created_at=ref.updated_at,
         ref=ref.name,
         commit_id=ref.commit_id,
+        sequence_number=ref.sequence_number,
     )
 
 
@@ -2012,6 +2150,7 @@ def _dict_to_version_info(info: dict[str, Any]) -> VersionInfo:
         created_at=_ms_to_datetime(info.get("created_at_ms")),
         ref=_optional_str(info.get("ref")),
         commit_id=_optional_str(info.get("commit_id")),
+        sequence_number=info.get("sequence_number"),
     )
 
 
@@ -2187,7 +2326,7 @@ class _BatchUpload:
     ) -> None:
         self._volume = volume
         self._max_files_per_commit = max_files_per_commit
-        self._pending: list[tuple[str, bytes | Path]] = []
+        self._pending: list[_UploadEntry] = []
 
     def put(self, path: str, data: bytes | str) -> None:
         """Stage a file for the next commit.
@@ -2205,7 +2344,9 @@ class _BatchUpload:
         if len(self._pending) >= self._max_files_per_commit:
             self._flush()
 
-    def put_file(self, path: str, local_path: str | Path) -> None:
+    def put_file(
+        self, path: str, local_path: str | Path, *, mode: int | None = None
+    ) -> None:
         """Stage a local file for the next commit.
 
         Parameters
@@ -2214,8 +2355,10 @@ class _BatchUpload:
             Destination path within the volume.
         local_path
             Local file to upload.
+        mode
+            POSIX permission bits to use in place of the local file's permissions.
         """
-        self._pending.append((path, Path(local_path)))
+        self._pending.append(_local_upload_entry(path, local_path, mode))
         if len(self._pending) >= self._max_files_per_commit:
             self._flush()
 
@@ -2284,12 +2427,14 @@ def _require_volume_exists(connect: ConnectClient, name: str) -> None:
 
 
 def referenced_volume_mount(connect: ConnectClient, mount: VolumeMount) -> VolumeMount:
-    """Build a mount for a caller-referenced volume, failing fast if absent.
+    """Resolve persistent volume references, passing ephemeral mounts through.
 
     A volume supplied as a ``(name, mount_path)`` tuple is owned by the caller
     and must already exist. Checking here turns a typo'd name into a deploy-time
     error instead of a container that mounts nothing.
     """
+    if mount.type != VolumeMountType.CHALKFS:
+        return mount
     if mount.version_id is None and mount.ref_name is None:
         _require_volume_exists(connect, mount.name)
     else:
@@ -2302,7 +2447,9 @@ def referenced_volume_mount(connect: ConnectClient, mount: VolumeMount) -> Volum
 
 
 def pinned_volume_mount(client: VolumeClient, mount: VolumeMount) -> VolumeMount:
-    """Resolve a volume selector to an immutable version mount."""
+    """Pin a persistent volume selector, leaving ephemeral mounts unchanged."""
+    if mount.type != VolumeMountType.CHALKFS:
+        return mount
     response = client._get_volume(
         mount.name,
         version_id=mount.version_id,
@@ -2320,11 +2467,10 @@ def pinned_volume_mount(client: VolumeClient, mount: VolumeMount) -> VolumeMount
 def resolve_referenced_volume_type(connect: ConnectClient, name: str) -> str:
     """Return the mount type of an existing volume, or raise if it is absent.
 
-    Every volume mounts as :data:`MOUNT_TYPE`, so this no longer discriminates
-    between backends. Prefer :func:`referenced_volume_mount`.
+    Persistent volumes use ChalkFS. Prefer :func:`referenced_volume_mount`.
     """
     _require_volume_exists(connect, name)
-    return MOUNT_TYPE
+    return VolumeMountType.CHALKFS.value
 
 
 def cleanup_owned_volumes(
@@ -2341,6 +2487,6 @@ def cleanup_owned_volumes(
     """
     referenced_names = {volume.name for volume in referenced_volumes}
     for v in all_volumes:
-        if v.name in referenced_names:
+        if v.type != VolumeMountType.CHALKFS or v.name in referenced_names:
             continue
         client.delete_volume(v.name)
