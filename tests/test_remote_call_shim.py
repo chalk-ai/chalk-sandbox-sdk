@@ -15,7 +15,7 @@ from protobuf import Oneof
 from chalk_remote_call.arrow_utils import decode_ipc_stream, encode_record_batch
 
 from chalkcompute._gen.chalk.arrow.v1 import arrow_pb
-from chalkcompute._cls import _generate_class_handler_shim
+from chalkcompute._cls import _generate_class_handler_shim, method
 from chalkcompute._evaluation import EvaluationScorerResult
 from chalkcompute._function import (
     _NO_ARGS_SENTINEL_COLUMN,
@@ -744,6 +744,58 @@ class TestShimViaRemoteCallLib:
         ipc_bytes = _encode_event({"x": pa.array([1, 2]), "y": pa.array([10, 20])})
         payloads = process_batches(ipc_bytes, ns["handler"], None, {})
         assert _decode_result_column(payloads) == [[111, 122]]
+
+    def test_no_arg_class_method_remote(self, monkeypatch):
+        from chalk_remote_call.servicer import process_batches
+
+        class Probe:
+            @method
+            def ping(self) -> str:
+                return "pong"
+
+        _install_user_module(Probe=Probe)
+        shim = _load_shim(
+            _generate_class_handler_shim(
+                "Probe", "ping", True, None, False, None, False
+            )
+        )
+        ping = RemoteFunction(Probe().ping)
+        monkeypatch.delenv("CHALK_FUNCTION_CALL_VIA_API", raising=False)
+        monkeypatch.setattr(
+            ping,
+            "_call_direct_chunks",
+            lambda request: process_batches(request, shim["handler"], None, {}),
+        )
+
+        assert ping.remote() == "pong"
+
+    @pytest.mark.parametrize("method_name", ["ping", "async_ping"])
+    def test_batched_no_arg_class_method_once_per_row(self, method_name):
+        from chalk_remote_call.servicer import process_batches_coalesced
+
+        class Probe:
+            def __init__(self):
+                self.calls = 0
+
+            def ping(self) -> int:
+                self.calls += 1
+                return self.calls
+
+            async def async_ping(self) -> int:
+                return self.ping()
+
+        _install_user_module(Probe=Probe)
+        shim = _load_shim(
+            _generate_class_handler_shim(
+                "Probe", method_name, True, None, False, None, False, batched=True
+            )
+        )
+        requests = [
+            _encode_event({_NO_ARGS_SENTINEL_COLUMN: pa.array([True, True])}),
+            _encode_event({_NO_ARGS_SENTINEL_COLUMN: pa.array([True])}),
+        ]
+        payloads = process_batches_coalesced(requests, shim["handler"], None, [{}, {}])
+        assert _decode_result_column(payloads) == [[1, 2], [3]]
 
     def test_batched_function_roundtrip_via_coalesced_bridge(self):
         from chalk_remote_call.servicer import process_batches_coalesced
