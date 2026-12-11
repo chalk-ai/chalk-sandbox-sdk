@@ -322,14 +322,14 @@ def _chalk_decoder(annotation, *, from_schema=False):
 
 
 def _chalk_row_count(event):
-    # The remote-call runtime passes only the columns, losing RecordBatch.num_rows
-    # when there are none. The SDK's no-argument marker preserves that count.
-    if not event:
-        raise ValueError(
-            "Cannot determine the row count of an Arrow batch with zero columns. "
-            "For zero-argument calls, send a __chalk_no_args__ column with one entry per invocation."
-        )
-    return len(next(iter(event.values())))
+    if hasattr(event, "num_rows"):
+        return event.num_rows
+    # Older worker images supply a plain dict. The SDK's marker carries its row count.
+    if event:
+        return len(next(iter(event.values())))
+    raise ValueError(
+        "Zero-column input requires a remote-call runtime that preserves num_rows."
+    )
 
 
 def _chalk_to_pylist(column):
