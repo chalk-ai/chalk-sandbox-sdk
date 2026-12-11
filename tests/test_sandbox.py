@@ -2045,6 +2045,59 @@ def test_container_session_write_rejects_non_bytes_at_call() -> None:
     assert request_queue.empty()
 
 
+@pytest.mark.parametrize("method", ["exec", "exec_start", "exec_stream"])
+def test_exec_rpc_keeps_its_operation_parent(monkeypatch, method: str) -> None:
+    from opentelemetry import trace
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
+        InMemorySpanExporter,
+    )
+
+    from chalkcompute import _rpc, _tracing
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    tracer = provider.get_tracer("test")
+    monkeypatch.setattr(_rpc, "get_tracer", lambda: tracer)
+    monkeypatch.setattr(_tracing, "get_tracer", lambda: tracer)
+    monkeypatch.setattr(_tracing, "_has_tracing_intent", lambda: True)
+
+    with _h2_transport():
+        client, sandbox = _h2_sandbox()
+        try:
+            with tracer.start_as_current_span("caller") as caller:
+                if method == "exec":
+                    assert sandbox.exec("echo").exit_code == 0
+                elif method == "exec_start":
+                    handle = sandbox.exec_start("echo")
+                    handle.close_stdin()
+                    with tracer.start_as_current_span("reader") as reader:
+                        assert handle.wait().exit_code == 0
+                        assert trace.get_current_span() is reader
+                else:
+                    stream = sandbox.exec_stream("echo")
+                    with tracer.start_as_current_span("reader") as reader:
+                        for event in stream:
+                            assert trace.get_current_span() is reader
+                        assert event.exit_code == 0
+        finally:
+            client.close()
+    spans = exporter.get_finished_spans()
+    (operation,) = [s for s in spans if s.name == "chalkcompute.sandbox.exec"]
+    (rpc,) = [
+        s
+        for s in spans
+        if (s.attributes or {}).get("rpc.method", "").endswith("/OpenSession")
+    ]
+    assert operation.parent == caller.get_span_context()
+    assert rpc.parent == operation.context
+    assert (operation.attributes or {})["sandbox.id"] == "sandbox-123"
+    if method != "exec":
+        assert (operation.attributes or {})["process.exit.code"] == 0
+
+
 def test_rpc_span_records_masked_request_error(monkeypatch) -> None:
     from opentelemetry.sdk.trace import TracerProvider
     from opentelemetry.sdk.trace.export import SimpleSpanProcessor

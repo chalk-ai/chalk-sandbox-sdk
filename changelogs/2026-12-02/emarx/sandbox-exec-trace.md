@@ -1,0 +1,1 @@
+- Trace interactive and streaming sandbox commands under the calling span through process completion.

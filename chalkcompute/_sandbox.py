@@ -25,12 +25,14 @@ Usage:
 from __future__ import annotations
 
 import copy
+import contextvars
 import math
 import os
 import queue
 import signal
 import time
 import uuid
+import weakref
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import Enum
@@ -39,6 +41,7 @@ from typing import TYPE_CHECKING, cast
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError as ConnectRpcError
 from connectrpc.protocol import ProtocolType
+from opentelemetry import trace
 from protobuf import Oneof
 from protobuf.wkt import Duration
 
@@ -105,6 +108,7 @@ from chalkcompute._tracing import (
     _instrumented,
     _request_tracing_intent,
     _set_sandbox_span_id,
+    _start_sandbox_exec_span,
     trace_env,
 )
 from chalkcompute._volume import (
@@ -127,7 +131,7 @@ _CREDENTIAL_REFRESH_POLL_INTERVAL_SECONDS = 0.5
 _CREDENTIAL_REFRESH_RPC_TIMEOUT_SECONDS = 10.0
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping
+    from collections.abc import Generator, Iterator, Mapping
     from typing import Any
 
     from chalkcompute._artifact import Artifact
@@ -570,6 +574,25 @@ class ExecProcess:
     session_id: str | None = None
     """V2 session identifier once the process session starts."""
 
+    _trace_context: contextvars.Context | None = field(
+        default=None, init=False, repr=False
+    )
+    _trace_span: trace.Span | None = field(default=None, init=False, repr=False)
+    _end_span: weakref.finalize | None = field(default=None, init=False, repr=False)
+
+    def _finish_trace(self, exit_code: int | None, *, failed: bool) -> None:
+        if (
+            self._trace_span is None
+            or self._end_span is None
+            or not self._end_span.alive
+        ):
+            return
+        if exit_code is not None:
+            self._trace_span.set_attribute("process.exit.code", exit_code)
+        if failed or exit_code:
+            self._trace_span.set_status(trace.StatusCode.ERROR)
+        self._end_span()
+
     def write_stdin(self, data: str | bytes) -> None:
         """Send data to the process's stdin.
 
@@ -619,6 +642,29 @@ class ExecProcess:
             Events describing process start, stdout/stderr chunks,
             process exit, or errors.
         """
+        if self._trace_context is None:
+            yield from self._output()
+            return
+        events = self._output()
+        try:
+            # The RPC iterator keeps its span current across yields. Resume it in
+            # the process context so unrelated work between reads keeps its parent.
+            while (
+                event := self._trace_context.run(lambda: next(events, None))
+            ) is not None:
+                if event.is_exited or event.is_error:
+                    self._finish_trace(
+                        event.exit_code,
+                        failed=event.is_error or bool(event.exit_signal),
+                    )
+                yield event
+        except Exception:
+            self._finish_trace(None, failed=True)
+            raise
+        finally:
+            self._trace_context.run(events.close)
+
+    def _output(self) -> Generator[ExecEvent, None, None]:
         result = ExecResult(
             stdout=b"", stderr=b"", exit_code=None, session_id=self.session_id
         )
@@ -665,6 +711,17 @@ class ExecProcess:
         ExecResult
             Aggregated stdout, stderr, exit code, and signal information.
         """
+        if self._trace_context is None:
+            return self._wait(auto_reattach)
+        try:
+            result = self._trace_context.run(self._wait, auto_reattach)
+        except Exception:
+            self._finish_trace(None, failed=True)
+            raise
+        self._finish_trace(result.exit_code, failed=bool(result.error or result.signal))
+        return result
+
+    def _wait(self, auto_reattach: bool) -> ExecResult:
         stdout_parts: list[bytes] = []
         stderr_parts: list[bytes] = []
         exit_code: int | None = None
@@ -1787,7 +1844,7 @@ class Sandbox:
                 stderr=response.stderr,
                 exit_code=response.exit_code,
             )
-        process = self.exec_start(
+        process = self._exec_start(
             command,
             *args,
             timeout_secs=timeout_secs,
@@ -1829,8 +1886,11 @@ class Sandbox:
         validate_exec_command("Sandbox.exec_stream", command, args)
         self._require_session()
 
+        caller_context = contextvars.copy_context()
+
         def events() -> Iterator[ExecEvent]:
-            process = self.exec_start(
+            process = caller_context.run(
+                self.exec_start,
                 command,
                 *args,
                 timeout_secs=timeout_secs,
@@ -1872,6 +1932,39 @@ class Sandbox:
         ExecProcess
             Handle for interacting with the running process.
         """
+        span = _start_sandbox_exec_span(self._id)
+        if span is None:
+            return self._exec_start(
+                command, *args, timeout_secs=timeout_secs, workdir=workdir, env=env
+            )
+        # Interactive callers can consume the handle later under another span or thread.
+        try:
+            with trace.use_span(span):
+                context = contextvars.copy_context()
+                process = context.run(
+                    self._exec_start,
+                    command,
+                    *args,
+                    timeout_secs=timeout_secs,
+                    workdir=workdir,
+                    env=env,
+                )
+        except BaseException:
+            span.end()
+            raise
+        process._trace_context = context
+        process._trace_span = span
+        process._end_span = weakref.finalize(process, span.end)
+        return process
+
+    def _exec_start(
+        self,
+        command: str,
+        *args: str,
+        timeout_secs: int | None,
+        workdir: str | None,
+        env: dict[str, str] | None,
+    ) -> ExecProcess:
         validate_exec_command("Sandbox.exec_start", command, args)
         sandbox_id = self._require_session()
         client = self._require_client()
