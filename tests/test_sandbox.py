@@ -1257,6 +1257,39 @@ def test_wait_until_ready_sends_one_rpc_and_preserves_order(batch_size: int) -> 
     assert stub.watch_sandbox_readiness.call_args.kwargs["timeout_ms"] == 30_000
 
 
+def test_fallback_after_partial_stream_polls_only_pending_ids() -> None:
+    client = SandboxClient()
+    stub = MagicMock()
+    client._stub = stub
+
+    def partial():
+        yield pb.WatchSandboxReadinessResponse(
+            results=[
+                pb.SandboxReadinessResult(
+                    id="second", status=pb.SandboxStatus.SUCCEEDED
+                )
+            ]
+        )
+        raise ConnectRpcError(Code.UNIMPLEMENTED, "unavailable")
+
+    stub.watch_sandbox_readiness.return_value = partial()
+    try:
+        with patch.object(
+            client,
+            "_poll_until_ready",
+            return_value=SandboxInfo(id="first", status="running", created_at=""),
+        ) as poll:
+            results = client.wait_until_ready(["first", "second"])
+    finally:
+        client.close()
+    assert [(r.id, r.status) for r in results] == [
+        ("first", "running"),
+        ("second", "succeeded"),
+    ]
+    assert poll.call_count == 1
+    assert poll.call_args.args == ("first",)
+
+
 def test_stream_renews_only_pending_ids_and_keeps_request_order() -> None:
     client = SandboxClient()
     stub = MagicMock()

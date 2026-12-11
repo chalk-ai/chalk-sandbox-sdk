@@ -2663,6 +2663,7 @@ class SandboxClient:
         info = _pb_to_sandbox_info(resp.sandbox)
 
         if wait and info.status == "pending":
+            deadline = time.monotonic() + timeout
             result = self._wait_until_ready_one(
                 info.id, timeout=timeout, poll_interval=poll_interval
             )
@@ -2672,16 +2673,22 @@ class SandboxClient:
             if info.status not in ("running", "succeeded"):
                 # Read the full terminal record when possible so create() keeps
                 # exposing diagnostics that are not part of the readiness result.
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise _sandbox_creation_error(info)
                 try:
                     terminal = self._stub.get_sandbox(
                         pb.GetSandboxRequest(id=info.id),
                         headers=self._headers,
+                        timeout_ms=max(1, math.ceil(remaining * 1000)),
                     )
                 except ConnectRpcError:
                     pass
                 else:
                     if terminal.sandbox is not None:
-                        info = _pb_to_sandbox_info(terminal.sandbox)
+                        detail = _pb_to_sandbox_info(terminal.sandbox)
+                        if detail.status == info.status:
+                            info = detail
                 raise _sandbox_creation_error(info)
         elif wait and info.status in ("failed", "error", "unknown", "terminated"):
             # The server already reached a terminal, non-running state, so
