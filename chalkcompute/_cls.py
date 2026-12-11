@@ -77,6 +77,7 @@ from chalkcompute._function_deployment import (
 from chalkcompute._image_build import normalize_image_volumes
 from chalkcompute._secret import prepare_lazy_secrets
 from chalkcompute._function import (
+    _NO_ARGS_SENTINEL_COLUMN,
     _REMOTE_ENV_VAR,
     _ROW_METADATA_COLUMN,
     FunctionVersionInfo,
@@ -571,6 +572,7 @@ def _generate_class_handler_shim(
     parts.append(
         textwrap.dedent(f"""\
         _ROW_METADATA_COLUMN = {_ROW_METADATA_COLUMN!r}
+        _RESERVED_COLUMNS = ({_NO_ARGS_SENTINEL_COLUMN!r}, _ROW_METADATA_COLUMN)
 
 
         @contextlib.contextmanager
@@ -621,11 +623,12 @@ def _generate_class_handler_shim(
         _output_encoder = _chalk_encoder(_chalk_result_annotation(_target), dtype=_output_dtype)
 
 
-        def _decoded_columns(event):
-            return {{
+        def _decode_event(event):
+            columns = {{
                 name: _input_decoders.get(name, _chalk_to_pylist)(column)
-                for name, column in event.items() if name != _ROW_METADATA_COLUMN
+                for name, column in event.items() if name not in _RESERVED_COLUMNS
             }}
+            return columns, _chalk_row_count(event)
 
 
         def _encoded(value):
@@ -649,8 +652,7 @@ def _generate_class_handler_shim(
                             row_metadata = (
                                 row_metadata.to_pylist() if row_metadata is not None else None
                             )
-                            columns = _decoded_columns(event)
-                            n = len(next(iter(columns.values())))
+                            columns, n = _decode_event(event)
                             per_caller = []
                             for i in range(n):
                                 kwargs = {{k: v[i] for k, v in columns.items()}}
@@ -666,8 +668,7 @@ def _generate_class_handler_shim(
                     row_metadata = (
                         row_metadata.to_pylist() if row_metadata is not None else None
                     )
-                    columns = _decoded_columns(event)
-                    n = len(next(iter(columns.values())))
+                    columns, n = _decode_event(event)
                     per_caller = []
                     for i in range(n):
                         kwargs = {{k: v[i] for k, v in columns.items()}}
@@ -687,8 +688,7 @@ def _generate_class_handler_shim(
 
             def handler(event, context):
                 row_metadata = event.get(_ROW_METADATA_COLUMN)
-                columns = _decoded_columns(event)
-                n = len(next(iter(columns.values())))
+                columns, n = _decode_event(event)
                 if _is_sync_gen:
                     def _gen():
                         for i in range(n):

@@ -321,6 +321,17 @@ def _chalk_decoder(annotation, *, from_schema=False):
     return None
 
 
+def _chalk_row_count(event):
+    if hasattr(event, "num_rows"):
+        return event.num_rows
+    # Older worker images supply a plain dict. The SDK's marker carries its row count.
+    if event:
+        return len(next(iter(event.values())))
+    raise ValueError(
+        "Zero-column input requires a remote-call runtime that preserves num_rows."
+    )
+
+
 def _chalk_to_pylist(column):
     return column.to_pylist()
 

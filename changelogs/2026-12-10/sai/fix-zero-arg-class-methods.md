@@ -1,0 +1,2 @@
+- Fix zero-argument `@cc.function` and `@cc.method` calls so each input row invokes the function or method once, including in batched requests.
+- Use the remote-call runtime's Arrow row count for zero-column requests, including requests with zero rows.
