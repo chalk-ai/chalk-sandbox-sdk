@@ -43,6 +43,17 @@ class _SandboxStub:
             )
         )
 
+    def watch_sandbox_readiness(self, request, **kwargs):
+        yield pb.WatchSandboxReadinessResponse(
+            results=[
+                pb.SandboxReadinessResult(
+                    id="sandbox-traced",
+                    status=pb.SandboxStatus.FAILED,
+                    status_message="readiness failed",
+                )
+            ]
+        )
+
     def get_sandbox(self, request, **kwargs):
         return pb.GetSandboxResponse(
             sandbox=pb.SandboxInfo(
