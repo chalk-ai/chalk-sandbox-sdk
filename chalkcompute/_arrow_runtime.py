@@ -321,6 +321,12 @@ def _chalk_decoder(annotation, *, from_schema=False):
     return None
 
 
+def _chalk_row_count(event):
+    # The no-argument sentinel carries the row count even when there are no user
+    # columns. A completely columnless event represents one no-argument call.
+    return len(next(iter(event.values()))) if event else 1
+
+
 def _chalk_to_pylist(column):
     return column.to_pylist()
 

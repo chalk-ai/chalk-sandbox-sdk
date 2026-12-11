@@ -1,1 +1,1 @@
-- Fix zero-argument `@cc.method` calls so `ping.remote()` invokes the method once per input row.
+- Fix zero-argument `@cc.function` and `@cc.method` calls so each input row invokes the function or method once, including in batched requests.

@@ -624,13 +624,11 @@ def _generate_class_handler_shim(
 
 
         def _decode_event(event):
-            # A zero-argument call carries its row count in the sentinel column.
-            row_count = len(next(iter(event.values()))) if event else 1
             columns = {{
                 name: _input_decoders.get(name, _chalk_to_pylist)(column)
                 for name, column in event.items() if name not in _RESERVED_COLUMNS
             }}
-            return columns, row_count
+            return columns, _chalk_row_count(event)
 
 
         def _encoded(value):
