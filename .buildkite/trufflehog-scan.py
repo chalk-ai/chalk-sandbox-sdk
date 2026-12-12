@@ -88,7 +88,13 @@ def section(title: str) -> None:
 
 
 def run(args: list[str], *, cwd: Path | None = None, capture: bool = True) -> str:
-    result = subprocess.run(args, cwd=cwd, check=True, text=True, stdout=subprocess.PIPE if capture else None)
+    result = subprocess.run(
+        args,
+        cwd=cwd,
+        check=True,
+        text=True,
+        stdout=subprocess.PIPE if capture else None,
+    )
     return result.stdout if capture else ""
 
 
@@ -103,7 +109,12 @@ def install_trufflehog(work: Path) -> str:
     if override := os.environ.get("TRUFFLEHOG_BIN"):
         return override
     machine = platform.machine().lower()
-    arch = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64"}.get(machine)
+    arch = {
+        "x86_64": "amd64",
+        "amd64": "amd64",
+        "aarch64": "arm64",
+        "arm64": "arm64",
+    }.get(machine)
     if arch is None:
         raise SystemExit(f"unsupported architecture {machine}")
     name = f"trufflehog_{TRUFFLEHOG_VERSION}_linux_{arch}.tar.gz"
@@ -111,7 +122,10 @@ def install_trufflehog(work: Path) -> str:
     tarball = work / name
     for attempt in range(4):
         try:
-            with urllib.request.urlopen(url, timeout=120) as response, open(tarball, "wb") as out:
+            with (
+                urllib.request.urlopen(url, timeout=120) as response,
+                open(tarball, "wb") as out,
+            ):
                 shutil.copyfileobj(response, out)
             break
         except OSError as exc:
@@ -138,7 +152,10 @@ def fetch_repo(work: Path, url: str, seed_bundle: str | None) -> Path:
         bundle = work / "seed.bundle"
         try:
             run(["gcloud", "storage", "cp", seed_bundle, str(bundle)], capture=False)
-            run(["git", "clone", "--bare", "--quiet", str(bundle), str(repo)], capture=False)
+            run(
+                ["git", "clone", "--bare", "--quiet", str(bundle), str(repo)],
+                capture=False,
+            )
         except (subprocess.CalledProcessError, FileNotFoundError) as exc:
             log(f"seed bundle unavailable ({exc}); falling back to a full fetch")
             shutil.rmtree(repo, ignore_errors=True)
@@ -150,12 +167,22 @@ def fetch_repo(work: Path, url: str, seed_bundle: str | None) -> Path:
     started = time.monotonic()
     run(
         [
-            "git", "--git-dir", str(repo), "fetch", "--quiet", "--prune", "--no-tags", "--force",
-            url, "+refs/heads/*:refs/heads/*",
+            "git",
+            "--git-dir",
+            str(repo),
+            "fetch",
+            "--quiet",
+            "--prune",
+            "--no-tags",
+            "--force",
+            url,
+            "+refs/heads/*:refs/heads/*",
         ],
         capture=False,
     )
-    count = len(git(repo, "for-each-ref", "--format=%(refname)", "refs/heads/").splitlines())
+    count = len(
+        git(repo, "for-each-ref", "--format=%(refname)", "refs/heads/").splitlines()
+    )
     log(f"fetched {count} branches in {time.monotonic() - started:.0f}s")
     return repo
 
@@ -163,16 +190,22 @@ def fetch_repo(work: Path, url: str, seed_bundle: str | None) -> Path:
 # --------------------------------------------------------------------- recent mode
 
 
-def recent_commits(repo: Path, default_branch: str, window_hours: float) -> dict[str, str]:
+def recent_commits(
+    repo: Path, default_branch: str, window_hours: float
+) -> dict[str, str]:
     """Commit SHA -> the branch it was selected through."""
     cutoff = int(time.time() - window_hours * 3600)
     default_ref = f"refs/heads/{default_branch}"
     selected: dict[str, str] = {}
 
-    for sha in git(repo, "rev-list", "--no-merges", f"--since={cutoff}", default_ref).split():
+    for sha in git(
+        repo, "rev-list", "--no-merges", f"--since={cutoff}", default_ref
+    ).split():
         selected.setdefault(sha, default_branch)
 
-    refs = git(repo, "for-each-ref", "--format=%(committerdate:unix) %(refname)", "refs/heads/")
+    refs = git(
+        repo, "for-each-ref", "--format=%(committerdate:unix) %(refname)", "refs/heads/"
+    )
     moved = []
     for row in refs.splitlines():
         stamp, ref = row.split(" ", 1)
@@ -182,7 +215,12 @@ def recent_commits(repo: Path, default_branch: str, window_hours: float) -> dict
 
     for ref in moved:
         shas = git(
-            repo, "rev-list", "--no-merges", f"--max-count={MAX_COMMITS_PER_REF}", ref, f"^{default_ref}"
+            repo,
+            "rev-list",
+            "--no-merges",
+            f"--max-count={MAX_COMMITS_PER_REF}",
+            ref,
+            f"^{default_ref}",
         ).split()
         for sha in shas:
             selected.setdefault(sha, ref.removeprefix("refs/heads/"))
@@ -192,49 +230,60 @@ def recent_commits(repo: Path, default_branch: str, window_hours: float) -> dict
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 
 
-def extract_added_lines(repo: Path, commits: dict[str, str], out: Path) -> dict[str, dict]:
+def extract_added_lines(
+    repo: Path, commits: dict[str, str], out: Path
+) -> dict[str, dict]:
     """Write each commit's added lines, per path, under out/<n>. Returns n -> metadata.
 
     Files are numbered rather than named after their paths so trufflehog never skips
     one for its extension and odd path names cannot escape the directory.
     """
     index: dict[str, dict] = {}
-    n = 0
     for sha in commits:
         patch = git(
-            repo, "show", "--no-color", "--no-ext-diff", "--no-textconv", "--format=", "-U0", sha
+            repo,
+            "show",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--format=",
+            "-U0",
+            sha,
         )
-        path: str | None = None
-        line_no = 0
-        lines: list[str] = []
-        line_map: list[int] = []
-
-        def flush() -> None:
-            nonlocal n
-            if path is not None and lines:
-                name = str(n)
-                (out / name).write_text("\n".join(lines) + "\n", encoding="utf-8", errors="replace")
-                index[name] = {"commit": sha, "path": path, "lines": list(line_map)}
-                n += 1
-
-        for raw in patch.splitlines():
-            if raw.startswith("diff --git "):
-                flush()
-                path, lines, line_map = None, [], []
-            elif raw.startswith("+++ "):
-                target = raw[4:]
-                path = None if target == "/dev/null" else target.removeprefix("b/")
-            elif match := HUNK.match(raw):
-                line_no = int(match.group(1))
-            elif raw.startswith("+") and path is not None:
-                lines.append(raw[1:])
-                line_map.append(line_no)
-                line_no += 1
-        flush()
+        for path, lines, line_map in added_lines_by_path(patch):
+            name = str(len(index))
+            (out / name).write_text(
+                "\n".join(lines) + "\n", encoding="utf-8", errors="replace"
+            )
+            index[name] = {"commit": sha, "path": path, "lines": line_map}
     return index
 
 
-def scan_recent(trufflehog: str, repo: Path, work: Path, default_branch: str, window: float) -> list[Finding]:
+def added_lines_by_path(patch: str) -> list[tuple[str, list[str], list[int]]]:
+    """Split a `git show -U0` patch into (path, added lines, their line numbers)."""
+    files: list[tuple[str, list[str], list[int]]] = []
+    path: str | None = None
+    line_no = 0
+    for raw in patch.splitlines():
+        if raw.startswith("diff --git "):
+            path = None
+        elif raw.startswith("+++ "):
+            target = raw[4:]
+            path = None if target == "/dev/null" else target.removeprefix("b/")
+            if path is not None:
+                files.append((path, [], []))
+        elif match := HUNK.match(raw):
+            line_no = int(match.group(1))
+        elif raw.startswith("+") and path is not None:
+            files[-1][1].append(raw[1:])
+            files[-1][2].append(line_no)
+            line_no += 1
+    return [f for f in files if f[1]]
+
+
+def scan_recent(
+    trufflehog: str, repo: Path, work: Path, default_branch: str, window: float
+) -> list[Finding]:
     section(":mag: Selecting recent commits")
     commits = recent_commits(repo, default_branch, window)
     log(f"{len(commits)} commits to scan")
@@ -261,7 +310,16 @@ def scan_recent(trufflehog: str, repo: Path, work: Path, default_branch: str, wi
         offset = int(meta.get("line") or 1) - 1
         line_map = entry["lines"]
         line = line_map[offset] if 0 <= offset < len(line_map) else 0
-        findings.append(to_finding(result, entry["commit"], entry["path"], line, emails[entry["commit"]], commits[entry["commit"]]))
+        findings.append(
+            to_finding(
+                result,
+                entry["commit"],
+                entry["path"],
+                line,
+                emails[entry["commit"]],
+                commits[entry["commit"]],
+            )
+        )
     return findings
 
 
@@ -291,12 +349,19 @@ def scan_full(trufflehog: str, repo: Path) -> list[Finding]:
 
 def run_trufflehog(trufflehog: str, source: list[str]) -> list[dict]:
     args = [
-        trufflehog, *source,
-        f"--results={os.environ.get('TRUFFLEHOG_RESULTS', 'verified,unknown')}", "--json", "--no-update", "--no-color", "--fail-on-scan-errors",
+        trufflehog,
+        *source,
+        f"--results={os.environ.get('TRUFFLEHOG_RESULTS', 'verified,unknown')}",
+        "--json",
+        "--no-update",
+        "--no-color",
+        "--fail-on-scan-errors",
     ]
     started = time.monotonic()
     # stdout carries findings, including raw secret values: keep it off the job log.
-    result = subprocess.run(args, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    result = subprocess.run(
+        args, check=False, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+    )
     for line in result.stderr.splitlines():
         if '"level":"error"' in line or '"level":"warn"' in line:
             log(scrub_log_line(line))
@@ -317,10 +382,18 @@ def scrub_log_line(line: str) -> str:
         entry = json.loads(line)
     except json.JSONDecodeError:
         return line[:300]
-    return json.dumps({k: v for k, v in entry.items() if k in ("level", "msg", "error", "source_name", "detector")})[:500]
+    return json.dumps(
+        {
+            k: v
+            for k, v in entry.items()
+            if k in ("level", "msg", "error", "source_name", "detector")
+        }
+    )[:500]
 
 
-def to_finding(result: dict, commit: str, path: str, line: int, email: str, ref: str) -> Finding:
+def to_finding(
+    result: dict, commit: str, path: str, line: int, email: str, ref: str
+) -> Finding:
     redacted = str(result.get("Redacted") or "")
     raw = str(result.get("Raw") or "")
     # Some detectors put the whole credential in Redacted. Never echo more than a
@@ -351,15 +424,24 @@ def md_cell(value: str) -> str:
 
 def render(findings: list[Finding], verified: bool, repo_url: str) -> str:
     base = github_base(repo_url)
-    rows = ["| Detector | Commit | Location | Branch | Author | Redacted |", "|---|---|---|---|---|---|"]
+    rows = [
+        "| Detector | Commit | Location | Branch | Author | Redacted |",
+        "|---|---|---|---|---|---|",
+    ]
     for f in findings[:ANNOTATION_ROWS]:
         location = f"{f.path}:{f.line}" if f.line else f.path
         if base and f.commit:
             commit = f"[{f.commit[:10]}]({base}/commit/{f.commit})"
-            location = f"[{md_cell(location)}]({base}/blob/{f.commit}/{f.path}#L{f.line})"
+            location = (
+                f"[{md_cell(location)}]({base}/blob/{f.commit}/{f.path}#L{f.line})"
+            )
         else:
             commit, location = f.commit[:10], md_cell(location)
-        detector = f.detector if verified else f"{f.detector} ({md_cell(f.verification_error)[:80]})"
+        detector = (
+            f.detector
+            if verified
+            else f"{f.detector} ({md_cell(f.verification_error)[:80]})"
+        )
         rows.append(
             f"| {md_cell(detector)} | {commit} | {location} | {md_cell(f.ref)} | {md_cell(f.email)} | `{md_cell(f.redacted)}` |"
         )
@@ -372,14 +454,21 @@ def annotate(body: str, style: str, context: str) -> None:
     if not os.environ.get("BUILDKITE"):
         log(body)
         return
-    subprocess.run(["buildkite-agent", "annotate", "--style", style, "--context", context], input=body, text=True, check=False)
+    subprocess.run(
+        ["buildkite-agent", "annotate", "--style", style, "--context", context],
+        input=body,
+        text=True,
+        check=False,
+    )
 
 
 def main() -> int:
     mode = os.environ.get("TRUFFLEHOG_SCAN_MODE", "recent")
     window = float(os.environ.get("TRUFFLEHOG_WINDOW_HOURS", "3"))
     default_branch = (
-        os.environ.get("TRUFFLEHOG_DEFAULT_BRANCH") or os.environ.get("BUILDKITE_PIPELINE_DEFAULT_BRANCH") or "main"
+        os.environ.get("TRUFFLEHOG_DEFAULT_BRANCH")
+        or os.environ.get("BUILDKITE_PIPELINE_DEFAULT_BRANCH")
+        or "main"
     )
     repo_url = os.environ.get("TRUFFLEHOG_REPO_URL") or os.environ.get("BUILDKITE_REPO")
     if not repo_url:
@@ -423,7 +512,9 @@ def main() -> int:
             "trufflehog-verified",
         )
         return 1
-    annotate(f"trufflehog: no live secrets in {scope}.", "success", "trufflehog-verified")
+    annotate(
+        f"trufflehog: no live secrets in {scope}.", "success", "trufflehog-verified"
+    )
     return 0
 
 

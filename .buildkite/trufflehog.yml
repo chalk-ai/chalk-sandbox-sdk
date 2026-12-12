@@ -37,7 +37,7 @@ steps:
     concurrency_group: "trufflehog/chalk-sandbox-sdk/${TRUFFLEHOG_SCAN_MODE:-recent}"
     env:
       TRUFFLEHOG_DEFAULT_BRANCH: "main"
-      TRUFFLEHOG_WINDOW_HOURS: "3"
+      TRUFFLEHOG_WINDOW_HOURS: "${TRUFFLEHOG_WINDOW_HOURS:-3}"
       TRUFFLEHOG_REPO_URL: "git@github.com:chalk-ai/chalk-sandbox-sdk.git"
     command: "python3 .buildkite/trufflehog-scan.py"
     retry:
