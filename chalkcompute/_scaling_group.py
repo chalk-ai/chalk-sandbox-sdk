@@ -32,7 +32,7 @@ from __future__ import annotations
 import logging
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
@@ -1059,19 +1059,9 @@ class ScalingGroup:
 
         stub = self._client.stub(sg_connect.ScalingGroupManagerServiceClientSync)
         if (remaining := deadline - time.monotonic()) > 0:
-            stream = None
             try:
-                stream = self._client.call(
-                    stub.watch_scaling_group_readiness,
-                    sg_pb.WatchScalingGroupReadinessRequest(id=self._scaling_group_id),
-                    timeout=max(0.001, remaining),
-                )
-                for response in stream:
-                    if observe(response.scaling_group):
-                        return
-                raise ScalingGroupError(
-                    "Scaling group readiness stream ended before readiness"
-                )
+                self._stream_until_ready(stub, remaining, observe)
+                return
             except ConnectRpcError as exc:
                 if exc.code == Code.DEADLINE_EXCEEDED:
                     raise ScalingGroupError(
@@ -1081,23 +1071,8 @@ class ScalingGroup:
                     raise ScalingGroupError(
                         f"WatchScalingGroupReadiness failed: {exc}"
                     ) from exc
-            finally:
-                if close := getattr(stream, "close", None):
-                    close()
-
-            # Older servers expose only the unary read. Keep the original wait deadline.
-            while (remaining := deadline - time.monotonic()) > 0:
-                try:
-                    snapshot = self._client.call(
-                        stub.get_scaling_group,
-                        sg_pb.GetScalingGroupRequest(id=self._scaling_group_id),
-                        timeout=max(0.001, remaining),
-                    )
-                except ConnectRpcError as exc:
-                    raise ScalingGroupError(f"GetScalingGroup failed: {exc}") from exc
-                if observe(snapshot.scaling_group):
-                    return
-                time.sleep(max(0, min(poll_interval, deadline - time.monotonic())))
+            if self._poll_until_ready(stub, deadline, poll_interval, observe):
+                return
         info = self._scaling_group_info
         status = info.status if info else "unknown"
         ready = info.ready_replicas if info else 0
@@ -1106,6 +1081,49 @@ class ScalingGroup:
             f"Scaling group {self._scaling_group_id} not ready after {timeout}s "
             f"(status={status}, ready={ready}, available={available})"
         )
+
+    def _stream_until_ready(
+        self,
+        stub: sg_connect.ScalingGroupManagerServiceClientSync,
+        remaining: float,
+        observe: Callable[[sg_pb.ScalingGroupResponse | None], bool],
+    ) -> None:
+        stream = self._client.call(
+            stub.watch_scaling_group_readiness,
+            sg_pb.WatchScalingGroupReadinessRequest(id=self._scaling_group_id),
+            timeout=max(0.001, remaining),
+        )
+        try:
+            for response in stream:
+                if observe(response.scaling_group):
+                    return
+            raise ScalingGroupError(
+                "Scaling group readiness stream ended before readiness"
+            )
+        finally:
+            if close := getattr(stream, "close", None):
+                close()
+
+    def _poll_until_ready(
+        self,
+        stub: sg_connect.ScalingGroupManagerServiceClientSync,
+        deadline: float,
+        poll_interval: float,
+        observe: Callable[[sg_pb.ScalingGroupResponse | None], bool],
+    ) -> bool:
+        while (remaining := deadline - time.monotonic()) > 0:
+            try:
+                snapshot = self._client.call(
+                    stub.get_scaling_group,
+                    sg_pb.GetScalingGroupRequest(id=self._scaling_group_id),
+                    timeout=max(0.001, remaining),
+                )
+            except ConnectRpcError as exc:
+                raise ScalingGroupError(f"GetScalingGroup failed: {exc}") from exc
+            if observe(snapshot.scaling_group):
+                return True
+            time.sleep(max(0, min(poll_interval, deadline - time.monotonic())))
+        return False
 
     @_instrumented("chalkcompute.scaling_group.call")
     def call(
