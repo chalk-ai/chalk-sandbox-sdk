@@ -21,6 +21,23 @@ whose verification errored ("unknown") are listed as a warning. Secret values ar
 never printed, annotated or uploaded: findings carry the detector name, commit,
 path, line and trufflehog's redacted form only.
 
+Chalk credentials
+      trufflehog has no detector for Chalk's own credentials, so three custom ones
+      are added (see CHALK_DETECTORS): service tokens (token-/ts-), user and CLI
+      credentials (client-/secret-) and IdP clients (idp-client-/idp-secret-). A
+      client ID and secret must appear in the same chunk. trufflehog posts each
+      pair to a verifier this script serves on 127.0.0.1, which asks each Chalk API
+      host in TRUFFLEHOG_CHALK_API_HOSTS whether the pair is live:
+        - token-/client-: a client_credentials exchange at /v1/oauth/token. On
+          success the server mints a JWT; the request caps it at one minute and the
+          verifier discards it.
+        - idp-client-: /idp/token authenticates the client before it reads the
+          authorization code, so a request with no code returns invalid_request for
+          a valid client and invalid_client otherwise. Nothing is minted.
+      A live pair fails the build like any verified secret, and the annotation
+      names the host that accepted it and the client ID (not secret) to revoke. A
+      pair no host accepts is listed as a warning: usually a fixture.
+
 Exit status: 0 clean, 1 verified secrets found, 2 the scan itself failed.
 
 Environment:
@@ -32,13 +49,18 @@ Environment:
   TRUFFLEHOG_SEED_BUNDLE    optional gs:// git bundle to seed the clone from, so a
                             fresh agent fetches only the delta
   TRUFFLEHOG_BIN            use this trufflehog binary instead of downloading one
-  TRUFFLEHOG_RESULTS        trufflehog --results value (default verified,unknown);
-                            add "unverified" to test the pipeline end to end
+  TRUFFLEHOG_CHALK_API_HOSTS comma-separated Chalk API hosts that verify Chalk
+                            credentials (default https://api.chalk.ai,
+                            https://api.staging.chalk.dev)
+  TRUFFLEHOG_INCLUDE_UNVERIFIED  set to 1 to list unverified third-party matches as
+                            warnings too, to test the pipeline end to end
 """
 
 from __future__ import annotations
 
 import hashlib
+import http.server
+import itertools
 import json
 import os
 import platform
@@ -48,7 +70,10 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -64,6 +89,11 @@ TRUFFLEHOG_SHA256 = {
 # blow the hourly budget. The weekly full scan still covers the rest.
 MAX_COMMITS_PER_REF = 400
 ANNOTATION_ROWS = 50
+
+DEFAULT_CHALK_API_HOSTS = "https://api.chalk.ai,https://api.staging.chalk.dev"
+# Pairs to try per chunk. A file of many credentials yields every id x secret
+# combination; past this, the chunk is a fixture or dump, not a leaked pair.
+MAX_CHALK_PAIRS = 16
 
 
 @dataclass(frozen=True)
@@ -187,6 +217,223 @@ def fetch_repo(work: Path, url: str, seed_bundle: str | None) -> Path:
     return repo
 
 
+# -------------------------------------------------------------- Chalk credentials
+
+
+@dataclass(frozen=True)
+class ChalkDetector:
+    name: str  # trufflehog custom detector name; comes back as ExtraData.name
+    label: str
+    client_id: str  # prefix + 16 random bytes in hex (go-api-server cryptohelpers)
+    secret: str  # prefix + 32 random bytes in hex
+    endpoint: str  # "oauth" or "idp"
+
+    def pattern(self, prefix: str, hex_chars: int) -> str:
+        # RE2 has no lookbehind; the leading class keeps client- from matching inside
+        # idp-client- (and secret- inside idp-secret-).
+        return rf"(?:^|[^0-9A-Za-z_-])({re.escape(prefix)}[0-9a-f]{{{hex_chars}}})\b"
+
+    @property
+    def id_regex(self) -> str:
+        return self.pattern(self.client_id, 32)
+
+    @property
+    def secret_regex(self) -> str:
+        return self.pattern(self.secret, 64)
+
+    def extract(self, values: list[str], prefix: str, hex_chars: int) -> list[str]:
+        # Python-side twin of pattern(). It ends with a lookahead rather than \b
+        # because trufflehog's Raw runs the ID and secret together
+        # ("token-<hex>ts-<hex>").
+        pattern = (
+            rf"(?<![0-9A-Za-z_-]){re.escape(prefix)}[0-9a-f]{{{hex_chars}}}(?![0-9a-f])"
+        )
+        found = set()
+        for value in values:
+            found.update(re.findall(pattern, value))
+        return sorted(found)
+
+
+CHALK_DETECTORS = {
+    d.name: d
+    for d in (
+        # go-api-server/agent/service.go: service tokens.
+        ChalkDetector(
+            "ChalkServiceToken", "Chalk service token", "token-", "ts-", "oauth"
+        ),
+        # go-api-server/auth/module.go: user and CLI credentials.
+        ChalkDetector(
+            "ChalkUserCredential",
+            "Chalk user credential",
+            "client-",
+            "secret-",
+            "oauth",
+        ),
+        # go-api-server/idp/clients.go: IdP (OIDC) clients.
+        ChalkDetector(
+            "ChalkIdpClient", "Chalk IdP client", "idp-client-", "idp-secret-", "idp"
+        ),
+    )
+}
+
+
+class ChalkVerifier:
+    """Answers trufflehog's custom-detector verify webhook on 127.0.0.1.
+
+    trufflehog POSTs {detector name: {"client_id": [...], "client_secret": [...]}}
+    and treats HTTP 200 as verified. The verifier remembers which host accepted
+    each client ID so findings can say where to revoke it.
+    """
+
+    def __init__(self, hosts: list[str]) -> None:
+        self.hosts = hosts
+        self.lock = threading.Lock()
+        self.cache: dict[tuple[str, str], tuple[str | None, str]] = {}
+        self.live: dict[str, str] = {}  # client id -> host that accepted it
+        self.errors: dict[str, str] = {}  # client id -> why no host could answer
+        self.checks = 0
+        verifier = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:  # noqa: N802 (http.server's naming)
+                try:
+                    body = json.loads(
+                        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                    )
+                    ok = verifier.handle(self.path.strip("/"), body)
+                except Exception as exc:  # never let a bad request kill the scan
+                    log(f"chalk verifier: {type(exc).__name__}")
+                    ok = False
+                self.send_response(200 if ok else 403)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *args: object) -> None:
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self) -> None:
+        self.server.shutdown()
+
+    def handle(self, name: str, body: dict) -> bool:
+        detector = CHALK_DETECTORS.get(name)
+        if detector is None:
+            return False
+        groups = body.get(name) or next(iter(body.values()), {})
+        ids = detector.extract(groups.get("client_id", []), detector.client_id, 32)
+        secrets = detector.extract(groups.get("client_secret", []), detector.secret, 64)
+        live = False
+        for client_id, secret in itertools.islice(
+            itertools.product(ids, secrets), MAX_CHALK_PAIRS
+        ):
+            host, error = self.check(detector, client_id, secret)
+            with self.lock:
+                if host:
+                    self.live[client_id] = host
+                    live = True
+                elif error:
+                    self.errors.setdefault(client_id, error)
+        return live
+
+    def check(
+        self, detector: ChalkDetector, client_id: str, secret: str
+    ) -> tuple[str | None, str]:
+        """(host that accepted the pair, or None; error if no host could answer)."""
+        key = (client_id, secret)
+        with self.lock:
+            if key in self.cache:
+                return self.cache[key]
+        errors = []
+        answered = False
+        host_found = None
+        for host in self.hosts:
+            try:
+                live = self.ask(detector, host, client_id, secret)
+            except (OSError, ValueError) as exc:
+                errors.append(
+                    f"{urllib.parse.urlparse(host).netloc}: {type(exc).__name__}"
+                )
+                continue
+            answered = True
+            if live:
+                host_found = host
+                break
+        result = (host_found, "" if answered else "; ".join(errors))
+        with self.lock:
+            self.cache[key] = result
+            self.checks += 1
+        return result
+
+    def ask(
+        self, detector: ChalkDetector, host: str, client_id: str, secret: str
+    ) -> bool:
+        if detector.endpoint == "idp":
+            url = f"{host}/idp/token"
+            data = urllib.parse.urlencode(
+                {
+                    "grant_type": "authorization_code",
+                    "client_id": client_id,
+                    "client_secret": secret,
+                }
+            ).encode()
+            content_type = "application/x-www-form-urlencoded"
+        else:
+            url = f"{host}/v1/oauth/token"
+            data = json.dumps(
+                {
+                    "client_id": client_id,
+                    "client_secret": secret,
+                    "grant_type": "client_credentials",
+                    "expires_at": "1m",
+                }
+            ).encode()
+            content_type = "application/json"
+        request = urllib.request.Request(
+            url,
+            data=data,
+            method="POST",
+            headers={
+                "Content-Type": content_type,
+                "User-Agent": "chalk-trufflehog-scan",
+            },
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=20) as response:
+                status, payload = response.status, b""
+        except urllib.error.HTTPError as exc:
+            status, payload = exc.code, exc.read()
+        if detector.endpoint == "idp":
+            # Client authentication passed; only the (absent) code was rejected.
+            return (
+                status == 400
+                and json.loads(payload or b"{}").get("error") == "invalid_request"
+            )
+        if status == 200:
+            return True
+        if status in (400, 401, 403):
+            return False
+        raise ValueError(f"HTTP {status}")
+
+    def write_config(self, path: Path) -> Path:
+        lines = ["detectors:"]
+        for d in CHALK_DETECTORS.values():
+            lines += [
+                f"  - name: {d.name}",
+                f"    keywords: [{json.dumps(d.secret)}]",
+                "    regex:",
+                f"      client_id: {json.dumps(d.id_regex)}",
+                f"      client_secret: {json.dumps(d.secret_regex)}",
+                "    verify:",
+                f"      - endpoint: http://127.0.0.1:{self.port}/{d.name}",
+                "        unsafe: true",
+            ]
+        path.write_text("\n".join(lines) + "\n")
+        return path
+
+
 # --------------------------------------------------------------------- recent mode
 
 
@@ -282,7 +529,12 @@ def added_lines_by_path(patch: str) -> list[tuple[str, list[str], list[int]]]:
 
 
 def scan_recent(
-    trufflehog: str, repo: Path, work: Path, default_branch: str, window: float
+    trufflehog: str,
+    repo: Path,
+    work: Path,
+    default_branch: str,
+    window: float,
+    verifier: ChalkVerifier,
 ) -> list[Finding]:
     section(":mag: Selecting recent commits")
     commits = recent_commits(repo, default_branch, window)
@@ -301,7 +553,7 @@ def scan_recent(
 
     section(":pig: Running trufflehog over added lines")
     findings = []
-    for result in run_trufflehog(trufflehog, ["filesystem", str(out)]):
+    for result in run_trufflehog(trufflehog, ["filesystem", str(out)], verifier):
         meta = result.get("SourceMetadata", {}).get("Data", {}).get("Filesystem", {})
         entry = index.get(Path(meta.get("file", "")).name)
         if entry is None:
@@ -318,6 +570,7 @@ def scan_recent(
                 line,
                 emails[entry["commit"]],
                 commits[entry["commit"]],
+                verifier,
             )
         )
     return findings
@@ -326,10 +579,12 @@ def scan_recent(
 # ----------------------------------------------------------------------- full mode
 
 
-def scan_full(trufflehog: str, repo: Path) -> list[Finding]:
+def scan_full(trufflehog: str, repo: Path, verifier: ChalkVerifier) -> list[Finding]:
     section(":pig: Running trufflehog over the full history of every branch")
     findings = []
-    for result in run_trufflehog(trufflehog, ["git", f"file://{repo}", "--bare"]):
+    for result in run_trufflehog(
+        trufflehog, ["git", f"file://{repo}", "--bare"], verifier
+    ):
         meta = result.get("SourceMetadata", {}).get("Data", {}).get("Git", {})
         findings.append(
             to_finding(
@@ -339,6 +594,7 @@ def scan_full(trufflehog: str, repo: Path) -> list[Finding]:
                 int(meta.get("line") or 0),
                 meta.get("email", ""),
                 "",
+                verifier,
             )
         )
     return findings
@@ -347,11 +603,20 @@ def scan_full(trufflehog: str, repo: Path) -> list[Finding]:
 # ------------------------------------------------------------------------- shared
 
 
-def run_trufflehog(trufflehog: str, source: list[str]) -> list[dict]:
+def run_trufflehog(
+    trufflehog: str, source: list[str], verifier: ChalkVerifier
+) -> list[dict]:
+    config = verifier.write_config(
+        Path(tempfile.mkdtemp(prefix="trufflehog-config-")) / "chalk-detectors.yaml"
+    )
     args = [
         trufflehog,
         *source,
-        f"--results={os.environ.get('TRUFFLEHOG_RESULTS', 'verified,unknown')}",
+        f"--config={config}",
+        # Unverified results are kept only for the Chalk detectors (filtered below):
+        # a Chalk-format pair that no host accepts is worth a warning, while
+        # unverified third-party matches are mostly noise.
+        "--results=verified,unknown,unverified",
         "--json",
         "--no-update",
         "--no-color",
@@ -367,13 +632,30 @@ def run_trufflehog(trufflehog: str, source: list[str]) -> list[dict]:
             log(scrub_log_line(line))
     if result.returncode not in (0, 183):
         raise SystemExit(f"trufflehog exited {result.returncode}")
-    log(f"trufflehog finished in {time.monotonic() - started:.0f}s")
+    log(
+        f"trufflehog finished in {time.monotonic() - started:.0f}s; {verifier.checks} Chalk credential checks"
+    )
+    include_unverified = os.environ.get("TRUFFLEHOG_INCLUDE_UNVERIFIED") == "1"
     results = []
     for line in result.stdout.splitlines():
         line = line.strip()
-        if line.startswith("{"):
-            results.append(json.loads(line))
+        if not line.startswith("{"):
+            continue
+        found = json.loads(line)
+        if (
+            found.get("Verified")
+            or found.get("VerificationError")
+            or chalk_detector(found)
+            or include_unverified
+        ):
+            results.append(found)
     return results
+
+
+def chalk_detector(result: dict) -> ChalkDetector | None:
+    if result.get("DetectorName") != "CustomRegex":
+        return None
+    return CHALK_DETECTORS.get(str((result.get("ExtraData") or {}).get("name", "")))
 
 
 def scrub_log_line(line: str) -> str:
@@ -392,8 +674,16 @@ def scrub_log_line(line: str) -> str:
 
 
 def to_finding(
-    result: dict, commit: str, path: str, line: int, email: str, ref: str
+    result: dict,
+    commit: str,
+    path: str,
+    line: int,
+    email: str,
+    ref: str,
+    verifier: ChalkVerifier,
 ) -> Finding:
+    if detector := chalk_detector(result):
+        return chalk_finding(detector, result, commit, path, line, email, ref, verifier)
     redacted = str(result.get("Redacted") or "")
     raw = str(result.get("Raw") or "")
     # Some detectors put the whole credential in Redacted. Never echo more than a
@@ -413,6 +703,45 @@ def to_finding(
     )
 
 
+def chalk_finding(
+    detector: ChalkDetector,
+    result: dict,
+    commit: str,
+    path: str,
+    line: int,
+    email: str,
+    ref: str,
+    verifier: ChalkVerifier,
+) -> Finding:
+    # The client ID is an identifier, not a secret: show it whole so the credential
+    # can be found and revoked. The secret is never shown.
+    ids = detector.extract([str(result.get("Raw") or "")], detector.client_id, 32)
+    client_id = ids[0] if ids else ""
+    host = verifier.live.get(client_id, "")
+    verified = bool(result.get("Verified")) and bool(host)
+    if verified:
+        label, error = (
+            f"{detector.label} (live on {urllib.parse.urlparse(host).netloc})",
+            "",
+        )
+    else:
+        error = verifier.errors.get(client_id) or "rejected by " + ", ".join(
+            urllib.parse.urlparse(h).netloc for h in verifier.hosts
+        )
+        label = detector.label
+    return Finding(
+        detector=label,
+        verified=verified,
+        verification_error=error,
+        commit=commit,
+        path=path,
+        line=line,
+        email=email,
+        redacted=client_id,
+        ref=ref,
+    )
+
+
 def github_base(url: str) -> str | None:
     match = re.search(r"github\.com[:/](.+?)(?:\.git)?$", url)
     return f"https://github.com/{match.group(1)}" if match else None
@@ -425,7 +754,7 @@ def md_cell(value: str) -> str:
 def render(findings: list[Finding], verified: bool, repo_url: str) -> str:
     base = github_base(repo_url)
     rows = [
-        "| Detector | Commit | Location | Branch | Author | Redacted |",
+        "| Detector | Commit | Location | Branch | Author | Redacted / client ID |",
         "|---|---|---|---|---|---|",
     ]
     for f in findings[:ANNOTATION_ROWS]:
@@ -440,10 +769,11 @@ def render(findings: list[Finding], verified: bool, repo_url: str) -> str:
         detector = (
             f.detector
             if verified
-            else f"{f.detector} ({md_cell(f.verification_error)[:80]})"
+            else f"{f.detector} [{md_cell(f.verification_error)[:80]}]"
         )
+        redacted = f"`{md_cell(f.redacted)}`" if f.redacted else ""
         rows.append(
-            f"| {md_cell(detector)} | {commit} | {location} | {md_cell(f.ref)} | {md_cell(f.email)} | `{md_cell(f.redacted)}` |"
+            f"| {md_cell(detector)} | {commit} | {location} | {md_cell(f.ref)} | {md_cell(f.email)} | {redacted} |"
         )
     if len(findings) > ANNOTATION_ROWS:
         rows.append(f"\n…and {len(findings) - ANNOTATION_ROWS} more.")
@@ -481,10 +811,19 @@ def main() -> int:
         section(":pig: Installing trufflehog")
         trufflehog = install_trufflehog(work)
         repo = fetch_repo(work, repo_url, os.environ.get("TRUFFLEHOG_SEED_BUNDLE"))
-        if mode == "full":
-            findings = scan_full(trufflehog, repo)
-        else:
-            findings = scan_recent(trufflehog, repo, work, default_branch, window)
+        hosts = os.environ.get("TRUFFLEHOG_CHALK_API_HOSTS") or DEFAULT_CHALK_API_HOSTS
+        verifier = ChalkVerifier(
+            [h.strip().rstrip("/") for h in hosts.split(",") if h.strip()]
+        )
+        try:
+            if mode == "full":
+                findings = scan_full(trufflehog, repo, verifier)
+            else:
+                findings = scan_recent(
+                    trufflehog, repo, work, default_branch, window, verifier
+                )
+        finally:
+            verifier.close()
 
     # The same secret often appears in several commits; keep every occurrence but
     # sort so one credential's rows sit together.
@@ -497,8 +836,10 @@ def main() -> int:
     log(f"{len(verified)} verified, {len(unknown)} unverifiable")
     if unknown:
         annotate(
-            f"**trufflehog: {len(unknown)} possible secrets could not be verified** ({scope}). "
-            f"Verification errored, so these may or may not be live.\n\n{render(unknown, False, repo_url)}",
+            f"**trufflehog: {len(unknown)} possible secrets could not be confirmed live** ({scope}). "
+            "Either verification errored, or a Chalk-format credential was rejected by every Chalk "
+            "API host checked (usually a fixture). The reason is in brackets.\n\n"
+            f"{render(unknown, False, repo_url)}",
             "warning",
             "trufflehog-unknown",
         )
