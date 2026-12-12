@@ -32,12 +32,13 @@ from __future__ import annotations
 import logging
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Literal
 
+from connectrpc.code import Code
 from connectrpc.errors import ConnectError as ConnectRpcError
 from protobuf import Oneof
 from protobuf.wkt import FieldMask
@@ -842,13 +843,13 @@ class ScalingGroup:
             self._scaling_group_info.status,
         )
 
-        # 4. Poll until the backing pod is actually ready to serve.
+        # 4. Wait until the backing pod is actually ready to serve.
         if not _scaling_group_info_is_ready(
             self._scaling_group_info,
             require_ready_replicas=self._min_replicas > 0,
         ):
             progress_update(key, detail="Waiting for readiness")
-            self._poll_until_ready(
+            self._wait_until_ready(
                 poll_interval=poll_interval,
                 timeout=ready_timeout,
                 require_ready_replicas=self._min_replicas > 0,
@@ -1013,14 +1014,14 @@ class ScalingGroup:
             raise ScalingGroupError("UpdateScalingGroup returned no scaling group")
         self._scaling_group_info = _parse_scaling_group_response(response.scaling_group)
         if wait_ready:
-            self._poll_until_ready(
+            self._wait_until_ready(
                 poll_interval=poll_interval,
                 timeout=timeout,
                 require_ready_replicas=self._min_replicas > 0,
             )
         return self
 
-    def _poll_until_ready(
+    def _wait_until_ready(
         self,
         *,
         poll_interval: float,
@@ -1029,41 +1030,50 @@ class ScalingGroup:
     ) -> None:
         assert self._scaling_group_id is not None
         deadline = time.monotonic() + timeout
-        info = self._scaling_group_info
         status_log = _StatusLogger(
             logger,
             f"Scaling group {self._scaling_group_id}",
             progress_key=f"scaling_group:{id(self)}",
         )
-        while time.monotonic() < deadline:
-            stub = self._client.stub(sg_connect.ScalingGroupManagerServiceClientSync)
-            try:
-                response = self._client.call(
-                    stub.get_scaling_group,
-                    sg_pb.GetScalingGroupRequest(id=self._scaling_group_id),
+
+        def observe(group: sg_pb.ScalingGroupResponse | None) -> bool:
+            if group is None or group.id != self._scaling_group_id:
+                raise ScalingGroupError(
+                    "Missing or unexpected scaling group in readiness response"
                 )
-            except ConnectRpcError as exc:
-                raise ScalingGroupError(f"get_scaling_group failed: {exc}") from exc
-            if response.scaling_group is None:
-                raise ScalingGroupError("GetScalingGroup returned no scaling group")
-            info = _parse_scaling_group_response(response.scaling_group)
+            info = _parse_scaling_group_response(group)
             self._scaling_group_info = info
             status_log.update(
                 info.status,
                 ready=info.ready_replicas,
                 available=info.available_replicas,
-                message=response.scaling_group.status_message or "",
+                message=group.status_message or "",
             )
-            if _scaling_group_info_is_ready(
-                info,
-                require_ready_replicas=require_ready_replicas,
-            ):
-                return
             if info.status in ("Failed", "Error"):
                 raise ScalingGroupError(
                     f"Scaling group {self._scaling_group_id} entered {info.status} state"
                 )
-            time.sleep(poll_interval)
+            return _scaling_group_info_is_ready(
+                info, require_ready_replicas=require_ready_replicas
+            )
+
+        stub = self._client.stub(sg_connect.ScalingGroupManagerServiceClientSync)
+        if (remaining := deadline - time.monotonic()) > 0:
+            try:
+                self._stream_until_ready(stub, remaining, observe)
+                return
+            except ConnectRpcError as exc:
+                if exc.code == Code.DEADLINE_EXCEEDED:
+                    raise ScalingGroupError(
+                        f"Scaling group {self._scaling_group_id} readiness deadline exceeded"
+                    ) from exc
+                if exc.code != Code.UNIMPLEMENTED:
+                    raise ScalingGroupError(
+                        f"WatchScalingGroupReadiness failed: {exc}"
+                    ) from exc
+            if self._poll_until_ready(stub, deadline, poll_interval, observe):
+                return
+        info = self._scaling_group_info
         status = info.status if info else "unknown"
         ready = info.ready_replicas if info else 0
         available = info.available_replicas if info else 0
@@ -1071,6 +1081,49 @@ class ScalingGroup:
             f"Scaling group {self._scaling_group_id} not ready after {timeout}s "
             f"(status={status}, ready={ready}, available={available})"
         )
+
+    def _stream_until_ready(
+        self,
+        stub: sg_connect.ScalingGroupManagerServiceClientSync,
+        remaining: float,
+        observe: Callable[[sg_pb.ScalingGroupResponse | None], bool],
+    ) -> None:
+        stream = self._client.call(
+            stub.watch_scaling_group_readiness,
+            sg_pb.WatchScalingGroupReadinessRequest(id=self._scaling_group_id),
+            timeout=max(0.001, remaining),
+        )
+        try:
+            for response in stream:
+                if observe(response.scaling_group):
+                    return
+            raise ScalingGroupError(
+                "Scaling group readiness stream ended before readiness"
+            )
+        finally:
+            if close := getattr(stream, "close", None):
+                close()
+
+    def _poll_until_ready(
+        self,
+        stub: sg_connect.ScalingGroupManagerServiceClientSync,
+        deadline: float,
+        poll_interval: float,
+        observe: Callable[[sg_pb.ScalingGroupResponse | None], bool],
+    ) -> bool:
+        while (remaining := deadline - time.monotonic()) > 0:
+            try:
+                snapshot = self._client.call(
+                    stub.get_scaling_group,
+                    sg_pb.GetScalingGroupRequest(id=self._scaling_group_id),
+                    timeout=max(0.001, remaining),
+                )
+            except ConnectRpcError as exc:
+                raise ScalingGroupError(f"GetScalingGroup failed: {exc}") from exc
+            if observe(snapshot.scaling_group):
+                return True
+            time.sleep(max(0, min(poll_interval, deadline - time.monotonic())))
+        return False
 
     @_instrumented("chalkcompute.scaling_group.call")
     def call(
@@ -1220,25 +1273,9 @@ class ScalingGroup:
         if self._scaling_group_id is None:
             raise ScalingGroupError("No scaling group ID — call .deploy() first.")
 
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            info = self.refresh()
-            if info.status in ("Failed", "Error"):
-                raise ScalingGroupError(
-                    f"Scaling group {self._scaling_group_id} entered {info.status} state"
-                )
-            if _scaling_group_info_is_ready(info):
-                return self
-            time.sleep(poll_interval)
+        self._wait_until_ready(timeout=timeout, poll_interval=poll_interval)
+        return self
 
-        raise ScalingGroupError(
-            f"Scaling group {self._scaling_group_id} not ready after {timeout}s "
-            f"(status={self._scaling_group_info.status if self._scaling_group_info else 'unknown'}, "
-            f"ready={self._scaling_group_info.ready_replicas if self._scaling_group_info else 0}, "
-            f"available={self._scaling_group_info.available_replicas if self._scaling_group_info else 0})"
-        )
-
-    @_instrumented("chalkcompute.scaling_group.delete")
     def delete(self) -> None:
         """Delete the scaling group and clean up associated volumes."""
         owned_volumes = {volume.name: volume for volume in self._owned_volumes}

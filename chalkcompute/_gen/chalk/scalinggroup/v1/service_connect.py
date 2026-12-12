@@ -11,10 +11,10 @@ from typing import TYPE_CHECKING
 from connectrpc.client import ConnectClientSync
 from connectrpc.method import IdempotencyLevel, MethodInfo
 
-from .service_pb import BatchUpdateScalingGroupStatusRequest, BatchUpdateScalingGroupStatusResponse, CreateScalingGroupRequest, CreateScalingGroupResponse, DeleteScalingGroupRequest, DeleteScalingGroupResponse, GetScalingGroupRequest, GetScalingGroupResponse, GetScalingGroupRevisionRequest, GetScalingGroupRevisionResponse, ListScalingGroupReplicasRequest, ListScalingGroupReplicasResponse, ListScalingGroupRevisionsRequest, ListScalingGroupRevisionsResponse, ListScalingGroupsRequest, ListScalingGroupsResponse, UpdateScalingGroupRequest, UpdateScalingGroupResponse
+from .service_pb import BatchUpdateScalingGroupStatusRequest, BatchUpdateScalingGroupStatusResponse, CreateScalingGroupRequest, CreateScalingGroupResponse, DeleteScalingGroupRequest, DeleteScalingGroupResponse, GetScalingGroupRequest, GetScalingGroupResponse, GetScalingGroupRevisionRequest, GetScalingGroupRevisionResponse, ListScalingGroupReplicasRequest, ListScalingGroupReplicasResponse, ListScalingGroupRevisionsRequest, ListScalingGroupRevisionsResponse, ListScalingGroupsRequest, ListScalingGroupsResponse, UpdateScalingGroupRequest, UpdateScalingGroupResponse, WatchScalingGroupReadinessRequest, WatchScalingGroupReadinessResponse
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Iterable, Iterator, Mapping
 
     from connectrpc.codec import Codec
     from connectrpc.compression import Compression
@@ -81,6 +81,28 @@ class ScalingGroupManagerServiceClientSync(ConnectClientSync):
                 service_name="chalk.scalinggroup.v1.ScalingGroupManagerService",
                 input=GetScalingGroupRequest,
                 output=GetScalingGroupResponse,
+                idempotency_level=IdempotencyLevel.UNKNOWN,
+            ),
+            headers=headers,
+            timeout_ms=timeout_ms,
+        )
+    def watch_scaling_group_readiness(
+        self,
+        request: WatchScalingGroupReadinessRequest,
+        *,
+        headers: Headers | Mapping[str, str] | None = None,
+        timeout_ms: int | None = None,
+    ) -> Iterator[WatchScalingGroupReadinessResponse]:
+        """
+        Streams current group state and refreshes on readiness changes.
+        """
+        return self.execute_server_stream(
+            request=request,
+            method=MethodInfo(
+                name="WatchScalingGroupReadiness",
+                service_name="chalk.scalinggroup.v1.ScalingGroupManagerService",
+                input=WatchScalingGroupReadinessRequest,
+                output=WatchScalingGroupReadinessResponse,
                 idempotency_level=IdempotencyLevel.UNKNOWN,
             ),
             headers=headers,
