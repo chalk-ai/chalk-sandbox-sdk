@@ -25,7 +25,8 @@ notify:
       channels:
         - "#security-alerts"
       message: ":rotating_light: trufflehog found live secrets in chalk-sandbox-sdk, or the scan itself failed. The build annotation lists each finding (redacted). Revoke the secret at its provider first."
-    if: build.state == "failed"
+    # Manual test builds can pass TRUFFLEHOG_NOTIFY=0; schedules never set it.
+    if: build.state == "failed" && build.env("TRUFFLEHOG_NOTIFY") != "0"
 
 steps:
   - label: ":pig: trufflehog (${TRUFFLEHOG_SCAN_MODE:-recent})"

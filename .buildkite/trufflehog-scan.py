@@ -337,9 +337,22 @@ INTERNAL_TOKENS = {
         InternalToken("ChalkSignupCode", "Chalk signup code", "sc-", 40),
     )
 }
-# A real secret of 32+ random bytes uses nearly all 16 hex digits; a placeholder
-# (000..., abcabc..., deadbeef...) does not.
+# A real secret of 20+ random bytes uses nearly all 16 hex digits and never repeats
+# a short unit. Placeholders do one or the other: 000..., deadbeefdeadbeef...,
+# 0123456789abcdef0123... (go-api-server/signupcode/code_test.go).
 MIN_DISTINCT_HEX_DIGITS = 10
+MAX_PLACEHOLDER_PERIOD = 16
+
+
+def looks_random(body: str) -> bool:
+    if len(set(body)) < MIN_DISTINCT_HEX_DIGITS:
+        return False
+    for period in range(1, MAX_PLACEHOLDER_PERIOD + 1):
+        if len(body) > period and all(
+            body[i] == body[i % period] for i in range(len(body))
+        ):
+            return False
+    return True
 
 
 class ChalkVerifier:
@@ -794,7 +807,7 @@ def internal_finding(
 ) -> Finding:
     secret = token.extract(str(result.get("Raw") or ""))
     body = secret.removeprefix(token.prefix)
-    realistic = len(set(body)) >= MIN_DISTINCT_HEX_DIGITS
+    realistic = looks_random(body)
     return Finding(
         detector=f"{token.label}: unverifiable, treat as live"
         if realistic
