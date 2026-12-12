@@ -38,6 +38,16 @@ Chalk credentials
       names the host that accepted it and the client ID (not secret) to revoke. A
       pair no host accepts is listed as a warning: usually a fixture.
 
+Internal Chalk secrets
+      go-api-server also generates secrets that never leave the platform (see
+      INTERNAL_TOKENS): the engine secret, the tenant JWT signing key, the
+      NextAuth secret, and signup-link, account-link and signup codes. None can be
+      checked without using it for real (minting an engine token, forging a JWT,
+      consuming a single-use code), so they are not verified. Instead, any match
+      with realistic randomness fails the build as if verified, because these
+      must never appear in git and no fixture uses their formats. A low-variety
+      match such as engine-000... is listed as a warning.
+
 Exit status: 0 clean, 1 verified secrets found, 2 the scan itself failed.
 
 Environment:
@@ -277,6 +287,61 @@ CHALK_DETECTORS = {
 }
 
 
+@dataclass(frozen=True)
+class InternalToken:
+    name: str  # trufflehog custom detector name; comes back as ExtraData.name
+    label: str
+    prefix: str
+    hex_chars: int
+
+    @property
+    def regex(self) -> str:
+        return rf"(?:^|[^0-9A-Za-z_-])({re.escape(self.prefix)}[0-9a-f]{{{self.hex_chars}}})\b"
+
+    def extract(self, value: str) -> str:
+        pattern = rf"(?<![0-9A-Za-z_-]){re.escape(self.prefix)}[0-9a-f]{{{self.hex_chars}}}(?![0-9a-f])"
+        match = re.search(pattern, value)
+        return match.group(0) if match else ""
+
+
+# Every cryptohelpers.GenerateRandomHexStringWithPrefix secret in go-api-server that
+# is not covered by CHALK_DETECTORS. sl- (signup-link public ID) is not a secret.
+INTERNAL_TOKENS = {
+    t.name: t
+    for t in (
+        # app/kube_bootstrap.go: ENGINE_SECRET, the client secret engines exchange for tokens.
+        InternalToken(
+            "ChalkEngineSecret", "Chalk engine secret (ENGINE_SECRET)", "engine-", 64
+        ),
+        # app/kube_bootstrap.go: TENANT_JWT_SECRET, which signs tenant JWTs.
+        InternalToken(
+            "ChalkTenantJwtSecret",
+            "Chalk tenant JWT secret (TENANT_JWT_SECRET)",
+            "tenant-",
+            64,
+        ),
+        # app/kube_bootstrap.go: NEXT_AUTH_SECRET, the frontend session signing key.
+        InternalToken(
+            "ChalkNextAuthSecret",
+            "Chalk NextAuth secret (NEXT_AUTH_SECRET)",
+            "auth-",
+            64,
+        ),
+        # signuplink/module.go: signup-link access token.
+        InternalToken(
+            "ChalkSignupLinkToken", "Chalk signup-link access token", "sla-", 64
+        ),
+        # auth/module.go: account-link code.
+        InternalToken("ChalkAccountLinkCode", "Chalk account-link code", "link-", 64),
+        # signupcode/code.go: self-service signup code.
+        InternalToken("ChalkSignupCode", "Chalk signup code", "sc-", 40),
+    )
+}
+# A real secret of 32+ random bytes uses nearly all 16 hex digits; a placeholder
+# (000..., abcabc..., deadbeef...) does not.
+MIN_DISTINCT_HEX_DIGITS = 10
+
+
 class ChalkVerifier:
     """Answers trufflehog's custom-detector verify webhook on 127.0.0.1.
 
@@ -429,6 +494,13 @@ class ChalkVerifier:
                 "    verify:",
                 f"      - endpoint: http://127.0.0.1:{self.port}/{d.name}",
                 "        unsafe: true",
+            ]
+        for t in INTERNAL_TOKENS.values():
+            lines += [
+                f"  - name: {t.name}",
+                f"    keywords: [{json.dumps(t.prefix)}]",
+                "    regex:",
+                f"      secret: {json.dumps(t.regex)}",
             ]
         path.write_text("\n".join(lines) + "\n")
         return path
@@ -645,17 +717,23 @@ def run_trufflehog(
         if (
             found.get("Verified")
             or found.get("VerificationError")
-            or chalk_detector(found)
+            or custom_detector_name(found)
             or include_unverified
         ):
             results.append(found)
     return results
 
 
-def chalk_detector(result: dict) -> ChalkDetector | None:
+def custom_detector_name(result: dict) -> str:
+    """The name of one of this script's custom detectors that produced result, or ""."""
     if result.get("DetectorName") != "CustomRegex":
-        return None
-    return CHALK_DETECTORS.get(str((result.get("ExtraData") or {}).get("name", "")))
+        return ""
+    name = str((result.get("ExtraData") or {}).get("name", ""))
+    return name if name in CHALK_DETECTORS or name in INTERNAL_TOKENS else ""
+
+
+def chalk_detector(result: dict) -> ChalkDetector | None:
+    return CHALK_DETECTORS.get(custom_detector_name(result))
 
 
 def scrub_log_line(line: str) -> str:
@@ -684,6 +762,8 @@ def to_finding(
 ) -> Finding:
     if detector := chalk_detector(result):
         return chalk_finding(detector, result, commit, path, line, email, ref, verifier)
+    if token := INTERNAL_TOKENS.get(custom_detector_name(result)):
+        return internal_finding(token, result, commit, path, line, email, ref)
     redacted = str(result.get("Redacted") or "")
     raw = str(result.get("Raw") or "")
     # Some detectors put the whole credential in Redacted. Never echo more than a
@@ -699,6 +779,34 @@ def to_finding(
         line=line,
         email=email,
         redacted=redacted[:60],
+        ref=ref,
+    )
+
+
+def internal_finding(
+    token: InternalToken,
+    result: dict,
+    commit: str,
+    path: str,
+    line: int,
+    email: str,
+    ref: str,
+) -> Finding:
+    secret = token.extract(str(result.get("Raw") or ""))
+    body = secret.removeprefix(token.prefix)
+    realistic = len(set(body)) >= MIN_DISTINCT_HEX_DIGITS
+    return Finding(
+        detector=f"{token.label}: unverifiable, treat as live"
+        if realistic
+        else token.label,
+        verified=realistic,
+        verification_error="" if realistic else "looks like a placeholder",
+        commit=commit,
+        path=path,
+        line=line,
+        email=email,
+        # Enough to tell two secrets apart and to grep for, nowhere near enough to use.
+        redacted=f"{token.prefix}{body[:4]}…" if body else "",
         ref=ref,
     )
 
@@ -845,9 +953,11 @@ def main() -> int:
         )
     if verified:
         annotate(
-            f"**trufflehog: {len(verified)} live secrets found** ({scope}). Each was verified "
-            "against its provider just now. Revoke or rotate it at the provider, then remove "
-            "it from the branch. Deleting the commit alone does not make it safe.\n\n"
+            f"**trufflehog: {len(verified)} live secrets found** ({scope}). Each was either "
+            "verified against its provider just now, or is an internal Chalk secret that cannot "
+            "be checked and must be treated as live. Revoke or rotate it at the provider (for "
+            "internal secrets, in the deployment that owns it), then remove it from the branch. "
+            "Deleting the commit alone does not make it safe.\n\n"
             f"{render(verified, True, repo_url)}",
             "error",
             "trufflehog-verified",
