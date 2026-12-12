@@ -68,6 +68,7 @@ Environment:
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import http.server
 import itertools
@@ -117,6 +118,9 @@ class Finding:
     email: str
     redacted: str
     ref: str
+    # Short hash of the raw credential: groups one secret's occurrences without
+    # revealing it, and lets people match alerts across runs.
+    fingerprint: str = ""
 
 
 def log(message: str) -> None:
@@ -773,6 +777,22 @@ def to_finding(
     ref: str,
     verifier: ChalkVerifier,
 ) -> Finding:
+    finding = build_finding(result, commit, path, line, email, ref, verifier)
+    raw = f"{result.get('DetectorName')}|{custom_detector_name(result)}|{result.get('Raw')}|{result.get('RawV2')}"
+    return dataclasses.replace(
+        finding, fingerprint=hashlib.sha256(raw.encode()).hexdigest()[:10]
+    )
+
+
+def build_finding(
+    result: dict,
+    commit: str,
+    path: str,
+    line: int,
+    email: str,
+    ref: str,
+    verifier: ChalkVerifier,
+) -> Finding:
     if detector := chalk_detector(result):
         return chalk_finding(detector, result, commit, path, line, email, ref, verifier)
     if token := INTERNAL_TOKENS.get(custom_detector_name(result)):
@@ -872,21 +892,39 @@ def md_cell(value: str) -> str:
     return value.replace("|", "\\|").replace("\n", " ").replace("`", "'")
 
 
+def group(findings: list[Finding]) -> list[list[Finding]]:
+    """One group per distinct credential, largest first."""
+    groups: dict[tuple[str, str], list[Finding]] = {}
+    for f in findings:
+        groups.setdefault((f.detector, f.fingerprint), []).append(f)
+    return sorted(groups.values(), key=lambda g: (g[0].detector, -len(g)))
+
+
 def render(findings: list[Finding], verified: bool, repo_url: str) -> str:
     base = github_base(repo_url)
     rows = [
-        "| Detector | Commit | Location | Branch | Author | Redacted / client ID |",
+        "| Detector | Fingerprint | Redacted / client ID | Seen | Example | Authors |",
         "|---|---|---|---|---|---|",
     ]
-    for f in findings[:ANNOTATION_ROWS]:
+    groups = group(findings)
+    for occurrences in groups[:ANNOTATION_ROWS]:
+        f = occurrences[0]
         location = f"{f.path}:{f.line}" if f.line else f.path
         if base and f.commit:
-            commit = f"[{f.commit[:10]}]({base}/commit/{f.commit})"
-            location = (
+            example = (
                 f"[{md_cell(location)}]({base}/blob/{f.commit}/{f.path}#L{f.line})"
             )
         else:
-            commit, location = f.commit[:10], md_cell(location)
+            example = md_cell(location)
+        if f.ref:
+            example += f" on {md_cell(f.ref)}"
+        commits = {o.commit for o in occurrences}
+        files = {o.path for o in occurrences}
+        seen = f"{len(occurrences)}× in {len(commits)} commits, {len(files)} files"
+        authors = sorted({o.email for o in occurrences if o.email})
+        author_cell = ", ".join(md_cell(a) for a in authors[:3]) + (
+            f" +{len(authors) - 3}" if len(authors) > 3 else ""
+        )
         detector = (
             f.detector
             if verified
@@ -894,11 +932,19 @@ def render(findings: list[Finding], verified: bool, repo_url: str) -> str:
         )
         redacted = f"`{md_cell(f.redacted)}`" if f.redacted else ""
         rows.append(
-            f"| {md_cell(detector)} | {commit} | {location} | {md_cell(f.ref)} | {md_cell(f.email)} | {redacted} |"
+            f"| {md_cell(detector)} | `{f.fingerprint}` | {redacted} | {seen} | {example} | {author_cell} |"
         )
-    if len(findings) > ANNOTATION_ROWS:
-        rows.append(f"\n…and {len(findings) - ANNOTATION_ROWS} more.")
+    if len(groups) > ANNOTATION_ROWS:
+        rows.append(f"\n…and {len(groups) - ANNOTATION_ROWS} more credentials.")
     return "\n".join(rows)
+
+
+def summarize(findings: list[Finding]) -> None:
+    counts: dict[str, int] = {}
+    for occurrences in group(findings):
+        counts[occurrences[0].detector] = counts.get(occurrences[0].detector, 0) + 1
+    for detector, count in sorted(counts.items(), key=lambda kv: -kv[1]):
+        log(f"  {count:4d}  {detector}")
 
 
 def annotate(body: str, style: str, context: str) -> None:
@@ -954,10 +1000,15 @@ def main() -> int:
     scope = "full history" if mode == "full" else f"commits from the last {window:g}h"
 
     section(":clipboard: Results")
-    log(f"{len(verified)} verified, {len(unknown)} unverifiable")
+    log(
+        f"{len(verified)} verified occurrences ({len(group(verified))} distinct credentials), "
+        f"{len(unknown)} unverifiable ({len(group(unknown))} distinct)"
+    )
+    summarize(verified)
     if unknown:
         annotate(
-            f"**trufflehog: {len(unknown)} possible secrets could not be confirmed live** ({scope}). "
+            f"**trufflehog: {len(group(unknown))} possible secrets could not be confirmed live** "
+            f"({len(unknown)} occurrences, {scope}). "
             "Either verification errored, or a Chalk-format credential was rejected by every Chalk "
             "API host checked (usually a fixture). The reason is in brackets.\n\n"
             f"{render(unknown, False, repo_url)}",
@@ -966,7 +1017,8 @@ def main() -> int:
         )
     if verified:
         annotate(
-            f"**trufflehog: {len(verified)} live secrets found** ({scope}). Each was either "
+            f"**trufflehog: {len(group(verified))} live secrets found** "
+            f"({len(verified)} occurrences, {scope}). Each was either "
             "verified against its provider just now, or is an internal Chalk secret that cannot "
             "be checked and must be treated as live. Revoke or rotate it at the provider (for "
             "internal secrets, in the deployment that owns it), then remove it from the branch. "
