@@ -1,0 +1,48 @@
+# Scans chalk-sandbox-sdk's git history for live secrets with trufflehog and alerts
+# #security-alerts when one is found. Alert only: nothing is revoked automatically.
+#
+# Hourly, it scans commits pushed in the last 3 hours (main, plus every branch whose
+# tip moved, from where it leaves main). Weekly, it scans the full history of every
+# branch. Only secrets trufflehog verifies as live against their provider fail the
+# build. See .buildkite/trufflehog-scan.py.
+on:
+  schedule:
+    - label: "trufflehog hourly scan of recent pushes"
+      cron: "29 * * * * UTC"
+      branch: main
+      message: "Scheduled trufflehog scan (recent pushes)"
+      env:
+        TRUFFLEHOG_SCAN_MODE: "recent"
+    - label: "trufflehog weekly full-history scan"
+      cron: "47 8 * * 0 UTC"
+      branch: main
+      message: "Scheduled trufflehog scan (full history)"
+      env:
+        TRUFFLEHOG_SCAN_MODE: "full"
+
+notify:
+  - slack:
+      channels:
+        - "#security-alerts"
+      message: ":rotating_light: trufflehog found live secrets in chalk-sandbox-sdk, or the scan itself failed. The build annotation lists each finding (redacted). Revoke the secret at its provider first."
+    if: build.state == "failed"
+
+steps:
+  - label: ":pig: trufflehog (${TRUFFLEHOG_SCAN_MODE:-recent})"
+    key: "trufflehog"
+    agents:
+      queue: compile-runner-s
+    timeout_in_minutes: 120
+    concurrency: 1
+    concurrency_group: "trufflehog/chalk-sandbox-sdk/${TRUFFLEHOG_SCAN_MODE:-recent}"
+    env:
+      TRUFFLEHOG_DEFAULT_BRANCH: "main"
+      TRUFFLEHOG_WINDOW_HOURS: "${TRUFFLEHOG_WINDOW_HOURS:-3}"
+      TRUFFLEHOG_REPO_URL: "git@github.com:chalk-ai/chalk-sandbox-sdk.git"
+    command: "python3 .buildkite/trufflehog-scan.py"
+    retry:
+      automatic:
+        - exit_status: -1
+          limit: 2
+        - exit_status: 255
+          limit: 2
