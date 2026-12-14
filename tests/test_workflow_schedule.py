@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -56,11 +57,13 @@ def _desired(
     *,
     workflow_name: str = "score_batch",
     schedule: str = "1m",
+    workflow_options: dict[str, Any] | None = None,
 ) -> _PreparedSchedule:
     return _PreparedSchedule(
         name="nightly",
         workflow_name=workflow_name,
         schedule=schedule,
+        workflow_options=workflow_options or {},
     )
 
 
@@ -75,11 +78,22 @@ def _stored(workflow_name: str = "score_batch") -> dict:
     }
 
 
-def test_create_workflow_schedule_uses_worker_queue(
+def test_create_workflow_schedule_uses_worker_queue_and_saved_arguments(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client, calls = _record_rpc(monkeypatch, (200, {}), (200, {"schedule": _stored()}))
-    apply_workflow_schedules(client, _QUEUE, [_desired()])
+    apply_workflow_schedules(
+        client,
+        _QUEUE,
+        [
+            _desired(
+                workflow_options={
+                    "inputs": {"batch": "daily"},
+                    "executionTimeout": "7200s",
+                }
+            )
+        ],
+    )
 
     assert calls == [
         ("ListWorkflowSchedules", {"filters": {"taskQueue": _QUEUE}, "limit": 100}),
@@ -92,6 +106,8 @@ def test_create_workflow_schedule_uses_worker_queue(
                     "workflow": {
                         "workflowName": "score_batch",
                         "taskQueue": _QUEUE,
+                        "inputs": {"batch": "daily"},
+                        "executionTimeout": "7200s",
                     },
                 },
             },
@@ -129,6 +145,32 @@ def test_update_workflow_schedule_preserves_pause_and_id_across_pages(
         },
     )
     assert len(calls) == 3
+
+
+def test_named_schedule_update_can_clear_inputs_and_execution_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, calls = _record_rpc(
+        monkeypatch,
+        (200, {"schedules": [_stored()]}),
+        (200, {"schedule": _stored()}),
+    )
+    apply_workflow_schedules(
+        client,
+        _QUEUE,
+        [_desired(workflow_options={"inputs": None, "executionTimeout": None})],
+    )
+
+    request = calls[-1][1]
+    assert request["updateMask"] == (
+        "spec.schedule,spec.workflow.workflowName,"
+        "spec.workflow.inputs,spec.workflow.executionTimeout"
+    )
+    assert request["update"]["spec"]["workflow"] == {
+        "workflowName": "score_batch",
+        "inputs": None,
+        "executionTimeout": None,
+    }
 
 
 def test_concurrent_schedule_create_refreshes_and_updates_the_matching_id(

@@ -5,9 +5,10 @@ from __future__ import annotations
 import inspect
 import json
 import os
-from collections.abc import Sequence
-from dataclasses import dataclass
-from typing import Any
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import timedelta
+from typing import TYPE_CHECKING, Any
 
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError as ConnectRpcError
@@ -16,54 +17,189 @@ from chalkcompute._connect import ConnectClient
 from chalkcompute._http import HTTP_TRANSPORT_ERRORS, SYNC_HTTP_CLIENT
 from chalkcompute._workflow import WorkflowError
 
+if TYPE_CHECKING:
+    from chalk.workflows import WorkflowDefinition
+
+
+@dataclass(frozen=True)
+class WorkflowSchedule:
+    """A named schedule to create or update when a workflow worker is deployed.
+
+    ``workflow`` is a decorated workflow from the worker's source or its
+    registered name. ``schedule`` is a UTC crontab or Chalk duration string.
+    ``inputs`` supplies fixed JSON keyword arguments for every firing.
+    ``execution_timeout`` bounds the entire Temporal execution, including
+    time spent waiting for the worker. Redeploying a named schedule
+    replaces its inputs and timeout, clearing either value if omitted.
+    Schedule names are unique within each Chalk environment.
+    """
+
+    workflow: WorkflowDefinition[..., Any] | str
+    schedule: str
+    name: str = field(kw_only=True)
+    inputs: Mapping[str, Any] | None = field(default=None, kw_only=True)
+    execution_timeout: str | timedelta | None = field(default=None, kw_only=True)
+
 
 @dataclass(frozen=True)
 class _PreparedSchedule:
     name: str
     workflow_name: str
     schedule: str
+    workflow_options: dict[str, Any] = field(default_factory=dict)
 
 
 def prepare_workflow_schedules(
-    schedules: Sequence[str] | None, *, source: str, worker_name: str
+    schedules: Sequence[str | WorkflowSchedule] | None, *, source: str, worker_name: str
 ) -> list[_PreparedSchedule]:
     if schedules is None:
         return []
     if not isinstance(schedules, Sequence) or isinstance(schedules, (str, bytes)):
-        raise TypeError("schedules must be a sequence containing one schedule string")
+        raise TypeError(
+            "schedules must be a sequence of strings or WorkflowSchedule objects"
+        )
     if not schedules:
         return []
-    if len(schedules) != 1:
-        raise ValueError("Pass a single schedule string in schedules")
-    schedule = schedules[0]
-    if not isinstance(schedule, str):
-        raise TypeError("The schedule must be a string")
-    if not schedule.strip():
-        raise ValueError("The schedule must be non-empty")
 
-    from chalk.workflows import WORKFLOW_REGISTRY
+    from chalk.workflows import WORKFLOW_REGISTRY, WorkflowDefinition
 
     source_path = os.path.realpath(source)
-    definitions = [
-        workflow
+    definitions = {
+        workflow.name: workflow
         for workflow in WORKFLOW_REGISTRY.values()
         if os.path.realpath(workflow.filename) == source_path
-    ]
-    if len(definitions) != 1:
-        raise ValueError(
-            f"Expected one loaded @workflow defined in {source!r}. "
-            "Define or import the workflow before deploying its source file."
+    }
+    if isinstance(schedules[0], str):
+        if len(schedules) != 1:
+            raise ValueError(
+                "Use named WorkflowSchedule objects for multiple schedules"
+            )
+        schedule = schedules[0].strip()
+        if not schedule:
+            raise ValueError("The schedule must be non-empty")
+        if len(definitions) != 1:
+            raise ValueError(
+                f"Expected one loaded @workflow defined in {source!r}. "
+                "Define or import it before deploying, or identify it with WorkflowSchedule."
+            )
+        (workflow,) = definitions.values()
+        try:
+            inspect.signature(workflow.fn).bind()
+        except TypeError as exc:
+            raise ValueError(
+                f"Scheduled workflow {workflow.name!r} must be callable without arguments: {exc}"
+            ) from exc
+        return [_PreparedSchedule(f"{worker_name}.default", workflow.name, schedule)]
+
+    prepared = []
+    for entry in schedules:
+        if not isinstance(entry, WorkflowSchedule):
+            raise TypeError("Each schedule must be a string or a WorkflowSchedule")
+
+        workflow = entry.workflow
+        if isinstance(workflow, WorkflowDefinition):
+            workflow_name = workflow.name
+            if os.path.realpath(workflow.filename) != source_path:
+                raise ValueError(
+                    f"Workflow {workflow_name!r} is not defined in {source!r}"
+                )
+        elif isinstance(workflow, str):
+            workflow_name = workflow
+            workflow = definitions.get(workflow_name)
+            if definitions and workflow is None:
+                raise ValueError(
+                    f"Workflow {workflow_name!r} is not defined in {source!r}"
+                )
+        else:
+            raise TypeError(
+                "WorkflowSchedule.workflow must be a decorated workflow or its name"
+            )
+
+        if not isinstance(entry.name, str) or not entry.name.strip():
+            raise ValueError("WorkflowSchedule.name must be a non-empty string")
+        if not workflow_name.strip():
+            raise ValueError("WorkflowSchedule.workflow must name a workflow")
+        if not isinstance(entry.schedule, str) or not entry.schedule.strip():
+            raise ValueError("WorkflowSchedule.schedule must be a non-empty string")
+
+        inputs = _json_inputs(entry.inputs)
+        if workflow is not None:
+            try:
+                inspect.signature(workflow.fn).bind(**(inputs or {}))
+            except TypeError as exc:
+                raise ValueError(
+                    f"Schedule {entry.name!r} inputs do not match workflow {workflow_name!r}: {exc}"
+                ) from exc
+        prepared.append(
+            _PreparedSchedule(
+                name=entry.name,
+                workflow_name=workflow_name,
+                schedule=entry.schedule.strip(),
+                workflow_options={
+                    "inputs": inputs,
+                    "executionTimeout": _duration_json(entry.execution_timeout),
+                },
+            )
         )
-    (workflow,) = definitions
+
+    if len({schedule.name for schedule in prepared}) != len(prepared):
+        raise ValueError("Workflow schedule names must be unique")
+    if len({schedule.workflow_name for schedule in prepared}) != 1:
+        raise ValueError("Schedules for one worker must target the same workflow")
+    return prepared
+
+
+def _json_inputs(inputs: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    if inputs is None:
+        return None
+    if not isinstance(inputs, Mapping):
+        raise ValueError("WorkflowSchedule.inputs must map string keys to JSON values")
+
+    def exact_int(value: str) -> int:
+        number = int(value)
+        if abs(number) > 2**53:
+            raise ValueError(
+                "integers larger than 2**53 in magnitude must be passed as strings"
+            )
+        return number
+
     try:
-        inspect.signature(workflow.fn).bind()
-    except TypeError as exc:
-        raise ValueError(
-            f"Scheduled workflow {workflow.name!r} must be callable without arguments: {exc}"
-        ) from exc
-    return [
-        _PreparedSchedule(f"{worker_name}.default", workflow.name, schedule.strip())
-    ]
+        values = dict(inputs)
+        encoded = json.dumps(values, allow_nan=False)
+        _check_json_keys(values)
+        # Protobuf Struct stores numbers as doubles. Reject values that could lose precision.
+        return json.loads(encoded, parse_int=exact_int)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid WorkflowSchedule.inputs: {exc}") from exc
+
+
+def _check_json_keys(value: Any) -> None:
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise ValueError("JSON object keys must be strings")
+            _check_json_keys(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _check_json_keys(item)
+
+
+def _duration_json(timeout: str | timedelta | None) -> str | None:
+    if timeout is None:
+        return None
+    if isinstance(timeout, str):
+        from chalk.utils.duration import parse_chalk_duration
+
+        timeout = parse_chalk_duration(timeout)
+    if not isinstance(timeout, timedelta):
+        raise TypeError(
+            "execution_timeout must be a Chalk duration string or timedelta"
+        )
+    if not 1 <= timeout.total_seconds() <= 2**31 - 1:
+        raise ValueError("execution_timeout must be between 1 and 2147483647 seconds")
+    seconds = timeout.days * 86400 + timeout.seconds
+    fraction = f".{timeout.microseconds:06d}" if timeout.microseconds else ""
+    return f"{seconds}{fraction}s"
 
 
 def apply_workflow_schedules(
@@ -76,6 +212,7 @@ def apply_workflow_schedules(
             "workflow": {
                 "workflowName": schedule.workflow_name,
                 "taskQueue": task_queue,
+                **schedule.workflow_options,
             },
         }
         current = existing.get(schedule.name)
@@ -104,7 +241,11 @@ def apply_workflow_schedules(
                 "Choose a different schedule name."
             )
         # Reapplying even unchanged fields lets the server repair a failed cron registration.
-        # The queue is the stable worker identity, including when its workflow is renamed.
+        # The shorthand owns cadence and target. Named schedules also own their inputs and timeout.
+        update_paths = ["spec.schedule", "spec.workflow.workflowName"]
+        update_paths.extend(
+            f"spec.workflow.{field}" for field in schedule.workflow_options
+        )
         _call(
             client,
             "UpdateWorkflowSchedule",
@@ -115,10 +256,11 @@ def apply_workflow_schedules(
                         "schedule": schedule.schedule,
                         "workflow": {
                             "workflowName": schedule.workflow_name,
+                            **schedule.workflow_options,
                         },
                     }
                 },
-                "updateMask": "spec.schedule,spec.workflow.workflowName",
+                "updateMask": ",".join(update_paths),
             },
         )
 

@@ -26,6 +26,7 @@ from chalkcompute._naming import sanitize_dns_label
 from chalkcompute._scaling_group import ScalingGroup
 from chalkcompute._workflow import WorkflowError
 from chalkcompute._workflow_schedule import (
+    WorkflowSchedule,
     apply_workflow_schedules,
     prepare_workflow_schedules,
 )
@@ -165,7 +166,7 @@ def deploy_workflow_worker(
     max_replicas: int = 1,
     shutdown_delay_seconds: int | None = None,
     chalk_identity: bool | ChalkIdentity = False,
-    schedules: Sequence[str] | None = None,
+    schedules: Sequence[str | WorkflowSchedule] | None = None,
     chalk_client: Any | None = None,
 ) -> WorkflowWorker:
     """Deploy a scale-to-zero worker for the workflows defined in ``source``.
@@ -191,8 +192,14 @@ def deploy_workflow_worker(
         the running script is the source. The workflow must be defined or
         imported before the deploy call and callable without arguments.
 
-        Redeploying updates the worker's default schedule in place and
-        preserves its pause state and run history.
+        To name the workflow explicitly, pass a
+        :class:`~chalkcompute.WorkflowSchedule` with the decorated workflow
+        or its registered name. Use the registered name if you pass a
+        separate ``source`` file without importing it. Named entries also
+        support fixed inputs and multiple cadences for the same workflow.
+
+        Redeploying applies only the schedules you supply and preserves
+        their pause state and run history.
     chalk_identity
         Give the worker Chalk credentials that identify the principal deploying it,
         so ``ChalkClient()`` inside a task authenticates without a client id/secret.
