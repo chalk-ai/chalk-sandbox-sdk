@@ -187,14 +187,19 @@ def deploy_workflow_worker(
         Base image for the worker. The source file is added to it, along with the
         packages from ``worker_requirements`` when no image is given.
     schedules
-        Schedules to create or update after deploying. A single string, such as
-        ``schedules=["0 6 * * *"]``, targets the one already loaded workflow
-        defined in ``source`` and passes no inputs. Use named
-        :class:`~chalkcompute.WorkflowSchedule` objects for multiple cadences,
-        fixed inputs, or a workflow that has not been imported by the deploy
-        script. All entries target the same workflow. Updates preserve pauses
-        and history. Omitting the argument or passing an empty list leaves
-        existing schedules alone.
+        If your deployment script defines a single ``@workflow``, pass
+        ``schedules=["0 6 * * *"]`` to run it daily at 06:00 UTC. By default,
+        the running script is the source. The workflow must be defined or
+        imported before the deploy call and callable without arguments.
+
+        To name the workflow explicitly, pass a
+        :class:`~chalkcompute.WorkflowSchedule` with the decorated workflow
+        or its registered name. Use the registered name if you pass a
+        separate ``source`` file without importing it. Named entries also
+        support fixed inputs and multiple cadences for the same workflow.
+
+        Redeploying applies only the schedules you supply and preserves
+        their pause state and run history.
     chalk_identity
         Give the worker Chalk credentials that identify the principal deploying it,
         so ``ChalkClient()`` inside a task authenticates without a client id/secret.
