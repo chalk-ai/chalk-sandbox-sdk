@@ -191,8 +191,8 @@ def deploy_workflow_worker(
         the running script is the source. The workflow must be defined or
         imported before the deploy call and callable without arguments.
 
-        Redeploying updates the worker's default schedule in place and
-        preserves its pause state and run history.
+        Redeploying the default schedule clears saved inputs and execution
+        timeout. It preserves the schedule's pause state and run history.
     chalk_identity
         Give the worker Chalk credentials that identify the principal deploying it,
         so ``ChalkClient()`` inside a task authenticates without a client id/secret.

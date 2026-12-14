@@ -118,7 +118,11 @@ def apply_workflow_schedules(
                         },
                     }
                 },
-                "updateMask": "spec.schedule,spec.workflow.workflowName",
+                # Masked, absent invocation options clear any saved values.
+                "updateMask": (
+                    "spec.schedule,spec.workflow.workflowName,"
+                    "spec.workflow.inputs,spec.workflow.executionTimeout"
+                ),
             },
         )
 
