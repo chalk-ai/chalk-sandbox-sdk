@@ -329,7 +329,7 @@ def test_deploy_workflow_worker_validates_schedule_before_deploying(
     monkeypatch.setattr(workflow_worker_mod, "ScalingGroup", unexpected_group_creation)
     with pytest.raises(ValueError, match="batch_id"):
         deploy_workflow_worker(str(source), schedules=["1h"])
-    with pytest.raises(ValueError, match="single schedule"):
+    with pytest.raises(ValueError, match="named WorkflowSchedule"):
         deploy_workflow_worker(str(source), schedules=["1h", "2h"])
     with pytest.raises(TypeError, match="sequence"):
         deploy_workflow_worker(str(source), schedules="1h")
@@ -340,6 +340,156 @@ def test_deploy_workflow_worker_validates_schedule_before_deploying(
     other_source.write_text(_SCRIPT, encoding="utf-8")
     with pytest.raises(ValueError, match="other_pipeline.py"):
         deploy_workflow_worker(str(other_source), schedules=["1h"])
+
+
+def test_deploy_workflow_worker_applies_named_schedules_with_fixed_inputs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    recording_schedule_deploy: tuple[list[str], object],
+) -> None:
+    source, workflows = _register_schedule_workflows(
+        tmp_path,
+        monkeypatch,
+        """
+        @workflow
+        async def score_batch(batch_id: str) -> str:
+            return batch_id
+        """,
+    )
+    prepared: list[Any] = []
+
+    def apply(_client: Any, _task_queue: str, schedules: Any) -> None:
+        prepared.extend(schedules)
+
+    monkeypatch.setattr(workflow_worker_mod, "apply_workflow_schedules", apply)
+
+    deploy_workflow_worker(
+        str(source),
+        schedules=[
+            cc.WorkflowSchedule(
+                workflows["score_batch"],
+                "0 6 * * *",
+                name="daily-scores",
+                inputs={"batch_id": "daily"},
+                execution_timeout="2h",
+            ),
+            cc.WorkflowSchedule(
+                "score_batch",
+                "0 6 * * 1",
+                name="weekly-scores",
+                inputs={"batch_id": "weekly"},
+            ),
+        ],
+    )
+
+    daily, weekly = prepared
+    assert (daily.name, daily.workflow_name, daily.schedule) == (
+        "daily-scores",
+        "score_batch",
+        "0 6 * * *",
+    )
+    assert daily.workflow_options == {
+        "inputs": {"batch_id": "daily"},
+        "executionTimeout": "7200s",
+    }
+    assert (weekly.name, weekly.workflow_name) == ("weekly-scores", "score_batch")
+    assert weekly.workflow_options == {
+        "inputs": {"batch_id": "weekly"},
+        "executionTimeout": None,
+    }
+
+
+def test_deploy_workflow_worker_accepts_registered_name_from_unloaded_source(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    recording_schedule_deploy: tuple[list[str], object],
+) -> None:
+    from datetime import timedelta
+
+    pytest.importorskip("chalk.workflows")
+    source = tmp_path / "separate_pipeline.py"
+    source.write_text(
+        _SCRIPT + 'raise RuntimeError("deploy must not import this file")\n'
+    )
+    prepared: list[Any] = []
+
+    def apply(_client: Any, _task_queue: str, schedules: Any) -> None:
+        prepared.extend(schedules)
+
+    monkeypatch.setattr(workflow_worker_mod, "apply_workflow_schedules", apply)
+    deploy_workflow_worker(
+        str(source),
+        schedules=[
+            cc.WorkflowSchedule(
+                "score_batch",
+                "1m",
+                name="daily-scores",
+                inputs={"batch_id": "daily"},
+                execution_timeout=timedelta(seconds=3, milliseconds=500),
+            )
+        ],
+    )
+
+    (schedule,) = prepared
+    assert schedule.workflow_name == "score_batch"
+    assert schedule.workflow_options == {
+        "inputs": {"batch_id": "daily"},
+        "executionTimeout": "3.500000s",
+    }
+
+
+def test_deploy_workflow_worker_validates_named_schedules_before_deploying(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source, workflows = _register_schedule_workflows(
+        tmp_path,
+        monkeypatch,
+        """
+        @workflow
+        async def score_batch(batch_id: str) -> str:
+            return batch_id
+
+        @workflow
+        async def summarize() -> None:
+            pass
+        """,
+    )
+
+    def unexpected_group_creation(**kwargs: Any) -> None:
+        pytest.fail(f"Invalid schedules reached worker creation: {kwargs['name']!r}")
+
+    monkeypatch.setattr(workflow_worker_mod, "ScalingGroup", unexpected_group_creation)
+    valid = cc.WorkflowSchedule(
+        workflows["score_batch"], "1h", name="first", inputs={"batch_id": "daily"}
+    )
+    other_workflow = cc.WorkflowSchedule(workflows["summarize"], "1h", name="second")
+    missing_input = cc.WorkflowSchedule(workflows["score_batch"], "1h", name="third")
+
+    with pytest.raises(ValueError, match="same workflow"):
+        deploy_workflow_worker(str(source), schedules=[valid, other_workflow])
+    with pytest.raises(ValueError, match="batch_id"):
+        deploy_workflow_worker(str(source), schedules=[valid, missing_input])
+    with pytest.raises(ValueError, match="score_bacth.*not defined"):
+        deploy_workflow_worker(
+            str(source),
+            schedules=[cc.WorkflowSchedule("score_bacth", "1h", name="typo")],
+        )
+    with pytest.raises(ValueError, match="JSON object keys must be strings"):
+        deploy_workflow_worker(
+            str(source),
+            schedules=[
+                cc.WorkflowSchedule(
+                    workflows["score_batch"],
+                    "1h",
+                    name="invalid-input",
+                    inputs={"batch_id": {1: "first", "1": "second"}},
+                )
+            ],
+        )
+    other_source = tmp_path / "other_pipeline.py"
+    other_source.write_text(_SCRIPT, encoding="utf-8")
+    with pytest.raises(ValueError, match="other_pipeline.py"):
+        deploy_workflow_worker(str(other_source), schedules=[valid])
 
 
 def test_scheduled_workflow_worker_rejects_a_name_that_scaling_groups_would_rename(
