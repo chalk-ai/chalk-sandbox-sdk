@@ -173,6 +173,11 @@ from chalkcompute._sandbox_fs import SandboxFileInfo as SandboxFileInfo
 from chalkcompute._sandbox_fs import SandboxFileSystem as SandboxFileSystem
 from chalkcompute._sandbox_fs import SandboxFileSystemError as SandboxFileSystemError
 from chalkcompute._scaling_group import CronScalingTrigger as CronScalingTrigger
+from chalkcompute._workflow_schedule import WorkflowSchedule as WorkflowSchedule
+from chalkcompute._workflow_schedule import WorkflowScheduleInfo as WorkflowScheduleInfo
+from chalkcompute._workflow_schedule import (
+    list_workflow_schedules as list_workflow_schedules,
+)
 from chalkcompute._workflow_worker import WorkflowWorker as WorkflowWorker
 from chalkcompute._workflow_worker import (
     deploy_workflow_worker as deploy_workflow_worker,
@@ -414,6 +419,9 @@ __all__ = [
     "StartupProbe",
     "CronScalingTrigger",
     "CronScalingWindow",
+    "WorkflowSchedule",
+    "WorkflowScheduleInfo",
+    "list_workflow_schedules",
     "WorkflowWorker",
     "deploy_workflow_worker",
     "run_workflow",

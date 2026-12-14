@@ -264,6 +264,12 @@ _LAZY_MAP: dict[str, tuple[str, str]] = {
     "StartupProbe": ("chalkcompute._scaling_group", "StartupProbe"),
     "CronScalingTrigger": ("chalkcompute._scaling_group", "CronScalingTrigger"),
     "CronScalingWindow": ("chalkcompute._scaling_group", "CronScalingWindow"),
+    "WorkflowSchedule": ("chalkcompute._workflow_schedule", "WorkflowSchedule"),
+    "WorkflowScheduleInfo": ("chalkcompute._workflow_schedule", "WorkflowScheduleInfo"),
+    "list_workflow_schedules": (
+        "chalkcompute._workflow_schedule",
+        "list_workflow_schedules",
+    ),
     # _workflow_worker.py
     "WorkflowWorker": ("chalkcompute._workflow_worker", "WorkflowWorker"),
     "deploy_workflow_worker": (

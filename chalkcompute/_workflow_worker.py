@@ -15,12 +15,21 @@ import os
 import re
 import sys
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Mapping
+from typing import TYPE_CHECKING, Any, Mapping, Sequence
+
+from connectrpc.errors import ConnectError as ConnectRpcError
 
 from chalkcompute._chalk_identity import ChalkIdentity
+from chalkcompute._connect import ConnectError
 from chalkcompute._image import Image
 from chalkcompute._naming import sanitize_dns_label
 from chalkcompute._scaling_group import ScalingGroup
+from chalkcompute._workflow import WorkflowError
+from chalkcompute._workflow_schedule import (
+    WorkflowSchedule,
+    apply_workflow_schedules,
+    prepare_workflow_schedules,
+)
 
 if TYPE_CHECKING:
     from chalkcompute._secret import Secret
@@ -159,6 +168,7 @@ def deploy_workflow_worker(
     max_replicas: int = 1,
     shutdown_delay_seconds: int | None = None,
     chalk_identity: bool | ChalkIdentity = False,
+    schedules: Sequence[str | WorkflowSchedule] | None = None,
     chalk_client: Any | None = None,
 ) -> WorkflowWorker:
     """Deploy a scale-to-zero worker for the workflows defined in ``source``.
@@ -178,6 +188,22 @@ def deploy_workflow_worker(
     image
         Base image for the worker. The source file is added to it, along with the
         packages from ``worker_requirements`` when no image is given.
+    schedules
+        If your deployment script defines a single ``@workflow``, pass
+        ``schedules=["0 6 * * *"]`` to run it daily at 06:00 UTC. By default,
+        the running script is the source. The workflow must be defined or
+        imported before the deploy call and callable without arguments.
+
+        The cron shorthand clears saved inputs and execution timeout.
+
+        To name the workflow explicitly, pass a
+        :class:`~chalkcompute.WorkflowSchedule` with the decorated workflow
+        or its registered name. Use the registered name if you pass a
+        separate ``source`` file without importing it. Named entries also
+        support fixed inputs and multiple cadences for the same workflow.
+
+        Redeploying applies only the schedules you supply and preserves
+        their pause state and run history.
     chalk_identity
         Give the worker Chalk credentials that identify the principal deploying it,
         so ``ChalkClient()`` inside a task authenticates without a client id/secret.
@@ -194,6 +220,15 @@ def deploy_workflow_worker(
     worker_name = name if name is not None else default_worker_name(source)
     task_queue = f"{_TASK_QUEUE_PREFIX}{worker_name}"
     remote_path = f"{_SOURCE_DIR}/{os.path.basename(source)}"
+    prepared_schedules = prepare_workflow_schedules(
+        schedules, source=source, worker_name=worker_name
+    )
+    if prepared_schedules and (
+        not worker_name or worker_name != sanitize_dns_label(worker_name)
+    ):
+        raise ValueError(
+            "Scheduled workflow worker names must be DNS labels, such as 'wf-score-batch'"
+        )
 
     if image is None:
         python = f"{sys.version_info.major}.{sys.version_info.minor}"
@@ -225,7 +260,17 @@ def deploy_workflow_worker(
     )
     # Allow the process to exit after the Temporal SDK's own shutdown grace.
     scaling_group._termination_grace_period_seconds = _GRACEFUL_SHUTDOWN_SECONDS + 60
-    scaling_group.deploy()
+    scaling_group = scaling_group.deploy()
+    if prepared_schedules:
+        try:
+            apply_workflow_schedules(
+                scaling_group._client, task_queue, prepared_schedules
+            )
+        except (ConnectError, ConnectRpcError, WorkflowError) as exc:
+            raise WorkflowError(
+                f"Workflow worker {worker_name!r} was deployed, but its schedules could not all "
+                f"be applied: {exc}. Redeploy to retry."
+            ) from exc
     return WorkflowWorker(scaling_group=scaling_group, task_queue=task_queue)
 
 
