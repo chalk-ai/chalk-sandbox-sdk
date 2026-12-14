@@ -212,6 +212,12 @@ def deploy_workflow_worker(
     prepared_schedules = prepare_workflow_schedules(
         schedules, source=source, worker_name=worker_name
     )
+    if prepared_schedules and (
+        not worker_name or worker_name != sanitize_dns_label(worker_name)
+    ):
+        raise ValueError(
+            "Scheduled workflow worker names must be DNS labels, such as 'wf-score-batch'"
+        )
 
     if image is None:
         python = f"{sys.version_info.major}.{sys.version_info.minor}"

@@ -342,6 +342,28 @@ def test_deploy_workflow_worker_validates_schedule_before_deploying(
         deploy_workflow_worker(str(other_source), schedules=["1h"])
 
 
+def test_scheduled_workflow_worker_rejects_a_name_that_scaling_groups_would_rename(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    recording_schedule_deploy: tuple[list[str], object],
+) -> None:
+    source, _ = _register_schedule_workflows(
+        tmp_path,
+        monkeypatch,
+        """
+        @workflow
+        async def refresh() -> None:
+            pass
+        """,
+    )
+
+    with pytest.raises(ValueError, match="names must be DNS labels"):
+        deploy_workflow_worker(str(source), name="nightly_worker", schedules=["1h"])
+
+    events, _ = recording_schedule_deploy
+    assert not events
+
+
 def test_deploy_workflow_worker_reports_schedule_failure_after_deploy(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
