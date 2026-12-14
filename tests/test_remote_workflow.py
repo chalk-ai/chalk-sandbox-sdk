@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import pickle
 from types import SimpleNamespace
 from typing import Any
 
@@ -224,6 +225,8 @@ def test_result_timeout_stops_waiting_at_the_deadline(clock: _Clock):
 
     assert clock.now - started == pytest.approx(2.5)
     assert all(call.request.wait_seconds <= 2 for call in client.calls)
+    # A hung call must not run past the timeout either.
+    assert all(call.timeout <= 2.5 for call in client.calls)
     assert info.value.failure_type == ""
 
 
@@ -266,6 +269,13 @@ def test_failure_maps_to_its_error_type(status, failure, error):
         _handle(client).result()
 
     assert type(info.value) is error
+    # Errors raised in a worker process must survive the trip to the parent.
+    copy = pickle.loads(pickle.dumps(info.value))
+    assert (type(copy), copy.workflow_id, str(copy)) == (
+        error,
+        "wf-1",
+        str(info.value),
+    )
     assert info.value.failure_message == "task raised"
     if failure is not None:
         assert info.value.failure_type == failure.type

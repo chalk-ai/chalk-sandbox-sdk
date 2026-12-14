@@ -68,8 +68,8 @@ class WorkflowRunError(Exception):
         self,
         message: str,
         *,
-        workflow_id: str,
-        run_id: str | None,
+        workflow_id: str = "",
+        run_id: str | None = None,
         failure_message: str = "",
         failure_type: str = "",
         stack_trace: str = "",
@@ -303,14 +303,17 @@ class WorkflowRunHandle:
             run_id=self.run_id or "",
             wait_seconds=wait_seconds,
         )
-        response = _call_with_retries(
-            lambda: self._client.call(
-                stub.get_workflow_run_result,
-                request,
-                timeout=wait_seconds + _RESULT_RPC_MARGIN_SECONDS,
-            ),
-            deadline=deadline,
-        )
+
+        def call() -> wf_pb.GetWorkflowRunResultResponse:
+            rpc_timeout = wait_seconds + _RESULT_RPC_MARGIN_SECONDS
+            if deadline is not None:
+                # A hung call must not outlast the caller's timeout.
+                rpc_timeout = max(0.1, min(rpc_timeout, deadline - time.monotonic()))
+            return self._client.call(
+                stub.get_workflow_run_result, request, timeout=rpc_timeout
+            )
+
+        response = _call_with_retries(call, deadline=deadline)
         if self.run_id is None:
             self.run_id = response.run_id or None
         return response
@@ -468,8 +471,8 @@ def _is_transient(exc: BaseException) -> bool:
 def _call_with_retries(call: Callable[[], _T], *, deadline: float | None = None) -> _T:
     """Run ``call``, retrying transient failures with full-jitter backoff.
 
-    Requests carry their idempotency key, so a retry after a lost response
-    can't start a second run or deliver a message twice. Without ``deadline``,
+    Start and send requests carry a request_id, so a retry after a lost
+    response can't start a second run or deliver a message twice. Without ``deadline``,
     retries stop after ``_TRANSIENT_RETRY_SECONDS`` and the last error is
     raised; at ``deadline`` they stop with :class:`_TransientDeadlineError`.
     """
