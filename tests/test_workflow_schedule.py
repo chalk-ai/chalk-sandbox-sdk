@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from types import SimpleNamespace
-from typing import Any
 
 import pytest
 
@@ -57,15 +56,11 @@ def _desired(
     *,
     workflow_name: str = "score_batch",
     schedule: str = "1m",
-    inputs: dict[str, Any] | None = None,
-    execution_timeout: str | None = None,
 ) -> _PreparedSchedule:
     return _PreparedSchedule(
         name="nightly",
         workflow_name=workflow_name,
         schedule=schedule,
-        inputs=inputs,
-        execution_timeout=execution_timeout,
     )
 
 
@@ -80,13 +75,11 @@ def _stored(workflow_name: str = "score_batch") -> dict:
     }
 
 
-def test_create_workflow_schedule_uses_worker_queue_and_saved_arguments(
+def test_create_workflow_schedule_uses_worker_queue(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client, calls = _record_rpc(monkeypatch, (200, {}), (200, {"schedule": _stored()}))
-    apply_workflow_schedules(
-        client, _QUEUE, [_desired(inputs={"batch": "daily"}, execution_timeout="7200s")]
-    )
+    apply_workflow_schedules(client, _QUEUE, [_desired()])
 
     assert calls == [
         ("ListWorkflowSchedules", {"filters": {"taskQueue": _QUEUE}, "limit": 100}),
@@ -99,8 +92,6 @@ def test_create_workflow_schedule_uses_worker_queue_and_saved_arguments(
                     "workflow": {
                         "workflowName": "score_batch",
                         "taskQueue": _QUEUE,
-                        "inputs": {"batch": "daily"},
-                        "executionTimeout": "7200s",
                     },
                 },
             },
@@ -131,15 +122,10 @@ def test_update_workflow_schedule_preserves_pause_and_id_across_pages(
                     "schedule": "2m",
                     "workflow": {
                         "workflowName": "score_batch_v2",
-                        "inputs": None,
-                        "executionTimeout": None,
                     },
                 }
             },
-            "updateMask": (
-                "spec.schedule,spec.workflow.workflowName,"
-                "spec.workflow.inputs,spec.workflow.executionTimeout"
-            ),
+            "updateMask": "spec.schedule,spec.workflow.workflowName",
         },
     )
     assert len(calls) == 3
