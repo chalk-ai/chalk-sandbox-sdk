@@ -1037,13 +1037,16 @@ def exact_match(
     candidate, reference = _validate_pair(inputs, "exact_match")
 
     def compare(**columns: Any) -> EvaluationScorerResult:
-        options = {
-            "case_insensitive": case_insensitive,
-            "strip": strip,
-            "normalize_whitespace": normalize_whitespace,
-        }
-        matched = _normalized(columns[candidate], **options) == _normalized(
-            columns[reference], **options
+        matched = _normalized(
+            columns[candidate],
+            case_insensitive=case_insensitive,
+            strip=strip,
+            normalize_whitespace=normalize_whitespace,
+        ) == _normalized(
+            columns[reference],
+            case_insensitive=case_insensitive,
+            strip=strip,
+            normalize_whitespace=normalize_whitespace,
         )
         return EvaluationScorerResult(
             score=1.0 if matched else 0.0, metadata={"matched": matched}

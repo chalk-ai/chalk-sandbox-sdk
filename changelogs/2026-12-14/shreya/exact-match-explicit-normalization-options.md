@@ -1,0 +1,1 @@
+- Pass exact-match scorer normalization options explicitly so its helper calls avoid unsupported dictionary keyword expansion during static compilation.
