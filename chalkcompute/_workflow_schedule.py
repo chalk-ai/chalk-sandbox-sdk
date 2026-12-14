@@ -241,11 +241,6 @@ def apply_workflow_schedules(
                 "Choose a different schedule name."
             )
         # Reapplying even unchanged fields lets the server repair a failed cron registration.
-        # The shorthand owns cadence and target. Named schedules also own their inputs and timeout.
-        update_paths = ["spec.schedule", "spec.workflow.workflowName"]
-        update_paths.extend(
-            f"spec.workflow.{field}" for field in schedule.workflow_options
-        )
         _call(
             client,
             "UpdateWorkflowSchedule",
@@ -260,7 +255,11 @@ def apply_workflow_schedules(
                         },
                     }
                 },
-                "updateMask": ",".join(update_paths),
+                # Masked, absent invocation options clear any saved values.
+                "updateMask": (
+                    "spec.schedule,spec.workflow.workflowName,"
+                    "spec.workflow.inputs,spec.workflow.executionTimeout"
+                ),
             },
         )
 

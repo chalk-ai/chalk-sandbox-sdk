@@ -118,10 +118,12 @@ def test_create_workflow_schedule_uses_worker_queue_and_saved_arguments(
 def test_update_workflow_schedule_preserves_pause_and_id_across_pages(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    previous = _stored("score_batch_v1")
+    previous["spec"]["workflow"].update(inputs={"batch": "old"}, executionTimeout="5s")
     client, calls = _record_rpc(
         monkeypatch,
         (200, {"schedules": [{**_stored(), "name": "other"}], "nextCursor": "page-2"}),
-        (200, {"schedules": [_stored("score_batch_v1")]}),
+        (200, {"schedules": [previous]}),
         (200, {"schedule": _stored("score_batch_v2")}),
     )
     apply_workflow_schedules(
@@ -141,7 +143,10 @@ def test_update_workflow_schedule_preserves_pause_and_id_across_pages(
                     },
                 }
             },
-            "updateMask": "spec.schedule,spec.workflow.workflowName",
+            "updateMask": (
+                "spec.schedule,spec.workflow.workflowName,"
+                "spec.workflow.inputs,spec.workflow.executionTimeout"
+            ),
         },
     )
     assert len(calls) == 3

@@ -192,6 +192,8 @@ def deploy_workflow_worker(
         the running script is the source. The workflow must be defined or
         imported before the deploy call and callable without arguments.
 
+        The cron shorthand clears saved inputs and execution timeout.
+
         To name the workflow explicitly, pass a
         :class:`~chalkcompute.WorkflowSchedule` with the decorated workflow
         or its registered name. Use the registered name if you pass a
