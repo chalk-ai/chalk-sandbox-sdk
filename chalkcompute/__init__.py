@@ -227,6 +227,7 @@ _LAZY_MAP: dict[str, tuple[str, str]] = {
     "SandboxError": ("chalkcompute._sandbox", "SandboxError"),
     "VolumeCommitPolicy": ("chalkcompute._sandbox", "VolumeCommitPolicy"),
     "SandboxInfo": ("chalkcompute._sandbox", "SandboxInfo"),
+    "SandboxReadinessResult": ("chalkcompute._sandbox", "SandboxReadinessResult"),
     "SandboxNotFoundError": ("chalkcompute._sandbox", "SandboxNotFoundError"),
     "SandboxSnapshot": ("chalkcompute._sandbox", "SandboxSnapshot"),
     "SandboxSnapshotError": ("chalkcompute._sandbox", "SandboxSnapshotError"),

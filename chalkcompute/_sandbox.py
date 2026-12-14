@@ -31,8 +31,8 @@ import queue
 import signal
 import time
 import uuid
-from collections.abc import Sequence
-from dataclasses import dataclass, field
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import TYPE_CHECKING, cast
 
@@ -409,6 +409,15 @@ class SandboxSnapshot:
     def delete(self) -> None:
         """Delete this saved snapshot."""
         self._client.delete_snapshot(self.id)
+
+
+@dataclass(frozen=True)
+class SandboxReadinessResult:
+    """Terminal readiness result for one sandbox in a batch wait."""
+
+    id: str
+    status: str
+    status_message: str | None = None
 
 
 @dataclass
@@ -1293,6 +1302,28 @@ class Sandbox:
         self._info = self._fetch_info()
         return self._info
 
+    def wait_until_ready(self, timeout: float = 300.0) -> Sandbox:
+        """Wait until the sandbox is running or reaches another terminal state."""
+        client = self._require_client()
+        sandbox_id = self._require_started()
+        result = client._wait_until_ready_one(sandbox_id, timeout=timeout)
+        if self._info is not None:
+            self._info = replace(
+                self._info,
+                status=result.status,
+                status_message=result.status_message,
+            )
+        if result.status == "running":
+            return self
+        raise _sandbox_creation_error(
+            SandboxInfo(
+                id=result.id,
+                status=result.status,
+                created_at="",
+                status_message=result.status_message,
+            )
+        )
+
     def _fetch_info(self) -> SandboxInfo:
         client = self._require_client()
         sandbox_id = self._id or self._terminated_id
@@ -1509,8 +1540,9 @@ class Sandbox:
         Parameters
         ----------
         wait
-            If ``True``, poll until the sandbox is ready (default ``True``).
+            If ``True``, wait until the sandbox is ready (default ``True``).
         poll_interval
+            Used only when the server does not implement the readiness RPC.
             Initial delay between readiness polls. When omitted, polling starts
             at 25ms and backs off by 50% to 250ms. Image builds retain their
             500ms default polling interval.
@@ -2223,6 +2255,7 @@ _SandboxSnapshotList = list[SandboxSnapshot]
 # Defined before SandboxClient, which has a ``.list()`` method that would
 # otherwise shadow the builtin ``list`` in class-scope name resolution.
 _StrList = list[str]
+_SandboxReadinessResultList = list[SandboxReadinessResult]
 
 
 def _echoes_oidc_token_files(sandbox_info: Any, expected: int) -> bool:
@@ -2396,7 +2429,7 @@ class SandboxClient:
 
         If ``image`` is an ``Image`` spec, this method builds it first and sends
         the resulting image URI to the sandbox service. If ``wait`` is ``True``
-        (the default), this method polls ``GetSandbox`` until the sandbox
+        (the default), this method calls ``WatchSandboxReadiness`` until the sandbox
         reaches "ready" (or "error").
 
         Parameters
@@ -2458,8 +2491,9 @@ class SandboxClient:
             Exact names of Linux syscalls to trace. An empty sequence disables
             syscall tracing.
         wait
-            If ``True``, poll until the sandbox is ready (default ``True``).
+            If ``True``, wait until the sandbox is ready (default ``True``).
         poll_interval
+            Used only when the server does not implement the readiness RPC.
             Initial delay between readiness polls. When omitted, polling starts
             at 25ms and backs off by 50% to 250ms.
         timeout
@@ -2519,8 +2553,9 @@ class SandboxClient:
         sandbox
             A configured sandbox that has not been run.
         wait
-            If ``True``, poll until the sandbox is ready (default ``True``).
+            If ``True``, wait until the sandbox is ready (default ``True``).
         poll_interval
+            Used only when the server does not implement the readiness RPC.
             Initial delay between readiness polls. When omitted, polling starts
             at 25ms and backs off by 50% to 250ms.
         timeout
@@ -2550,6 +2585,8 @@ class SandboxClient:
         poll_interval: float | None,
         timeout: float,
     ) -> None:
+        if wait and (not math.isfinite(timeout) or timeout <= 0):
+            raise ValueError("timeout must be greater than zero")
         spec = ContainerSpec(
             image=image,
             name=sandbox._name,
@@ -2626,11 +2663,33 @@ class SandboxClient:
         info = _pb_to_sandbox_info(resp.sandbox)
 
         if wait and info.status == "pending":
-            info = self._poll_until_ready(
-                info.id,
-                poll_interval=poll_interval,
-                timeout=timeout,
+            deadline = time.monotonic() + timeout
+            result = self._wait_until_ready_one(
+                info.id, timeout=timeout, poll_interval=poll_interval
             )
+            info = replace(
+                info, status=result.status, status_message=result.status_message
+            )
+            if info.status not in ("running", "succeeded"):
+                # Read the full terminal record when possible so create() keeps
+                # exposing diagnostics that are not part of the readiness result.
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise _sandbox_creation_error(info)
+                try:
+                    terminal = self._stub.get_sandbox(
+                        pb.GetSandboxRequest(id=info.id),
+                        headers=self._headers,
+                        timeout_ms=max(1, math.ceil(remaining * 1000)),
+                    )
+                except ConnectRpcError:
+                    pass
+                else:
+                    if terminal.sandbox is not None:
+                        detail = _pb_to_sandbox_info(terminal.sandbox)
+                        if detail.status == info.status:
+                            info = detail
+                raise _sandbox_creation_error(info)
         elif wait and info.status in ("failed", "error", "unknown", "terminated"):
             # The server already reached a terminal, non-running state, so
             # the handle shouldn't claim to be running either.
@@ -2641,6 +2700,109 @@ class SandboxClient:
         # info.id is already sandbox._id, bound above before polling.
         sandbox._info = info
 
+    def wait_until_ready(
+        self,
+        ids: Iterable[str],
+        *,
+        timeout: float = 300.0,
+    ) -> _SandboxReadinessResultList:
+        """Wait for one batch of at most 1,000 sandbox IDs."""
+        requested = list(ids)
+        if not requested:
+            raise ValueError("at least one sandbox id is required")
+        if len(requested) > 1000:
+            raise ValueError("at most 1000 sandbox ids are allowed")
+        if len(set(requested)) != len(requested):
+            raise ValueError("sandbox ids must be unique")
+        if any(not sandbox_id for sandbox_id in requested):
+            raise ValueError("sandbox ids must not be empty")
+        return self._wait_until_ready_batch(
+            requested, timeout=timeout, poll_interval=0.5
+        )
+
+    def _wait_until_ready_batch(
+        self,
+        requested: _StrList,
+        *,
+        timeout: float,
+        poll_interval: float | None,
+    ) -> _SandboxReadinessResultList:
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError("timeout must be greater than zero")
+
+        deadline = time.monotonic() + timeout
+        remaining = timeout
+        pending = dict.fromkeys(requested)
+        outcomes: dict[str, SandboxReadinessResult] = {}
+        while pending:
+            # A server watch lasts at most ten minutes. Larger caller budgets span watches.
+            window = min(remaining, 600.0)
+            try:
+                stream = self._stub.watch_sandbox_readiness(
+                    pb.WatchSandboxReadinessRequest(
+                        ids=list(pending),
+                        timeout=Duration(
+                            seconds=int(window), nanos=int((window % 1) * 1_000_000_000)
+                        ),
+                    ),
+                    headers=self._headers,
+                    timeout_ms=max(1, math.ceil(window * 1000)),
+                )
+                for message in stream:
+                    for result in message.results:
+                        if result.id not in pending:
+                            raise SandboxError(
+                                "unexpected or duplicate sandbox id in readiness stream"
+                            )
+                        del pending[result.id]
+                        outcomes[result.id] = SandboxReadinessResult(
+                            id=result.id,
+                            status=result.status.name.lower(),
+                            status_message=result.status_message
+                            if result.has_field("status_message")
+                            else None,
+                        )
+                if pending:
+                    raise SandboxError(
+                        "readiness stream ended before every sandbox resolved"
+                    )
+            except ConnectRpcError as error:
+                if error.code == Code.UNIMPLEMENTED:
+                    for sandbox_id in pending:
+                        budget = deadline - time.monotonic()
+                        if budget <= 0:
+                            raise SandboxError(
+                                "Timed out waiting for sandbox readiness"
+                            ) from error
+                        try:
+                            info = self._poll_until_ready(
+                                sandbox_id, timeout=budget, poll_interval=poll_interval
+                            )
+                        except SandboxStatusError as exc:
+                            if exc.status is None:
+                                raise
+                            outcomes[sandbox_id] = SandboxReadinessResult(
+                                sandbox_id, exc.status, exc.status_message
+                            )
+                        else:
+                            outcomes[sandbox_id] = SandboxReadinessResult(
+                                sandbox_id, info.status, info.status_message
+                            )
+                    break
+                if error.code != Code.DEADLINE_EXCEEDED or remaining <= window:
+                    _handle_readiness_rpc_error(error, requested)
+                    raise
+                previous = remaining
+                remaining = deadline - time.monotonic()
+                if previous - remaining < window:
+                    _handle_readiness_rpc_error(error, requested)
+                    raise
+                if remaining <= 0:
+                    _handle_readiness_rpc_error(error, requested)
+                    raise
+
+        return [outcomes[sandbox_id] for sandbox_id in requested]
+
     def _poll_until_ready(
         self,
         sandbox_id: str,
@@ -2648,16 +2810,17 @@ class SandboxClient:
         poll_interval: float | None,
         timeout: float,
     ) -> SandboxInfo:
-        """Poll GetSandbox until the sandbox reaches a terminal state."""
+        """Poll GetSandbox for compatibility with servers without the readiness RPC."""
         deadline = time.monotonic() + timeout
         use_default_backoff = poll_interval is None
         if poll_interval is None:
             poll_interval = _DEFAULT_READINESS_POLL_INTERVAL
-        while time.monotonic() < deadline:
+        while (remaining := deadline - time.monotonic()) > 0:
             try:
                 resp = self._stub.get_sandbox(
                     pb.GetSandboxRequest(id=sandbox_id),
                     headers=self._headers,
+                    timeout_ms=max(1, math.ceil(remaining * 1000)),
                 )
             except ConnectRpcError as e:
                 _handle_rpc_error(e, sandbox_id)
@@ -2668,11 +2831,11 @@ class SandboxClient:
             if resp.sandbox is None:
                 raise SandboxCreationError("GetSandbox returned no sandbox")
             info = _pb_to_sandbox_info(resp.sandbox)
-            if info.status in ("running", "succeeded"):
+            if info.status in ("running", "succeeded", "suspended"):
                 return info
             if info.status in ("failed", "error", "unknown", "terminated"):
                 raise _sandbox_creation_error(info)
-            time.sleep(poll_interval)
+            time.sleep(min(poll_interval, max(0.0, deadline - time.monotonic())))
             if use_default_backoff:
                 poll_interval = min(
                     poll_interval + poll_interval / 2,
@@ -2681,6 +2844,18 @@ class SandboxClient:
         raise SandboxError(
             f"Timed out after {timeout}s waiting for sandbox {sandbox_id} to become ready"
         )
+
+    def _wait_until_ready_one(
+        self,
+        sandbox_id: str,
+        *,
+        timeout: float,
+        poll_interval: float | None = None,
+    ) -> SandboxReadinessResult:
+        """Adapt the object-oriented single-sandbox API to the batch RPC."""
+        return self._wait_until_ready_batch(
+            [sandbox_id], timeout=timeout, poll_interval=poll_interval
+        )[0]
 
     def get(self, id: str) -> Sandbox:
         """Get a sandbox handle by ID.
@@ -3169,6 +3344,21 @@ def _handle_rpc_error(e: ConnectRpcError, sandbox_id: str) -> None:
             Code.FAILED_PRECONDITION: (
                 SandboxTerminatedError,
                 f"Sandbox {sandbox_id} has terminated",
+            ),
+        },
+    )
+
+
+def _handle_readiness_rpc_error(
+    error: ConnectRpcError, sandbox_ids: Sequence[str]
+) -> None:
+    subject = sandbox_ids[0] if len(sandbox_ids) == 1 else "batch"
+    raise_for_rpc_error(
+        error,
+        {
+            Code.NOT_FOUND: (
+                SandboxNotFoundError,
+                f"Sandbox {subject} not found",
             ),
         },
     )
