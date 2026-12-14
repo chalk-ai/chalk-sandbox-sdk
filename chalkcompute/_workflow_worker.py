@@ -34,6 +34,8 @@ _MAX_WORKER_NAME_LENGTH = 40
 
 _SOURCE_DIR = "/app"
 
+_GRACEFUL_SHUTDOWN_SECONDS = 10_800
+
 # PEP 723 inline script metadata, e.g. the `# /// script` block `uv run` reads.
 _SCRIPT_METADATA_RE = re.compile(
     r"(?m)^# /// (?P<type>[a-zA-Z0-9-]+)$\s(?P<content>(^#(| .*)$\s)+)^# ///$"
@@ -203,7 +205,12 @@ def deploy_workflow_worker(
         name=worker_name,
         cpu=cpu,
         memory=memory,
-        env=env,
+        env={
+            **(env or {}),
+            "CHALK_WORKFLOW_WORKER_GRACEFUL_SHUTDOWN_SECONDS": str(
+                _GRACEFUL_SHUTDOWN_SECONDS
+            ),
+        },
         secrets=secrets,
         # The worker polls its task queue rather than serving requests; the orchestrator address and the
         # task queue arrive as CHALK_WORKFLOW_ORCHESTRATOR_* env vars set by the platform.
@@ -215,7 +222,10 @@ def deploy_workflow_worker(
         workflow_task_queue=task_queue,
         chalk_identity=chalk_identity,
         chalk_client=chalk_client,
-    ).deploy()
+    )
+    # Allow the process to exit after the Temporal SDK's own shutdown grace.
+    scaling_group._termination_grace_period_seconds = _GRACEFUL_SHUTDOWN_SECONDS + 60
+    scaling_group.deploy()
     return WorkflowWorker(scaling_group=scaling_group, task_queue=task_queue)
 
 

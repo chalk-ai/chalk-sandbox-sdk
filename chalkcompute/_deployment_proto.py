@@ -26,6 +26,7 @@ def scaling_spec(
     cron_scaling_trigger: Any | None = None,
     scale_from_zero_request_policy: Any | None = None,
     workflow_task_queue: str | None = None,
+    termination_grace_period_seconds: int | None = None,
 ) -> sg_pb.ScalingSpec:
     """Build the shared autoscaling protobuf without an intermediate dict."""
     return sg_pb.ScalingSpec(
@@ -74,6 +75,7 @@ def scaling_spec(
             if workflow_task_queue is None
             else sg_pb.TaskQueueScalingTrigger(task_queue=workflow_task_queue)
         ),
+        termination_grace_period_seconds=termination_grace_period_seconds,
     )
 
 
