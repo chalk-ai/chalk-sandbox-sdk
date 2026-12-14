@@ -264,3 +264,71 @@ def test_scaling_group_call_stops_retrying_when_group_unhealthy(
     assert sg.call("/") is unavailable
     assert http_client.execute.call_count == 1
     refresh.assert_called_once()
+
+
+@pytest.mark.parametrize("old_server", [False, True])
+def test_wait_ready_streams_or_polls_on_unimplemented(old_server: bool) -> None:
+    from connectrpc.code import Code
+    from connectrpc.errors import ConnectError
+
+    from tests._fakes import FakeConnectClient
+
+    pending = sg_pb.ScalingGroupResponse(id="sg", status="Available")
+    ready = sg_pb.ScalingGroupResponse(
+        id="sg", status="Available", ready_replicas=1, available_replicas=1
+    )
+    polls = iter([pending, ready])
+    closed = []
+
+    def stream():
+        try:
+            for state in (pending, ready):
+                yield sg_pb.WatchScalingGroupReadinessResponse(scaling_group=state)
+        finally:
+            closed.append(True)
+
+    def handle(method, request):
+        assert request.id == "sg"
+        if method == "watch_scaling_group_readiness":
+            if old_server:
+                raise ConnectError(Code.UNIMPLEMENTED, "older server")
+            return stream()
+        assert method == "get_scaling_group" and old_server
+        return sg_pb.GetScalingGroupResponse(scaling_group=next(polls))
+
+    client = FakeConnectClient(handler=handle)
+    group = ScalingGroup._make_empty()
+    group._client = cast(Any, client)
+    group._scaling_group_id = "sg"
+    assert group.wait_ready(timeout=3, poll_interval=0) is group
+    assert group._scaling_group_info.ready_replicas == 1
+    assert [call.method for call in client.calls] == [
+        "watch_scaling_group_readiness",
+        *(["get_scaling_group"] * 2 if old_server else []),
+    ]
+    assert all(0 < call.timeout <= 3 for call in client.calls)
+    assert closed == ([] if old_server else [True])
+
+
+@pytest.mark.parametrize("status", ["ScaledToZero", "Failed"])
+def test_deployment_wait_observes_scale_to_zero_and_failure(status: str) -> None:
+    from tests._fakes import FakeConnectClient
+
+    def handle(method, request):
+        assert method == "watch_scaling_group_readiness"
+        state = sg_pb.ScalingGroupResponse(id=request.id, status=status)
+        return iter([sg_pb.WatchScalingGroupReadinessResponse(scaling_group=state)])
+
+    group = ScalingGroup._make_empty()
+    group._client = cast(Any, FakeConnectClient(handler=handle))
+    group._scaling_group_id = "sg"
+    if status == "Failed":
+        with pytest.raises(scaling_group_mod.ScalingGroupError, match="Failed"):
+            group._wait_until_ready(
+                timeout=3, poll_interval=0, require_ready_replicas=False
+            )
+    else:
+        group._wait_until_ready(
+            timeout=3, poll_interval=0, require_ready_replicas=False
+        )
+        assert group._scaling_group_info.status == "ScaledToZero"
