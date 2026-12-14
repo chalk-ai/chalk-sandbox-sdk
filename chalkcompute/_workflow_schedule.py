@@ -5,7 +5,7 @@ from __future__ import annotations
 import inspect
 import json
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
@@ -39,6 +39,54 @@ class WorkflowSchedule:
     name: str = field(kw_only=True)
     inputs: Mapping[str, Any] | None = field(default=None, kw_only=True)
     execution_timeout: str | timedelta | None = field(default=None, kw_only=True)
+
+
+@dataclass(frozen=True)
+class WorkflowScheduleInfo:
+    """A deployed workflow schedule. Status is normally ``PLAY`` or ``PAUSE``.
+
+    ``execution_timeout`` is a duration in seconds, such as ``"90s"``.
+    ``task_queue`` is the Temporal queue when returned by the API.
+    """
+
+    id: str
+    name: str
+    workflow_name: str
+    schedule: str
+    status: str
+    task_queue: str | None
+    inputs: dict[str, Any] | None
+    execution_timeout: str | None
+
+
+def list_workflow_schedules(
+    *, chalk_client: Any | None = None
+) -> list[WorkflowScheduleInfo]:
+    """List active and paused workflow schedules in the authenticated environment, newest first.
+
+    Returns schedules for all workflows visible to the caller, across workers.
+    Uses ambient Chalk credentials by default and follows pagination automatically.
+    """
+    client = ConnectClient(chalk_client=chalk_client)
+    result = []
+    for row in _iter_schedules(client):
+        spec = row["spec"]
+        if "sql" in spec:
+            continue
+        workflow = spec["workflow"]
+        result.append(
+            WorkflowScheduleInfo(
+                id=row["id"],
+                name=row["name"],
+                workflow_name=workflow["workflowName"],
+                schedule=spec["schedule"],
+                status=spec["status"].removeprefix("WORKFLOW_SCHEDULE_CONTROL_STATUS_"),
+                task_queue=workflow.get("taskQueue"),
+                inputs=workflow.get("inputs"),
+                execution_timeout=workflow.get("executionTimeout"),
+            )
+        )
+    return result
 
 
 @dataclass(frozen=True)
@@ -267,15 +315,20 @@ def apply_workflow_schedules(
 def _list_schedules(
     client: ConnectClient, task_queue: str
 ) -> dict[str, dict[str, Any]]:
-    result = {}
-    request: dict[str, Any] = {"filters": {"taskQueue": task_queue}, "limit": 100}
+    return {row["name"]: row for row in _iter_schedules(client, task_queue)}
+
+
+def _iter_schedules(
+    client: ConnectClient, task_queue: str | None = None
+) -> Iterator[dict[str, Any]]:
+    request: dict[str, Any] = {"limit": 100}
+    if task_queue is not None:
+        request["filters"] = {"taskQueue": task_queue}
     while True:
         page = _call(client, "ListWorkflowSchedules", request)
-        result.update(
-            (schedule["name"], schedule) for schedule in page.get("schedules", [])
-        )
+        yield from page.get("schedules", [])
         if not (cursor := page.get("nextCursor")):
-            return result
+            return
         request["cursor"] = cursor
 
 

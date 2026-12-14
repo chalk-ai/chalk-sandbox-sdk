@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+import chalkcompute as cc
 import chalkcompute._workflow_schedule as schedule_mod
 from chalkcompute._connect import ConnectClient
 from chalkcompute._workflow import WorkflowError
@@ -76,6 +77,67 @@ def _stored(workflow_name: str = "score_batch") -> dict:
             "workflow": {"workflowName": workflow_name, "taskQueue": _QUEUE},
         },
     }
+
+
+def test_list_workflow_schedules_across_pages(monkeypatch: pytest.MonkeyPatch) -> None:
+    paused = _stored()
+    paused["spec"]["schedule"] = "0 6 * * *"
+    paused["spec"]["workflow"].update(
+        inputs={"batch": [1, None]}, executionTimeout="55.500s"
+    )
+    active = {
+        "id": "other-id",
+        "name": "other",
+        "spec": {
+            "workflow": {"workflowName": "another_workflow"},
+            "schedule": "1m",
+            "status": "WORKFLOW_SCHEDULE_CONTROL_STATUS_PLAY",
+        },
+    }
+    client, calls = _record_rpc(
+        monkeypatch,
+        (200, {"schedules": [{"spec": {"sql": {}}}], "nextCursor": "second"}),
+        (200, {"schedules": [paused, active]}),
+    )
+    explicit_client = object()
+
+    def connect(*, chalk_client):
+        assert chalk_client is explicit_client
+        return client
+
+    monkeypatch.setattr(schedule_mod, "ConnectClient", connect)
+    assert cc.list_workflow_schedules(chalk_client=explicit_client) == [
+        cc.WorkflowScheduleInfo(
+            id="schedule-id",
+            name="nightly",
+            workflow_name="score_batch",
+            schedule="0 6 * * *",
+            status="PAUSE",
+            task_queue=_QUEUE,
+            inputs={"batch": [1, None]},
+            execution_timeout="55.500s",
+        ),
+        cc.WorkflowScheduleInfo(
+            id="other-id",
+            name="other",
+            workflow_name="another_workflow",
+            schedule="1m",
+            status="PLAY",
+            task_queue=None,
+            inputs=None,
+            execution_timeout=None,
+        ),
+    ]
+    assert calls == [
+        ("ListWorkflowSchedules", {"limit": 100}),
+        ("ListWorkflowSchedules", {"limit": 100, "cursor": "second"}),
+    ]
+
+
+def test_list_workflow_schedules_empty(monkeypatch: pytest.MonkeyPatch) -> None:
+    client, _ = _record_rpc(monkeypatch, (200, {}))
+    monkeypatch.setattr(schedule_mod, "ConnectClient", lambda *, chalk_client: client)
+    assert cc.list_workflow_schedules() == []
 
 
 def test_create_workflow_schedule_uses_worker_queue_and_saved_arguments(
