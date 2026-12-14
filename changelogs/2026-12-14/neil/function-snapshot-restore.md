@@ -1,0 +1,1 @@
+- Add `snapshot=` to `@cc.function` to run a function from a completed sandbox snapshot instead of building an image; the sandbox must have had a Chalk identity, and the function keeps the snapshot's image, resources, volumes, environment and call server settings

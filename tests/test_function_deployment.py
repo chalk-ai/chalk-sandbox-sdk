@@ -476,3 +476,101 @@ def test_source_tree_identity_does_not_reopen_prepared_files(tmp_path):
     digest = mounts[0].tree_digest
     path.unlink()
     assert prepared[digest].commit_id == digest
+
+
+def test_snapshot_function_deploys_without_image_or_sources(monkeypatch):
+    def add(x: int) -> int:
+        return x
+
+    fn = RemoteFunction(add, name="test", snapshot="env/snap-1", min_replicas=0)
+    client = Client([complete()])
+    client._env_id = None
+    fn._client = client
+    monkeypatch.setattr(
+        RemoteFunction,
+        "_build_deploy_image",
+        lambda _: pytest.fail("a snapshot function built an image"),
+    )
+    fn.deploy()
+
+    (request,) = client.requests
+    assert request.spec.image is None
+    assert list(request.spec.sources) == []
+    version_spec = request.spec.version_spec
+    container = version_spec.spec.container_spec
+    assert container.restore_from_snapshot_id == "env/snap-1"
+    assert container.image == ""
+    assert list(container.entrypoint) == []
+    assert dict(container.env_vars) == {}
+    assert list(container.volumes) == []
+    assert container.port == 6666
+    assert version_spec.spec.scaling_spec.function_queue_depth_trigger is None
+    assert [f.name for f in version_spec.input_arrow_schema.columns] == ["x"]
+
+
+def test_snapshot_function_keeps_eval_queue_default():
+    def eval_score(x: int) -> int:
+        return x
+
+    eval_score.__chalk_eval_function__ = True
+    fn = RemoteFunction(eval_score, snapshot="env/snap-1")
+    assert fn._min_replicas == 0
+    assert fn._target_queue_depth == 1
+
+
+@pytest.mark.parametrize(
+    "option",
+    [
+        {"image": Image("python:3.11")},
+        {"cpu": "1"},
+        {"gpu": "nvidia-l4"},
+        {"env": {"A": "b"}},
+        {"volumes": [VolumeMount("data", "/data")]},
+        {"chalk_identity": True},
+        {"max_batching_size": 4},
+    ],
+)
+def test_snapshot_function_rejects_options_it_cannot_apply(option):
+    def add(x: int) -> int:
+        return x
+
+    with pytest.raises(function_module.FunctionError, match=next(iter(option))):
+        RemoteFunction(add, snapshot="env/snap-1", **option)
+
+
+def test_snapshot_function_accepts_queue_options():
+    def tick() -> None:
+        return None
+
+    fn = RemoteFunction(
+        tick, snapshot="env/snap-1", schedule="1h", target_queue_depth=2
+    )
+    assert fn._schedule is not None
+    assert fn._target_queue_depth == 2
+
+
+def test_snapshot_function_defers(monkeypatch):
+    def add(x: int) -> int:
+        return x
+
+    fn = RemoteFunction(add, snapshot="env/snap-1")
+    monkeypatch.setattr(fn, "_wait_for_background_deploy", lambda: None)
+    enqueued = []
+    monkeypatch.setattr(
+        fn, "_enqueue", lambda feather: enqueued.append(feather) or "call-1"
+    )
+    handle = fn.defer(1)
+    assert handle.call_id == "call-1"
+    assert len(enqueued) == 1
+
+
+def test_snapshot_function_accepts_snapshot_object():
+    from types import SimpleNamespace
+
+    def add(x: int) -> int:
+        return x
+
+    fn = RemoteFunction(add, snapshot=SimpleNamespace(id="env/snap-2"))
+    assert fn._snapshot_id == "env/snap-2"
+    with pytest.raises(ValueError, match="snapshot"):
+        RemoteFunction(add, snapshot="")

@@ -154,6 +154,7 @@ if TYPE_CHECKING:
     from chalkcompute._scaling_group import (
         ScaleFromZeroRequestPolicy as _ScaleFromZeroRequestPolicy,
     )
+    from chalkcompute._sandbox import SandboxSnapshot
     from chalkcompute._secret import Secret as _Secret
 
 SerializationFormat = typing.Literal["pyarrow"]
@@ -211,6 +212,31 @@ def _remote_call_container_env(
 
 def _remote_function_startup_probe() -> dict[str, dict[str, object]]:
     return {"grpc": {}}
+
+
+def _snapshot_id(snapshot: SandboxSnapshot | str | None) -> str | None:
+    if snapshot is None:
+        return None
+    snapshot_id = snapshot if isinstance(snapshot, str) else snapshot.id
+    if not isinstance(snapshot_id, str) or not snapshot_id:
+        raise ValueError("snapshot must be a SandboxSnapshot or a non-empty ID")
+    return snapshot_id
+
+
+def _reject_snapshot_options(function_name: str, **options: object) -> None:
+    """Reject options that a function restored from a snapshot cannot apply.
+
+    The replica resumes the snapshot's image, resources, volumes, processes and
+    environment. Its call server fixed batching when it started, before the
+    snapshot, and its identity comes from the snapshotted sandbox.
+    """
+    given = sorted(name for name, value in options.items() if value)
+    if given:
+        raise FunctionError(
+            f"Function {function_name!r} runs from a snapshot, which keeps the "
+            f"snapshot's image, resources, volumes, environment and call server "
+            f"settings. Remove {', '.join(given)}."
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -2363,9 +2389,29 @@ class RemoteFunction:
         models: typing.Mapping[str, Any] | None = None,
         call_timeout: float | None = _DEFAULT_CALL_TIMEOUT,
         chalk_client: Any | None = None,
+        snapshot: SandboxSnapshot | str | None = None,
     ) -> None:
         self._func = func
         self._has_local_func = True
+        self._snapshot_id = _snapshot_id(snapshot)
+        if self._snapshot_id is not None:
+            _reject_snapshot_options(
+                getattr(func, "__name__", "anonymous"),
+                image=image,
+                cpu=cpu,
+                compute_class=compute_class,
+                network_policy=network_policy,
+                execution_target=execution_target,
+                memory=memory,
+                gpu=gpu,
+                env=env,
+                secrets=secrets,
+                volumes=volumes,
+                models=models,
+                chalk_identity=chalk_identity or None,
+                max_buffer_duration=max_buffer_duration,
+                max_batching_size=max_batching_size,
+            )
         from chalkcompute._notebook import notebook_source_for_function
 
         try:
@@ -2687,6 +2733,7 @@ class RemoteFunction:
         f = cls.__new__(cls)
         f._func = lambda *a, **kw: None  # type: ignore[assignment]
         f._has_local_func = False
+        f._snapshot_id = None
         f._notebook_source = None
         f._func_name = "unknown"
         f._call_parameter_names, f._bind_call_arguments = (
@@ -2920,7 +2967,9 @@ class RemoteFunction:
             raise FunctionError(
                 f"Background deployment already started for {self._func_name!r}"
             )
-        if self._notebook_source is not None and _should_strip_source():
+        if self._snapshot_id is not None:
+            pass  # A restored function uploads no source.
+        elif self._notebook_source is not None and _should_strip_source():
             _strip_source_for_deploy(
                 self._notebook_source,
                 strip=_strip_chalkcompute_from_source,
@@ -3067,16 +3116,20 @@ class RemoteFunction:
         validate_dns_label(sg_name, self._client._env_id)
 
         try:
-            # 1. Build deploy image
-            deploy_image = self._build_deploy_image()
+            # 1. Build deploy image. A restore resumes the snapshot's image,
+            # processes and volumes, so it builds and mounts nothing.
+            deploy_image = (
+                None if self._snapshot_id is not None else self._build_deploy_image()
+            )
 
             deploy_volumes = list(getattr(self, "_referenced_volumes", []))
             self._volumes = deploy_volumes
             self._volume_driver = None
-            deploy_volumes = resolve_function_volumes(
-                image=deploy_image,
-                referenced=deploy_volumes,
-            )
+            if deploy_image is not None:
+                deploy_volumes = resolve_function_volumes(
+                    image=deploy_image,
+                    referenced=deploy_volumes,
+                )
 
             # 3. Register function version
             input_schema_proto, output_schema_proto = _build_schemas(self._func)
@@ -3092,9 +3145,17 @@ class RemoteFunction:
             container_spec = ContainerSpec(
                 name=sg_name,
                 image="",
-                entrypoint=_local_install_entrypoint(handler_cmd),
-                env=_remote_call_container_env(
-                    self._env, deploy_image._env.get("PYTHONPATH", "/app")
+                entrypoint=(
+                    None
+                    if deploy_image is None
+                    else _local_install_entrypoint(handler_cmd)
+                ),
+                env=(
+                    {}
+                    if deploy_image is None
+                    else _remote_call_container_env(
+                        self._env, deploy_image._env.get("PYTHONPATH", "/app")
+                    )
                 ),
                 cpu=self._cpu,
                 compute_class=self._compute_class,
@@ -3116,6 +3177,8 @@ class RemoteFunction:
                 tags=self._tags,
                 chalk_identity=self._chalk_identity,
             ).to_proto()
+            if self._snapshot_id is not None:
+                container_spec.restore_from_snapshot_id = self._snapshot_id
             spec = sg_pb.ScalingGroupSpec(
                 container_spec=container_spec,
                 scaling_spec=scaling_spec(
@@ -4336,6 +4399,7 @@ def function(
     models: typing.Mapping[str, Any] | None = None,
     tracing: TracingPolicyConfig | None = None,
     call_timeout: float | None = _DEFAULT_CALL_TIMEOUT,
+    snapshot: SandboxSnapshot | str | None = None,
 ) -> RemoteFunction | _NoOpFunction: ...
 
 
@@ -4378,6 +4442,7 @@ def function(
     models: typing.Mapping[str, Any] | None = None,
     tracing: TracingPolicyConfig | None = None,
     call_timeout: float | None = _DEFAULT_CALL_TIMEOUT,
+    snapshot: SandboxSnapshot | str | None = None,
 ) -> Callable[..., RemoteFunction | _NoOpFunction]: ...
 
 
@@ -4421,6 +4486,7 @@ def function(
     models: typing.Mapping[str, Any] | None = None,
     tracing: TracingPolicyConfig | None = None,
     call_timeout: float | None = _DEFAULT_CALL_TIMEOUT,
+    snapshot: SandboxSnapshot | str | None = None,
 ) -> Callable[..., RemoteFunction | _NoOpFunction] | RemoteFunction | _NoOpFunction:
     """Decorator that deploys a function as a versioned remote function.
 
@@ -4584,6 +4650,16 @@ def function(
         ``CrashLoopBackOff``), where the error includes the scaling group's
         status message. Defaults to 60s. Pass ``None`` to disable the
         deadline and wait indefinitely (previous behavior).
+    snapshot
+        A completed :class:`~chalkcompute.SandboxSnapshot`, or its ID, to run
+        the function from instead of building an image. Each replica resumes
+        the snapshot, so the sandbox must have been serving this function's
+        handler (``chalk-remote-call``) on port 6666 when it was captured, and
+        must have had a Chalk identity, as sandboxes do by default. The replica
+        keeps the snapshot's image, resources, volumes, environment and call
+        server settings, so ``image``, resource, volume, environment, secret,
+        identity and batching options are rejected. ``.remote()``,
+        ``.defer()``, ``schedule`` and queue options work as for any function.
 
     Examples
     --------
@@ -4637,6 +4713,7 @@ def function(
             tracing=tracing,
             models=models,
             call_timeout=call_timeout,
+            snapshot=snapshot,
         )
         f._start_background_deploy()
         return f

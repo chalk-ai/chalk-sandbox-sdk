@@ -151,7 +151,7 @@ def ensure_external_function(
     client: ConnectClient,
     *,
     function_name: str,
-    image: Image,
+    image: Image | None,
     version_spec: service_pb.ExternalFunctionVersionSpec,
     local_secrets: dict[str, str],
     force_new_version: bool,
@@ -161,12 +161,15 @@ def ensure_external_function(
 ) -> service_pb.EnsuredExternalFunction:
     stub = client.stub(service_connect.ExternalFunctionCatalogServiceClientSync)
     deadline = time.monotonic() + timeout
-    sources, prepared_by_digest = _source_trees(image)
+    # Without an image the version restores a snapshot, which uploads no source.
+    sources, prepared_by_digest = (
+        _source_trees(image) if image is not None else ([], {})
+    )
     manifests: dict[str, service_pb.FunctionSourceManifest] | None = None
     prepared_by_content: dict[str, PreparedFiles] = {}
     spec = service_pb.DesiredFunctionSpec(
         version_spec=version_spec,
-        image=image.to_proto(),
+        image=None if image is None else image.to_proto(),
         local_secrets=local_secrets,
         sources=sources,
     )
