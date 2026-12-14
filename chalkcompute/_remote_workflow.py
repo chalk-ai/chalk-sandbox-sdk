@@ -33,6 +33,8 @@ _MAX_WAIT_SECONDS = 60
 # Extra RPC deadline on top of the server's hold, for network and queueing.
 _RESULT_RPC_MARGIN_SECONDS = 15.0
 _RPC_TIMEOUT_SECONDS = 30.0
+# The least time one result call gets, however little of the timeout is left.
+_MIN_RPC_SECONDS = 5.0
 # Until the server honors wait_seconds (CHA-12880) it answers RUNNING at once.
 # An answer faster than this is followed by a short sleep so .result() does not
 # turn into a tight loop against the API server.
@@ -307,8 +309,11 @@ class WorkflowRunHandle:
         def call() -> wf_pb.GetWorkflowRunResultResponse:
             rpc_timeout = wait_seconds + _RESULT_RPC_MARGIN_SECONDS
             if deadline is not None:
-                # A hung call must not outlast the caller's timeout.
-                rpc_timeout = max(0.1, min(rpc_timeout, deadline - time.monotonic()))
+                # A hung call must not outlast the caller's timeout by more
+                # than one round trip; a short timeout still gets that trip.
+                rpc_timeout = max(
+                    _MIN_RPC_SECONDS, min(rpc_timeout, deadline - time.monotonic())
+                )
             return self._client.call(
                 stub.get_workflow_run_result, request, timeout=rpc_timeout
             )
@@ -337,8 +342,10 @@ class WorkflowRunHandle:
         WorkflowTimeoutError
             The run hit its own timeout, or ``timeout`` seconds passed first.
         """
-        if timeout is not None and timeout < 0:
+        if timeout is not None and not timeout >= 0:  # also rejects NaN
             raise ValueError("timeout must be a nonnegative number of seconds.")
+        if timeout == math.inf:
+            timeout = None
         return self._dispatch(self._result, timeout)
 
     def _result(self, timeout: float | None) -> Any:

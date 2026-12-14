@@ -206,6 +206,16 @@ def test_instant_running_answers_sleep_about_a_second(clock: _Clock):
     assert all(0.5 <= pause <= 1.5 for pause in clock.sleeps)
 
 
+def test_result_with_zero_or_infinite_timeout_returns_a_finished_run(clock: _Clock):
+    done = _result(_S.COMPLETED, result=Value.from_python("ok"))
+    client = _scripted(done, done)
+
+    assert _handle(client).result(timeout=0) == "ok"
+    assert _handle(client).result(timeout=float("inf")) == "ok"
+    # The one call a zero timeout allows still gets a full round trip.
+    assert client.calls[0].timeout >= rw._MIN_RPC_SECONDS
+
+
 def test_result_retries_a_transient_error(clock: _Clock):
     client = _scripted(
         ConnectError(Code.UNAVAILABLE, "restarting"),
@@ -225,8 +235,8 @@ def test_result_timeout_stops_waiting_at_the_deadline(clock: _Clock):
 
     assert clock.now - started == pytest.approx(2.5)
     assert all(call.request.wait_seconds <= 2 for call in client.calls)
-    # A hung call must not run past the timeout either.
-    assert all(call.timeout <= 2.5 for call in client.calls)
+    # A hung call must not run far past the timeout either.
+    assert all(call.timeout <= rw._MIN_RPC_SECONDS for call in client.calls)
     assert info.value.failure_type == ""
 
 
