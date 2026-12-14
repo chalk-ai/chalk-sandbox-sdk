@@ -15,12 +15,21 @@ import os
 import re
 import sys
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Mapping
+from typing import TYPE_CHECKING, Any, Mapping, Sequence
+
+from connectrpc.errors import ConnectError as ConnectRpcError
 
 from chalkcompute._chalk_identity import ChalkIdentity
+from chalkcompute._connect import ConnectError
 from chalkcompute._image import Image
 from chalkcompute._naming import sanitize_dns_label
 from chalkcompute._scaling_group import ScalingGroup
+from chalkcompute._workflow import WorkflowError
+from chalkcompute._workflow_schedule import (
+    WorkflowSchedule,
+    apply_workflow_schedules,
+    prepare_workflow_schedules,
+)
 
 if TYPE_CHECKING:
     from chalkcompute._secret import Secret
@@ -157,6 +166,7 @@ def deploy_workflow_worker(
     max_replicas: int = 1,
     shutdown_delay_seconds: int | None = None,
     chalk_identity: bool | ChalkIdentity = False,
+    schedules: Sequence[str | WorkflowSchedule] | None = None,
     chalk_client: Any | None = None,
 ) -> WorkflowWorker:
     """Deploy a scale-to-zero worker for the workflows defined in ``source``.
@@ -176,6 +186,15 @@ def deploy_workflow_worker(
     image
         Base image for the worker. The source file is added to it, along with the
         packages from ``worker_requirements`` when no image is given.
+    schedules
+        Schedules to create or update after deploying. A single string, such as
+        ``schedules=["0 6 * * *"]``, targets the one already loaded workflow
+        defined in ``source`` and passes no inputs. Use named
+        :class:`~chalkcompute.WorkflowSchedule` objects for multiple cadences,
+        fixed inputs, or a workflow that has not been imported by the deploy
+        script. All entries target the same workflow. Updates preserve pauses
+        and history. Omitting the argument or passing an empty list leaves
+        existing schedules alone.
     chalk_identity
         Give the worker Chalk credentials that identify the principal deploying it,
         so ``ChalkClient()`` inside a task authenticates without a client id/secret.
@@ -192,6 +211,9 @@ def deploy_workflow_worker(
     worker_name = name if name is not None else default_worker_name(source)
     task_queue = f"{_TASK_QUEUE_PREFIX}{worker_name}"
     remote_path = f"{_SOURCE_DIR}/{os.path.basename(source)}"
+    prepared_schedules = prepare_workflow_schedules(
+        schedules, source=source, worker_name=worker_name
+    )
 
     if image is None:
         python = f"{sys.version_info.major}.{sys.version_info.minor}"
@@ -216,6 +238,16 @@ def deploy_workflow_worker(
         chalk_identity=chalk_identity,
         chalk_client=chalk_client,
     ).deploy()
+    if prepared_schedules:
+        try:
+            apply_workflow_schedules(
+                scaling_group._client, task_queue, prepared_schedules
+            )
+        except (ConnectError, ConnectRpcError, WorkflowError) as exc:
+            raise WorkflowError(
+                f"Workflow worker {worker_name!r} was deployed, but its schedules could not all "
+                f"be applied: {exc}. Redeploy to retry."
+            ) from exc
     return WorkflowWorker(scaling_group=scaling_group, task_queue=task_queue)
 
 
