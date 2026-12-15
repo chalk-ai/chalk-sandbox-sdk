@@ -30,7 +30,7 @@ One row per root trace (Langfuse: one row per trace). Columns:
 | --- | --- |
 | `input` | JSON string of the root input |
 | `recorded_output` | root output; JSON text if it was not a string, empty if none |
-| `trajectory` | that trace's raw records as JSONL, exactly what the RPC takes |
+| `trajectory` | the trace's vendor records as JSONL, which the SDK normalizes before replay |
 | `trajectory_format` | `langsmith`, `braintrust` or `langfuse` |
 | `vendor_trace_id` | the vendor's trace id |
 | `vendor_score_<name>` | the vendor's feedback or score, when the export has it |
@@ -82,4 +82,5 @@ agent with mocked tools, and the same scorers. Its task takes the `input` column
 Compare the two evaluations' scores.
 
 `insert_trajectory_trace(session_id, trajectory, format=...)` is the underlying call.
-It is never retried automatically: a failed attempt may already have written spans.
+The SDK normalizes vendor records into typed spans before sending them to Chalk.
+The SDK makes one attempt because a failed attempt may already have written spans.

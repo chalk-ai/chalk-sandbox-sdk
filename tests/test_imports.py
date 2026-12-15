@@ -212,42 +212,191 @@ def _ok(span_count: int = 3) -> evaluation_pb.InsertTrajectoryTraceResponse:
     )
 
 
-def test_insert_builds_the_request_for_each_format(rpc: type[_FakeConnect]) -> None:
-    """Catches a trajectory sent in the wrong oneof arm, or list input not sent as JSONL."""
+REPLAY_LANGSMITH_RUN = {
+    "id": "langsmith-root",
+    "trace_id": "langsmith-trace",
+    "start_time": "2026-01-02 03:04:05.123456789",
+    "name": "agent",
+}
+REPLAY_BRAINTRUST_ROW = {
+    "span_id": "braintrust-root",
+    "root_span_id": "braintrust-trace",
+    "metrics": {"start": 1767323045.25},
+    "span_attributes": {"name": "agent"},
+}
+REPLAY_LANGFUSE_OBSERVATION = {
+    "id": "langfuse-root",
+    "traceId": "langfuse-trace",
+    "startTime": "2026-01-02T03:04:05.125Z",
+    "name": "agent",
+}
+
+
+@pytest.mark.parametrize(
+    ("fmt", "record", "source", "nanos"),
+    [
+        (
+            "langsmith",
+            REPLAY_LANGSMITH_RUN,
+            evaluation_pb.RecordedTraceSource.LANGSMITH,
+            123456789,
+        ),
+        (
+            "braintrust",
+            REPLAY_BRAINTRUST_ROW,
+            evaluation_pb.RecordedTraceSource.BRAINTRUST,
+            250000000,
+        ),
+        (
+            "langfuse",
+            REPLAY_LANGFUSE_OBSERVATION,
+            evaluation_pb.RecordedTraceSource.LANGFUSE,
+            125000000,
+        ),
+    ],
+)
+def test_insert_builds_the_request_for_each_format(
+    rpc: type[_FakeConnect],
+    fmt: _trajectory.TrajectoryFormat,
+    record: dict[str, Any],
+    source: evaluation_pb.RecordedTraceSource,
+    nanos: int,
+) -> None:
     start = datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
-    cases: list[tuple[str, str, str]] = [
-        ("langsmith", "langsmith", "runs_json"),
-        ("braintrust", "braintrust", "rows_json"),
-        ("langfuse", "langfuse", "observations_json"),
-    ]
-    for fmt, arm, field in cases:
-        rpc.outcomes.append(_ok())
-        result = imports.insert_trajectory_trace(
-            "sess-1",
-            [{"a": 1}, {"b": 2}],
-            format=fmt,
-            start_time=start,  # type: ignore[arg-type]
-        )
-        assert result.span_count == 3 and result.trace_ids == ("abc",)
-        name, request = rpc.instances[-1].calls[0]
-        assert name == "insert_trajectory_trace"
-        assert request.session_id == "sess-1"
-        assert request.trajectory.field == arm
-        assert getattr(request.trajectory.value, field) == b'{"a": 1}\n{"b": 2}'
-        assert request.start_time.to_datetime() == start
+    rpc.outcomes.append(_ok())
+    result = imports.insert_trajectory_trace(
+        "sess-1", [record], format=fmt, start_time=start
+    )
+    assert result.span_count == 3 and result.trace_ids == ("abc",)
+    name, request = rpc.instances[-1].calls[0]
+    assert name == "insert_trajectory_trace"
+    request = evaluation_pb.InsertTrajectoryTraceRequest.from_binary(
+        request.to_binary()
+    )
+    assert request.session_id == "sess-1"
+    assert request.trajectory.source == source
+    (span,) = request.trajectory.spans
+    assert span.span_id == f"{fmt}-root"
+    assert span.trace_id == f"{fmt}-trace"
+    assert span.start_time.seconds == 1767323045
+    assert span.start_time.nanos == nanos
+    assert request.start_time.to_datetime() == start
 
 
-def test_insert_passes_bytes_and_str_through_and_leaves_start_time_unset(
+def test_insert_normalizes_utf8_json_and_jsonl_and_leaves_start_time_unset(
     rpc: type[_FakeConnect],
 ) -> None:
-    """Catches re-encoding of caller JSON, and inventing a start_time the caller did not ask for."""
     rpc.outcomes += [_ok(), _ok()]
-    imports.insert_trajectory_trace("s", b'[{"x":1}]', format="braintrust")
-    imports.insert_trajectory_trace("s", '{"y":2}', format="langsmith")
+    raw = json.dumps(REPLAY_BRAINTRUST_ROW)
+    imports.insert_trajectory_trace("s", f"[{raw}]".encode(), format="braintrust")
+    imports.insert_trajectory_trace("s", raw + "\n", format="braintrust")
     first, second = (i.calls[0][1] for i in rpc.instances)
-    assert first.trajectory.value.rows_json == b'[{"x":1}]'
-    assert second.trajectory.value.runs_json == b'{"y":2}'
+    assert first.trajectory == second.trajectory
     assert first.start_time is None
+    assert second.start_time is None
+
+
+def test_insert_normalizes_ordered_model_content_and_usage(
+    rpc: type[_FakeConnect],
+) -> None:
+    run = {
+        **REPLAY_LANGSMITH_RUN,
+        "run_type": "llm",
+        "prompt_tokens": 0,
+        "extra": {"metadata": {"ls_provider": "provider", "ls_model_name": "model"}},
+        "inputs": {
+            "messages": [[{"id": ["HumanMessage"], "kwargs": {"content": "prompt"}}]],
+        },
+        "outputs": {
+            "content": [
+                {"type": "reasoning", "text": "reason"},
+                {"type": "text", "text": "text"},
+                {
+                    "type": "tool-call",
+                    "toolCallId": "call",
+                    "toolName": "search",
+                    "input": {"limit": 9},
+                },
+            ],
+            "usage_metadata": {
+                "input_tokens": 20,
+                "output_tokens": 7,
+                "total_tokens": 27,
+                "input_token_details": {"cache_read": 3},
+            },
+        },
+    }
+    rpc.outcomes.append(_ok())
+    imports.insert_trajectory_trace("s", [run], format="langsmith")
+    (span,) = rpc.instances[0].calls[0][1].trajectory.spans
+    assert span.details.field == "model_call"
+    model = span.details.value
+    assert (model.provider, model.model) == ("provider", "model")
+    (prompt,) = model.input_messages
+    assert (prompt.role, prompt.blocks[0].content.value) == ("user", "prompt")
+    (output,) = model.output_messages
+    assert [block.content.field for block in output.blocks] == [
+        "reasoning",
+        "text",
+        "tool_call",
+    ]
+    assert [block.content.value for block in output.blocks[:2]] == ["reason", "text"]
+    call = output.blocks[2].content.value
+    assert (call.call_id, call.name, call.arguments.to_python()) == (
+        "call",
+        "search",
+        {"limit": 9},
+    )
+    assert model.usage.input_tokens == 0
+    assert model.usage.output_tokens == 7
+    assert model.usage.total_tokens == 27
+    assert model.usage.cache_read_input_tokens == 3
+
+
+def test_insert_only_backfills_tool_results_within_the_same_trace(
+    rpc: type[_FakeConnect],
+) -> None:
+    traces = [
+        {
+            "span_id": trace,
+            "root_span_id": trace,
+            "metrics": {"start": 1767323045.0},
+            "span_attributes": {"type": "task"},
+        }
+        for trace in ("with-result", "other")
+    ]
+    tools = [
+        {
+            "span_id": f"{trace['span_id']}-tool",
+            "root_span_id": trace["root_span_id"],
+            "span_parents": [trace["span_id"]],
+            "metrics": {"start": 1767323046.0},
+            "span_attributes": {"type": "tool", "name": "search"},
+            "metadata": {"tool.call_id": "same-call"},
+        }
+        for trace in traces
+    ]
+    model = {
+        "span_id": "model",
+        "root_span_id": "with-result",
+        "span_parents": ["with-result"],
+        "metrics": {"start": 1767323047.0},
+        "span_attributes": {"type": "llm"},
+        "input": [
+            {
+                "type": "function_call_output",
+                "call_id": "same-call",
+                "output": {"count": 4},
+            }
+        ],
+    }
+    rpc.outcomes.append(_ok())
+    imports.insert_trajectory_trace("s", [*traces, *tools, model], format="braintrust")
+    encoded = rpc.instances[0].calls[0][1].trajectory
+    by_id = {span.span_id: span for span in encoded.spans}
+    assert by_id["with-result-tool"].details.value.result.to_python() == {"count": 4}
+    assert by_id["with-result-tool"].output is None
+    assert by_id["other-tool"].details.value.result is None
 
 
 @pytest.mark.parametrize(
@@ -295,13 +444,15 @@ def test_replay_inserts_into_the_calls_session_and_returns_output_unchanged(
     token = set_call_scope({"x-chalk-session-id": "sess-9"}, None)
     try:
         before = datetime.now(timezone.utc)
-        out = imports.replay('{"id": "a"}', "langsmith", "  recorded\n")
+        out = imports.replay(
+            json.dumps(REPLAY_LANGSMITH_RUN), "langsmith", "  recorded\n"
+        )
     finally:
         reset_call_scope(token)
     assert out == "  recorded\n"
     request = rpc.instances[0].calls[0][1]
     assert request.session_id == "sess-9"
-    assert request.trajectory.field == "langsmith"
+    assert request.trajectory.source == evaluation_pb.RecordedTraceSource.LANGSMITH
     assert before <= request.start_time.to_datetime() <= datetime.now(timezone.utc)
 
 
@@ -310,7 +461,7 @@ def test_replay_reads_session_from_row_metadata(rpc: type[_FakeConnect]) -> None
     rpc.outcomes.append(_ok())
     token = set_call_scope({}, b'{"__chalk__session_id__": "row-sess"}')
     try:
-        imports.replay("{}", "braintrust", "o")
+        imports.replay(json.dumps(REPLAY_BRAINTRUST_ROW), "braintrust", "o")
     finally:
         reset_call_scope(token)
     assert rpc.instances[0].calls[0][1].session_id == "row-sess"
@@ -452,13 +603,20 @@ def test_datetimes_and_uuids_are_encoded_in_the_payload_and_in_rows(
     """Catches TypeError on datetimes/UUIDs, and a space-separated (non-RFC3339) time."""
     when = datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
     ident = UUID("12345678-1234-5678-1234-567812345678")
-    record = {"id": ident, "start_time": when}
+    record = {
+        **REPLAY_LANGSMITH_RUN,
+        "id": ident,
+        "start_time": when,
+        "inputs": {"id": ident, "when": when},
+    }
     rpc.outcomes.append(_ok())
     imports.insert_trajectory_trace("s", [record], format="langsmith")
-    sent = rpc.instances[0].calls[0][1].trajectory.value.runs_json
-    assert json.loads(sent) == {
+    (span,) = rpc.instances[0].calls[0][1].trajectory.spans
+    assert span.span_id == "12345678-1234-5678-1234-567812345678"
+    assert span.start_time.to_datetime() == when
+    assert span.input.to_python() == {
         "id": "12345678-1234-5678-1234-567812345678",
-        "start_time": "2026-01-02T03:04:05+00:00",
+        "when": "2026-01-02T03:04:05+00:00",
     }
     (row,) = imports.rows_from_langsmith_runs(
         [{"id": "a", "trace_id": "t", "parent_run_id": None, "started": when}]

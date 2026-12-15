@@ -9,7 +9,6 @@ from typing import Any, Literal, cast
 
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError as ConnectRpcError
-from protobuf import Oneof
 from protobuf.wkt import Timestamp
 
 from chalkcompute._call_context import (
@@ -23,6 +22,8 @@ from chalkcompute._gen.chalk.evaluation.v1 import service_connect as evaluation_
 from chalkcompute._gen.chalk.evaluation.v1 import service_pb as evaluation_pb
 from chalkcompute._tracing import _instrumented
 from chalkcompute.imports import _json
+from chalkcompute.imports._loaders import _records
+from chalkcompute.imports._langsmith import normalize_langsmith
 
 TrajectoryFormat = Literal["langsmith", "braintrust", "langfuse"]
 _FORMATS = ("langsmith", "braintrust", "langfuse")
@@ -56,26 +57,21 @@ def insert_trajectory_trace(
     start_time: datetime | None = None,
     chalk_client: Any | None = None,
 ) -> InsertTrajectoryTraceResult:
-    """Insert one recorded trace into ``session_id`` as spans the server converts.
+    """Normalize a recorded trace and insert its spans into ``session_id``.
 
-    ``trajectory`` is the vendor's raw records for one trace: ``bytes`` or ``str``
-    of JSON (an array) or JSONL, or a list of record dicts, which is serialized as
-    JSONL. ``format`` says which vendor's export it is. ``start_time`` moves the
-    trajectory's earliest span to that instant (naive values are read as UTC) and
-    keeps every duration; unset keeps the recorded timestamps.
+    ``trajectory`` contains one trace's vendor records as UTF-8 JSON, JSONL, or
+    a list of dictionaries. ``format`` selects the vendor's adapter.
+    ``start_time`` shifts the earliest span to that instant, preserving durations.
+    Naive timestamps use UTC. If it is unset, the server uses the request time.
 
     The call is **not retried**. Whether a failed attempt wrote any spans is not
     known to the caller, so a retry could duplicate them; retry only deliberately.
     """
     if not isinstance(session_id, str) or not session_id.strip():
         raise ValueError("session_id is required")
-    if format not in _FORMATS:
-        raise ValueError(f"format must be one of {', '.join(_FORMATS)}; got {format!r}")
-    payload = _trajectory_bytes(trajectory)
-
     request = evaluation_pb.InsertTrajectoryTraceRequest(
         session_id=session_id.strip(),
-        trajectory=_trajectory_oneof(format, payload),
+        trajectory=_normalize_trajectory(trajectory, format),
         start_time=None if start_time is None else _timestamp(start_time),
     )
     connect = ConnectClient(chalk_client=chalk_client)
@@ -161,32 +157,37 @@ def replay_function(**function_kwargs: Any) -> Any:
     return deployed
 
 
-def _trajectory_bytes(trajectory: bytes | str | list[dict[str, Any]]) -> bytes:
-    if isinstance(trajectory, (bytes, bytearray)):
-        payload = bytes(trajectory)
-    elif isinstance(trajectory, str):
-        payload = trajectory.encode("utf-8")
-    elif isinstance(trajectory, list):
-        payload = "\n".join(_json.dumps(record) for record in trajectory).encode(
-            "utf-8"
-        )
+def _normalize_trajectory(
+    trajectory: bytes | str | list[dict[str, Any]], format: TrajectoryFormat
+) -> evaluation_pb.RecordedTrajectory:
+    if format not in _FORMATS:
+        raise ValueError(f"format must be one of {', '.join(_FORMATS)}; got {format!r}")
+    if isinstance(trajectory, list):
+        # The public API accepts values such as datetimes and UUIDs from vendor SDKs.
+        records = _records(_json.dumps(trajectory))
+    elif isinstance(trajectory, (bytes, bytearray, str)):
+        records = _records(trajectory)
     else:
         raise TypeError("trajectory must be bytes, str or a list of dicts")
-    if not payload.strip():
+    if not records:
         raise ValueError("trajectory is empty")
-    return payload
 
-
-def _trajectory_oneof(format: str, payload: bytes) -> Any:
     if format == "langsmith":
-        return Oneof("langsmith", evaluation_pb.LangSmithTrajectory(runs_json=payload))
-    if format == "braintrust":
-        return Oneof(
-            "braintrust", evaluation_pb.BraintrustTrajectory(rows_json=payload)
-        )
-    return Oneof(
-        "langfuse", evaluation_pb.LangfuseTrajectory(observations_json=payload)
-    )
+        source = evaluation_pb.RecordedTraceSource.LANGSMITH
+        spans = normalize_langsmith(records)
+    elif format == "braintrust":
+        from chalkcompute.imports._braintrust import normalize_braintrust
+
+        source = evaluation_pb.RecordedTraceSource.BRAINTRUST
+        spans = normalize_braintrust(records)
+    else:
+        from chalkcompute.imports._langfuse import normalize_langfuse
+
+        source = evaluation_pb.RecordedTraceSource.LANGFUSE
+        spans = normalize_langfuse(records)
+    if not spans:
+        raise ValueError("trajectory has no replayable spans")
+    return evaluation_pb.RecordedTrajectory(source=source, spans=spans)
 
 
 def _timestamp(value: datetime) -> Timestamp:
