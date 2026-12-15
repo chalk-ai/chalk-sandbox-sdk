@@ -64,6 +64,21 @@ def test_sss_host_direct_egress() -> None:
             timeout_secs=25,
         )
         assert public.exit_code == 0, public.stderr_text
+
+        # The cluster's built-in Service would resolve if HOST DNS used kube-dns.
+        # Require a negative DNS response so a timeout or SERVFAIL cannot pass.
+        cluster_dns = sandbox.exec(
+            "dig",
+            "+time=5",
+            "+tries=2",
+            "+noall",
+            "+comments",
+            "A",
+            "kubernetes.default.svc.cluster.local.",
+            timeout_secs=12,
+        )
+        assert cluster_dns.exit_code == 0, cluster_dns.stderr_text
+        assert "status: NXDOMAIN," in cluster_dns.stdout_text, cluster_dns.stdout_text
     finally:
         if sandbox.id is not None:
             sandbox.terminate()
