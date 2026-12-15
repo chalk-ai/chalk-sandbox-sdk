@@ -13,6 +13,7 @@ from protobuf import Oneof
 
 import chalkcompute._function as function_mod
 from chalkcompute._async_utils import _run_in_worker_thread
+from chalkcompute._connect import service_auth_context_from_env
 from chalkcompute._function import (
     FunctionError,
     FunctionVersionInfo,
@@ -1497,30 +1498,23 @@ def test_api_rpc_call_omits_extra_headers_by_default() -> None:
 
 @pytest.mark.parametrize("queue", [False, True])
 def test_warm_function_rebuilds_transport_with_destination_auth(
-    monkeypatch, queue
+    monkeypatch, queue, tmp_path
 ) -> None:
     monkeypatch.delenv("CHALK_FUNCTION_SNAPSHOT_ACTIVATION_ID", raising=False)
-    monkeypatch.setenv("CHALK_REMOTE_AUTH_EXCHANGE_TOKEN", "capture-exchange")
-
-    def service_auth():
-        import os
-
-        return ServiceAuthContext(
-            auth_endpoint="https://api.chalk.test",
-            exchange_token=os.environ["CHALK_REMOTE_AUTH_EXCHANGE_TOKEN"],
-            environment_id="env-1",
-            requested_permissions=(2, 3, 11),
-            grpc_engine=None,
-        )
-
+    monkeypatch.delenv("CHALK_WEB_IDENTITY_TOKEN_FILE", raising=False)
+    monkeypatch.setenv("CHALK_API_SERVER", "https://api.chalk.test")
+    monkeypatch.setenv("CHALK_ENVIRONMENT_ID", "env-1")
+    token = tmp_path / "exchange-token"
+    monkeypatch.setenv("CHALK_REMOTE_AUTH_EXCHANGE_TOKEN_PATH", str(token))
+    token.write_text("capture-exchange", encoding="utf-8")
     monkeypatch.setattr(
-        "chalkcompute._function.service_auth_context_from_env", service_auth
+        function_mod, "service_auth_context_from_env", service_auth_context_from_env
     )
     function = _remote_function()
     source = function._ensure_remote_call_client(queue=queue)
     assert source.kwargs["exchange_token"] == "capture-exchange"
 
-    monkeypatch.setenv("CHALK_REMOTE_AUTH_EXCHANGE_TOKEN", "destination-exchange")
+    token.write_text("destination-exchange", encoding="utf-8")
     monkeypatch.setenv("CHALK_FUNCTION_SNAPSHOT_ACTIVATION_ID", "destination")
     destination = function._using_remote_call_client(
         queue=queue, call=lambda client: client

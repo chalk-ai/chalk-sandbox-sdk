@@ -8,9 +8,11 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList};
 use std::collections::HashMap;
 use std::env;
+use std::fs;
 use std::time::Duration;
 
 const SERVICE_AUTH_EXCHANGE_TOKEN_ENV_VAR: &str = "CHALK_REMOTE_AUTH_EXCHANGE_TOKEN";
+const SERVICE_AUTH_EXCHANGE_TOKEN_PATH_ENV_VAR: &str = "CHALK_REMOTE_AUTH_EXCHANGE_TOKEN_PATH";
 const SERVICE_AUTH_ENDPOINT_ENV_VAR: &str = "CHALK_API_SERVER";
 const SERVICE_AUTH_ENVIRONMENT_ENV_VAR: &str = "CHALK_ENVIRONMENT_ID";
 const SERVICE_AUTH_GRPC_ENGINE_ENV_VAR: &str = "CHALK_GRPC_ENGINE";
@@ -360,24 +362,40 @@ fn to_py_err(error: RemoteCallError) -> PyErr {
 
 #[pyfunction]
 fn resolve_service_auth_context(py: Python<'_>) -> PyResult<Option<Py<PyDict>>> {
-    let exchange_token = env::var(SERVICE_AUTH_EXCHANGE_TOKEN_ENV_VAR).unwrap_or_default();
-    if exchange_token.is_empty() {
-        return Ok(None);
-    }
+    let (exchange_token, token_source) =
+        if let Some(path) = env::var_os(SERVICE_AUTH_EXCHANGE_TOKEN_PATH_ENV_VAR) {
+            let token = fs::read_to_string(path).map_err(|error| {
+                PyRuntimeError::new_err(format!(
+                    "Could not read token from {SERVICE_AUTH_EXCHANGE_TOKEN_PATH_ENV_VAR}: {}",
+                    error.kind()
+                ))
+            })?;
+            let token = token.trim();
+            if token.is_empty() {
+                return Err(PyRuntimeError::new_err(format!(
+                    "Token file from {SERVICE_AUTH_EXCHANGE_TOKEN_PATH_ENV_VAR} is empty"
+                )));
+            }
+            (token.to_owned(), SERVICE_AUTH_EXCHANGE_TOKEN_PATH_ENV_VAR)
+        } else {
+            let token = env::var(SERVICE_AUTH_EXCHANGE_TOKEN_ENV_VAR).unwrap_or_default();
+            if token.is_empty() {
+                return Ok(None);
+            }
+            (token, SERVICE_AUTH_EXCHANGE_TOKEN_ENV_VAR)
+        };
 
     let auth_endpoint = env::var(SERVICE_AUTH_ENDPOINT_ENV_VAR).unwrap_or_default();
     if auth_endpoint.is_empty() {
         return Err(PyRuntimeError::new_err(format!(
-            "{SERVICE_AUTH_ENDPOINT_ENV_VAR} must be set when \
-             {SERVICE_AUTH_EXCHANGE_TOKEN_ENV_VAR} is set"
+            "{SERVICE_AUTH_ENDPOINT_ENV_VAR} must be set when {token_source} is set"
         )));
     }
 
     let environment_id = env::var(SERVICE_AUTH_ENVIRONMENT_ENV_VAR).unwrap_or_default();
     if environment_id.is_empty() {
         return Err(PyRuntimeError::new_err(format!(
-            "{SERVICE_AUTH_ENVIRONMENT_ENV_VAR} must be set when \
-             {SERVICE_AUTH_EXCHANGE_TOKEN_ENV_VAR} is set"
+            "{SERVICE_AUTH_ENVIRONMENT_ENV_VAR} must be set when {token_source} is set"
         )));
     }
 
