@@ -36,9 +36,21 @@ def normalize_braintrust(records: list[dict[str, Any]]) -> list[pb.RecordedSpan]
         if not span_id or not trace_id:
             raise ValueError("Braintrust span rows require a span ID and root span ID")
         parents = row.get("span_parents")
-        parent_id = parents[0] if isinstance(parents, list) and parents else None
-        if parent_id is not None and (not isinstance(parent_id, str) or not parent_id):
-            raise ValueError("Braintrust parent span IDs must be nonempty strings")
+        if parents is not None and (
+            not isinstance(parents, list)
+            or any(
+                parent is not None and not isinstance(parent, str) for parent in parents
+            )
+        ):
+            raise ValueError(
+                "Braintrust span_parents must be a list of strings or nulls"
+            )
+        # The export's first parent is the link we send in the typed span.
+        if parents and not parents[0]:
+            raise ValueError(
+                "The first Braintrust parent span ID must be a nonempty string"
+            )
+        parent_id = parents[0] if parents else None
 
         metrics = object_field(row.get("metrics"))
         start = number(metrics, "start")

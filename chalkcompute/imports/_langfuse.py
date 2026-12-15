@@ -44,9 +44,13 @@ def normalize_langfuse(records: list[dict[str, Any]]) -> list[pb.RecordedSpan]:
             raise ValueError("Langfuse observations require an ID and trace ID")
 
         start_time = iso_timestamp(string(observation, "startTime"))
-        end = string(observation, "endTime")
+        end = observation.get("endTime")
+        if end is not None and not isinstance(end, str):
+            raise ValueError("Langfuse endTime must be a timestamp string or null")
         end_time = iso_timestamp(end) if end else None
-        parent_id = string(observation, "parentObservationId")
+        parent_id = observation.get("parentObservationId")
+        if parent_id is not None and not isinstance(parent_id, str):
+            raise ValueError("Langfuse parentObservationId must be a string or null")
         name = string(observation, "name")
         metadata = object_field(observation.get("metadata"))
         input_data = _decode_exported_value(observation.get("input"))
