@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Iterator, Mapping
-from typing import Any
+from typing import Any, cast
 
 from protobuf import Oneof
 from protobuf.wkt import Struct, Timestamp, Value
@@ -314,7 +314,9 @@ def _tool_response(blocks: list[pb.RecordedContentBlock]) -> Value:
         return content[0].value
     return Value.from_python(
         "\n".join(
-            part.value if part.field == "text" else text_or_json(part.value.to_python())
+            part.value
+            if part.field == "text"
+            else text_or_json(cast(Value, part.value).to_python())
             for part in content
         )
     )

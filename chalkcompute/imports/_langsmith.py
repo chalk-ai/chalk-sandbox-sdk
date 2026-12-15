@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 from protobuf import Oneof
+from protobuf.wkt import Timestamp
 
 from chalkcompute._gen.chalk.evaluation.v1 import service_pb as pb
 from chalkcompute.imports._recorded import (
@@ -214,5 +215,8 @@ def _normalize_run(run: dict[str, Any]) -> pb.RecordedSpan:
 
 def normalize_langsmith(records: list[dict[str, Any]]) -> list[pb.RecordedSpan]:
     spans = [(_normalize_run(run), string(run, "dotted_order")) for run in records]
-    spans.sort(key=lambda pair: (pair[0].start_time.to_nanos(), pair[1]))
+    # _normalize_run requires a start time for every span.
+    spans.sort(
+        key=lambda pair: (cast(Timestamp, pair[0].start_time).to_nanos(), pair[1])
+    )
     return [span for span, _ in spans]
