@@ -19,7 +19,7 @@ from ...flags.v1 import flags_pb
 if TYPE_CHECKING:
     from protobuf import DescFile, Oneof
     from protobuf.wkt.google.protobuf.field_mask_pb import FieldMask
-    from protobuf.wkt.google.protobuf.struct_pb import Struct
+    from protobuf.wkt.google.protobuf.struct_pb import Struct, Value
     from protobuf.wkt.google.protobuf.timestamp_pb import Timestamp
 
     from ...common.v1.archive_pb import ArchiveStatus
@@ -2644,100 +2644,475 @@ class DeleteOnlineEvaluatorResponse(Message[_DeleteOnlineEvaluatorResponseFields
 
         online_evaluator_id: str
 
-_LangSmithTrajectoryFields: TypeAlias = Literal["runs_json"]
+_RecordedTrajectoryFields: TypeAlias = Literal["spans", "source"]
 
-class LangSmithTrajectory(Message[_LangSmithTrajectoryFields]):
+class RecordedTrajectory(Message[_RecordedTrajectoryFields]):
     """
-    A pre-recorded agent trajectory in LangSmith's run export format.
+    Vendor adapters normalize exports into ordered spans before calling the RPC.
 
     ```proto
-    message chalk.evaluation.v1.LangSmithTrajectory
+    message chalk.evaluation.v1.RecordedTrajectory
     ```
 
     Attributes:
-        runs_json:
-            UTF-8 JSON: either one run object per line (JSONL), or a single JSON array of run
-            objects. Each run carries at least `id`, `trace_id`, `run_type`, `name` and
-            `start_time`; `parent_run_id`, `end_time`, `inputs`, `outputs`, `extra.metadata`,
-            `status`, `error`, token counts and costs are read when present. Timestamps are UTC,
-            as RFC 3339 or LangSmith's `YYYY-MM-DD HH:MM:SS.ffffff`. Every non-null
-            `parent_run_id` must name a run in the same payload.
-
+        spans:
             ```proto
-            bytes runs_json = 1;
+            repeated chalk.evaluation.v1.RecordedSpan spans = 1;
+            ```
+        source:
+            ```proto
+            chalk.evaluation.v1.RecordedTraceSource source = 2;
             ```
     """
 
-    __slots__ = ("runs_json",)
+    __slots__ = ("spans", "source")
 
     if TYPE_CHECKING:
 
         def __init__(
             self,
             *,
-            runs_json: bytes = b"",
+            spans: list[RecordedSpan] | None = None,
+            source: RecordedTraceSource | None = None,
         ) -> None:
             pass
 
-        runs_json: bytes
+        spans: list[RecordedSpan]
+        source: RecordedTraceSource
 
-_BraintrustTrajectoryFields: TypeAlias = Literal["rows_json"]
+_RecordedSpanFields: TypeAlias = Literal["trace_id", "span_id", "parent_span_id", "name", "start_time", "end_time", "error_message", "model_call", "tool_call", "operation", "input", "output", "metadata", "tags", "source_kind"]
 
-class BraintrustTrajectory(Message[_BraintrustTrajectoryFields]):
+class RecordedSpan(Message[_RecordedSpanFields]):
     """
     ```proto
-    message chalk.evaluation.v1.BraintrustTrajectory
+    message chalk.evaluation.v1.RecordedSpan
     ```
 
     Attributes:
-        rows_json:
+        trace_id:
             ```proto
-            bytes rows_json = 1;
+            string trace_id = 1;
+            ```
+        span_id:
+            ```proto
+            string span_id = 2;
+            ```
+        parent_span_id:
+            ```proto
+            optional string parent_span_id = 3;
+            ```
+        name:
+            ```proto
+            string name = 4;
+            ```
+        start_time:
+            ```proto
+            optional google.protobuf.Timestamp start_time = 5;
+            ```
+        end_time:
+            An unset end time represents an instant at start_time.
+
+            ```proto
+            optional google.protobuf.Timestamp end_time = 6;
+            ```
+        error_message:
+            ```proto
+            optional string error_message = 7;
+            ```
+        details:
+            ```proto
+            oneof details
+            ```
+        input:
+            ```proto
+            optional google.protobuf.Value input = 11;
+            ```
+        output:
+            ```proto
+            optional google.protobuf.Value output = 12;
+            ```
+        metadata:
+            ```proto
+            optional google.protobuf.Struct metadata = 13;
+            ```
+        tags:
+            ```proto
+            repeated string tags = 14;
+            ```
+        source_kind:
+            ```proto
+            string source_kind = 15;
             ```
     """
 
-    __slots__ = ("rows_json",)
+    __slots__ = ("trace_id", "span_id", "parent_span_id", "name", "start_time", "end_time", "error_message", "input", "output", "metadata", "tags", "source_kind", "details")
 
     if TYPE_CHECKING:
 
         def __init__(
             self,
             *,
-            rows_json: bytes = b"",
+            trace_id: str = "",
+            span_id: str = "",
+            parent_span_id: str | None = None,
+            name: str = "",
+            start_time: Timestamp | None = None,
+            end_time: Timestamp | None = None,
+            error_message: str | None = None,
+            details: Oneof[Literal["model_call"], RecordedModelCall] | Oneof[Literal["tool_call"], RecordedToolCall] | Oneof[Literal["operation"], RecordedOperation] | None = None,
+            input: Value | None = None,
+            output: Value | None = None,
+            metadata: Struct | None = None,
+            tags: list[str] | None = None,
+            source_kind: str = "",
         ) -> None:
             pass
 
-        rows_json: bytes
+        trace_id: str
+        span_id: str
+        parent_span_id: str
+        name: str
+        start_time: Timestamp | None
+        end_time: Timestamp | None
+        error_message: str
+        details: Oneof[Literal["model_call"], RecordedModelCall] | Oneof[Literal["tool_call"], RecordedToolCall] | Oneof[Literal["operation"], RecordedOperation] | None
+        input: Value | None
+        output: Value | None
+        metadata: Struct | None
+        tags: list[str]
+        source_kind: str
 
-_LangfuseTrajectoryFields: TypeAlias = Literal["observations_json"]
+_RecordedModelCallFields: TypeAlias = Literal["model", "input_messages", "output_messages", "usage", "provider", "finish_reason", "invocation_parameters", "input_cost", "output_cost", "total_cost"]
 
-class LangfuseTrajectory(Message[_LangfuseTrajectoryFields]):
+class RecordedModelCall(Message[_RecordedModelCallFields]):
     """
     ```proto
-    message chalk.evaluation.v1.LangfuseTrajectory
+    message chalk.evaluation.v1.RecordedModelCall
     ```
 
     Attributes:
-        observations_json:
+        model:
             ```proto
-            bytes observations_json = 1;
+            string model = 1;
+            ```
+        input_messages:
+            ```proto
+            repeated chalk.evaluation.v1.RecordedMessage input_messages = 2;
+            ```
+        output_messages:
+            ```proto
+            repeated chalk.evaluation.v1.RecordedMessage output_messages = 3;
+            ```
+        usage:
+            ```proto
+            optional chalk.evaluation.v1.RecordedTokenUsage usage = 4;
+            ```
+        provider:
+            ```proto
+            string provider = 5;
+            ```
+        finish_reason:
+            ```proto
+            string finish_reason = 6;
+            ```
+        invocation_parameters:
+            ```proto
+            optional google.protobuf.Struct invocation_parameters = 7;
+            ```
+        input_cost:
+            ```proto
+            optional double input_cost = 8;
+            ```
+        output_cost:
+            ```proto
+            optional double output_cost = 9;
+            ```
+        total_cost:
+            ```proto
+            optional double total_cost = 10;
             ```
     """
 
-    __slots__ = ("observations_json",)
+    __slots__ = ("model", "input_messages", "output_messages", "usage", "provider", "finish_reason", "invocation_parameters", "input_cost", "output_cost", "total_cost")
 
     if TYPE_CHECKING:
 
         def __init__(
             self,
             *,
-            observations_json: bytes = b"",
+            model: str = "",
+            input_messages: list[RecordedMessage] | None = None,
+            output_messages: list[RecordedMessage] | None = None,
+            usage: RecordedTokenUsage | None = None,
+            provider: str = "",
+            finish_reason: str = "",
+            invocation_parameters: Struct | None = None,
+            input_cost: float | None = None,
+            output_cost: float | None = None,
+            total_cost: float | None = None,
         ) -> None:
             pass
 
-        observations_json: bytes
+        model: str
+        input_messages: list[RecordedMessage]
+        output_messages: list[RecordedMessage]
+        usage: RecordedTokenUsage | None
+        provider: str
+        finish_reason: str
+        invocation_parameters: Struct | None
+        input_cost: float
+        output_cost: float
+        total_cost: float
 
-_InsertTrajectoryTraceRequestFields: TypeAlias = Literal["session_id", "langsmith", "braintrust", "langfuse", "start_time"]
+_RecordedTokenUsageFields: TypeAlias = Literal["input_tokens", "output_tokens", "total_tokens", "cache_read_input_tokens", "cache_write_input_tokens", "reasoning_output_tokens"]
+
+class RecordedTokenUsage(Message[_RecordedTokenUsageFields]):
+    """
+    ```proto
+    message chalk.evaluation.v1.RecordedTokenUsage
+    ```
+
+    Attributes:
+        input_tokens:
+            ```proto
+            optional int64 input_tokens = 1;
+            ```
+        output_tokens:
+            ```proto
+            optional int64 output_tokens = 2;
+            ```
+        total_tokens:
+            ```proto
+            optional int64 total_tokens = 3;
+            ```
+        cache_read_input_tokens:
+            ```proto
+            optional int64 cache_read_input_tokens = 4;
+            ```
+        cache_write_input_tokens:
+            ```proto
+            optional int64 cache_write_input_tokens = 5;
+            ```
+        reasoning_output_tokens:
+            ```proto
+            optional int64 reasoning_output_tokens = 6;
+            ```
+    """
+
+    __slots__ = ("input_tokens", "output_tokens", "total_tokens", "cache_read_input_tokens", "cache_write_input_tokens", "reasoning_output_tokens")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            input_tokens: int | None = None,
+            output_tokens: int | None = None,
+            total_tokens: int | None = None,
+            cache_read_input_tokens: int | None = None,
+            cache_write_input_tokens: int | None = None,
+            reasoning_output_tokens: int | None = None,
+        ) -> None:
+            pass
+
+        input_tokens: int
+        output_tokens: int
+        total_tokens: int
+        cache_read_input_tokens: int
+        cache_write_input_tokens: int
+        reasoning_output_tokens: int
+
+_RecordedMessageFields: TypeAlias = Literal["role", "blocks", "name", "tool_call_id"]
+
+class RecordedMessage(Message[_RecordedMessageFields]):
+    """
+    ```proto
+    message chalk.evaluation.v1.RecordedMessage
+    ```
+
+    Attributes:
+        role:
+            ```proto
+            string role = 1;
+            ```
+        blocks:
+            ```proto
+            repeated chalk.evaluation.v1.RecordedContentBlock blocks = 2;
+            ```
+        name:
+            ```proto
+            string name = 3;
+            ```
+        tool_call_id:
+            An identifier on a tool response linking it to the model's tool call.
+
+            ```proto
+            string tool_call_id = 4;
+            ```
+    """
+
+    __slots__ = ("role", "blocks", "name", "tool_call_id")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            role: str = "",
+            blocks: list[RecordedContentBlock] | None = None,
+            name: str = "",
+            tool_call_id: str = "",
+        ) -> None:
+            pass
+
+        role: str
+        blocks: list[RecordedContentBlock]
+        name: str
+        tool_call_id: str
+
+_RecordedContentBlockFields: TypeAlias = Literal["text", "reasoning", "tool_call", "data"]
+
+class RecordedContentBlock(Message[_RecordedContentBlockFields]):
+    """
+    ```proto
+    message chalk.evaluation.v1.RecordedContentBlock
+    ```
+
+    Attributes:
+        content:
+            ```proto
+            oneof content
+            ```
+    """
+
+    __slots__ = ("content",)
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            content: Oneof[Literal["text"], str] | Oneof[Literal["reasoning"], str] | Oneof[Literal["tool_call"], RecordedMessageToolCall] | Oneof[Literal["data"], Value] | None = None,
+        ) -> None:
+            pass
+
+        content: Oneof[Literal["text"], str] | Oneof[Literal["reasoning"], str] | Oneof[Literal["tool_call"], RecordedMessageToolCall] | Oneof[Literal["data"], Value] | None
+
+_RecordedMessageToolCallFields: TypeAlias = Literal["call_id", "name", "arguments"]
+
+class RecordedMessageToolCall(Message[_RecordedMessageToolCallFields]):
+    """
+    ```proto
+    message chalk.evaluation.v1.RecordedMessageToolCall
+    ```
+
+    Attributes:
+        call_id:
+            ```proto
+            string call_id = 1;
+            ```
+        name:
+            ```proto
+            string name = 2;
+            ```
+        arguments:
+            ```proto
+            optional google.protobuf.Value arguments = 3;
+            ```
+    """
+
+    __slots__ = ("call_id", "name", "arguments")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            call_id: str = "",
+            name: str = "",
+            arguments: Value | None = None,
+        ) -> None:
+            pass
+
+        call_id: str
+        name: str
+        arguments: Value | None
+
+_RecordedToolCallFields: TypeAlias = Literal["call_id", "name", "arguments", "result"]
+
+class RecordedToolCall(Message[_RecordedToolCallFields]):
+    """
+    ```proto
+    message chalk.evaluation.v1.RecordedToolCall
+    ```
+
+    Attributes:
+        call_id:
+            ```proto
+            string call_id = 1;
+            ```
+        name:
+            ```proto
+            string name = 2;
+            ```
+        arguments:
+            ```proto
+            optional google.protobuf.Value arguments = 3;
+            ```
+        result:
+            ```proto
+            optional google.protobuf.Value result = 4;
+            ```
+    """
+
+    __slots__ = ("call_id", "name", "arguments", "result")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            call_id: str = "",
+            name: str = "",
+            arguments: Value | None = None,
+            result: Value | None = None,
+        ) -> None:
+            pass
+
+        call_id: str
+        name: str
+        arguments: Value | None
+        result: Value | None
+
+_RecordedOperationFields: TypeAlias = Literal["kind"]
+
+class RecordedOperation(Message[_RecordedOperationFields]):
+    """
+    ```proto
+    message chalk.evaluation.v1.RecordedOperation
+    ```
+
+    Attributes:
+        kind:
+            ```proto
+            chalk.evaluation.v1.RecordedOperationKind kind = 1;
+            ```
+    """
+
+    __slots__ = ("kind",)
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            kind: RecordedOperationKind | None = None,
+        ) -> None:
+            pass
+
+        kind: RecordedOperationKind
+
+_InsertTrajectoryTraceRequestFields: TypeAlias = Literal["session_id", "trajectory", "start_time"]
 
 class InsertTrajectoryTraceRequest(Message[_InsertTrajectoryTraceRequestFields]):
     """
@@ -2767,7 +3142,7 @@ class InsertTrajectoryTraceRequest(Message[_InsertTrajectoryTraceRequestFields])
             ```
         trajectory:
             ```proto
-            oneof trajectory
+            optional chalk.evaluation.v1.RecordedTrajectory trajectory = 2;
             ```
         start_time:
             Where the trajectory's earliest span starts. Every span shifts by the same offset,
@@ -2782,7 +3157,7 @@ class InsertTrajectoryTraceRequest(Message[_InsertTrajectoryTraceRequestFields])
             ```
     """
 
-    __slots__ = ("session_id", "start_time", "trajectory")
+    __slots__ = ("session_id", "trajectory", "start_time")
 
     if TYPE_CHECKING:
 
@@ -2790,13 +3165,13 @@ class InsertTrajectoryTraceRequest(Message[_InsertTrajectoryTraceRequestFields])
             self,
             *,
             session_id: str = "",
-            trajectory: Oneof[Literal["langsmith"], LangSmithTrajectory] | Oneof[Literal["braintrust"], BraintrustTrajectory] | Oneof[Literal["langfuse"], LangfuseTrajectory] | None = None,
+            trajectory: RecordedTrajectory | None = None,
             start_time: Timestamp | None = None,
         ) -> None:
             pass
 
         session_id: str
-        trajectory: Oneof[Literal["langsmith"], LangSmithTrajectory] | Oneof[Literal["braintrust"], BraintrustTrajectory] | Oneof[Literal["langfuse"], LangfuseTrajectory] | None
+        trajectory: RecordedTrajectory | None
         start_time: Timestamp | None
 
 _InsertTrajectoryTraceResponseFields: TypeAlias = Literal["span_count", "trace_ids"]
@@ -3000,8 +3375,86 @@ class EvaluatorScope(Enum):
     SESSION = 3
 
 
+class RecordedTraceSource(Enum):
+    """
+    The export dialect, used to preserve source IDs and labels in telemetry.
+
+    ```proto
+    enum chalk.evaluation.v1.RecordedTraceSource
+    ```
+
+    Attributes:
+        UNSPECIFIED:
+            ```proto
+            RECORDED_TRACE_SOURCE_UNSPECIFIED = 0
+            ```
+        LANGSMITH:
+            ```proto
+            RECORDED_TRACE_SOURCE_LANGSMITH = 1
+            ```
+        BRAINTRUST:
+            ```proto
+            RECORDED_TRACE_SOURCE_BRAINTRUST = 2
+            ```
+        LANGFUSE:
+            ```proto
+            RECORDED_TRACE_SOURCE_LANGFUSE = 3
+            ```
+    """
+
+    UNSPECIFIED = 0
+    LANGSMITH = 1
+    BRAINTRUST = 2
+    LANGFUSE = 3
+
+class RecordedOperationKind(Enum):
+    """
+    ```proto
+    enum chalk.evaluation.v1.RecordedOperationKind
+    ```
+
+    Attributes:
+        UNSPECIFIED:
+            ```proto
+            RECORDED_OPERATION_KIND_UNSPECIFIED = 0
+            ```
+        AGENT:
+            ```proto
+            RECORDED_OPERATION_KIND_AGENT = 1
+            ```
+        CHAIN:
+            ```proto
+            RECORDED_OPERATION_KIND_CHAIN = 2
+            ```
+        RETRIEVER:
+            ```proto
+            RECORDED_OPERATION_KIND_RETRIEVER = 3
+            ```
+        EMBEDDING:
+            ```proto
+            RECORDED_OPERATION_KIND_EMBEDDING = 4
+            ```
+        EVALUATOR:
+            ```proto
+            RECORDED_OPERATION_KIND_EVALUATOR = 5
+            ```
+        GUARDRAIL:
+            ```proto
+            RECORDED_OPERATION_KIND_GUARDRAIL = 6
+            ```
+    """
+
+    UNSPECIFIED = 0
+    AGENT = 1
+    CHAIN = 2
+    RETRIEVER = 3
+    EMBEDDING = 4
+    EVALUATOR = 5
+    GUARDRAIL = 6
+
+
 _DESC = file_desc(
-    b'\n!chalk/evaluation/v1/service.proto\x12\x13chalk.evaluation.v1\x1a\x1fchalk/auth/v1/permissions.proto\x1a\x1dchalk/common/v1/archive.proto\x1a\x1achalk/flags/v1/flags.proto\x1a google/protobuf/field_mask.proto\x1a\x1cgoogle/protobuf/struct.proto\x1a\x1fgoogle/protobuf/timestamp.proto"@\n\x0eFunctionScorer\x12.\n\x13function_version_id\x18\x01 \x01(\tR\x11functionVersionId"\x1f\n\rBuiltinScorer\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id"I\n\x13SqlExpressionScorer\x12\x12\n\x04name\x18\x01 \x01(\tR\x04name\x12\x1e\n\nexpression\x18\x02 \x01(\tR\nexpression"3\n\x11SqlExpressionTask\x12\x1e\n\nexpression\x18\x01 \x01(\tR\nexpression"\xfe\x01\n\x14EvaluationScorerSpec\x12A\n\x08function\x18\x01 \x01(\x0b2#.chalk.evaluation.v1.FunctionScorerH\x00R\x08function\x12>\n\x07builtin\x18\x02 \x01(\x0b2".chalk.evaluation.v1.BuiltinScorerH\x00R\x07builtin\x12Q\n\x0esql_expression\x18\x03 \x01(\x0b2(.chalk.evaluation.v1.SqlExpressionScorerH\x00R\rsqlExpressionB\x10\n\x0eimplementation"a\n\x10EvaluationScorer\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id\x12=\n\x04spec\x18\x02 \x01(\x0b2).chalk.evaluation.v1.EvaluationScorerSpecR\x04spec"T\n\x11EvaluationScorers\x12?\n\x07scorers\x18\x01 \x03(\x0b2%.chalk.evaluation.v1.EvaluationScorerR\x07scorers"\xef\x01\n\x1cEvaluationScorerScoreSummary\x12=\n\x06scorer\x18\x01 \x01(\x0b2%.chalk.evaluation.v1.EvaluationScorerR\x06scorer\x12(\n\raverage_score\x18\x02 \x01(\x01H\x00R\x0caverageScore\x88\x01\x01\x12T\n\x0cdistribution\x18\x03 \x01(\x0b20.chalk.evaluation.v1.EvaluationValueDistributionR\x0cdistributionB\x10\n\x0e_average_score"\xb5\x01\n\x1bEvaluationValueDistribution\x12\x13\n\x02p5\x18\x01 \x01(\x01H\x00R\x02p5\x88\x01\x01\x12\x15\n\x03p25\x18\x02 \x01(\x01H\x01R\x03p25\x88\x01\x01\x12\x15\n\x03p50\x18\x03 \x01(\x01H\x02R\x03p50\x88\x01\x01\x12\x15\n\x03p75\x18\x04 \x01(\x01H\x03R\x03p75\x88\x01\x01\x12\x15\n\x03p95\x18\x05 \x01(\x01H\x04R\x03p95\x88\x01\x01B\x05\n\x03_p5B\x06\n\x04_p25B\x06\n\x04_p50B\x06\n\x04_p75B\x06\n\x04_p95"\xd1\x06\n\x16EvaluationScoreSummary\x12#\n\revaluation_id\x18\x01 \x01(\tR\x0cevaluationId\x12*\n\x11evaluation_run_id\x18\x02 \x01(\tR\x0fevaluationRunId\x12(\n\raverage_score\x18\x03 \x01(\x01H\x00R\x0caverageScore\x88\x01\x01\x12V\n\rscorer_scores\x18\x04 \x03(\x0b21.chalk.evaluation.v1.EvaluationScorerScoreSummaryR\x0cscorerScores\x129\n\ncreated_at\x18\x05 \x01(\x0b2\x1a.google.protobuf.TimestampR\tcreatedAt\x123\n\x08metadata\x18\x06 \x01(\x0b2\x17.google.protobuf.StructR\x08metadata\x12R\n\x07metrics\x18\x07 \x03(\x0b28.chalk.evaluation.v1.EvaluationScoreSummary.MetricsEntryR\x07metrics\x12_\n\x12score_distribution\x18\x08 \x01(\x0b20.chalk.evaluation.v1.EvaluationValueDistributionR\x11scoreDistribution\x12w\n\x14metric_distributions\x18\t \x03(\x0b2D.chalk.evaluation.v1.EvaluationScoreSummary.MetricDistributionsEntryR\x13metricDistributions\x1a:\n\x0cMetricsEntry\x12\x10\n\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n\x05value\x18\x02 \x01(\x01R\x05value:\x028\x01\x1ax\n\x18MetricDistributionsEntry\x12\x10\n\x03key\x18\x01 \x01(\tR\x03key\x12F\n\x05value\x18\x02 \x01(\x0b20.chalk.evaluation.v1.EvaluationValueDistributionR\x05value:\x028\x01B\x10\n\x0e_average_score"\xae\x05\n\nEvaluation\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n\x07team_id\x18\x02 \x01(\tR\x06teamId\x12%\n\x0eenvironment_id\x18\x03 \x01(\tR\renvironmentId\x12\x12\n\x04name\x18\x04 \x01(\tR\x04name\x12\x1d\n\ndataset_id\x18\x05 \x01(\tR\tdatasetId\x12.\n\x13dataset_revision_id\x18\x06 \x01(\tR\x11datasetRevisionId\x127\n\x18task_function_version_id\x18\x07 \x01(\tR\x15taskFunctionVersionId\x12?\n\x07scorers\x18\x08 \x03(\x0b2%.chalk.evaluation.v1.EvaluationScorerR\x07scorers\x123\n\x08metadata\x18\t \x01(\x0b2\x17.google.protobuf.StructR\x08metadata\x12"\n\ncreated_by\x18\n \x01(\tH\x00R\tcreatedBy\x88\x01\x01\x129\n\ncreated_at\x18\x0b \x01(\x0b2\x1a.google.protobuf.TimestampR\tcreatedAt\x12\x19\n\x08suite_id\x18\x0c \x01(\tR\x07suiteId\x12V\n\x13task_sql_expression\x18\r \x01(\x0b2&.chalk.evaluation.v1.SqlExpressionTaskR\x11taskSqlExpression\x12J\n\x0earchive_status\x18\x0e \x01(\x0b2\x1e.chalk.common.v1.ArchiveStatusH\x01R\rarchiveStatus\x88\x01\x01B\r\n\x0b_created_byB\x11\n\x0f_archive_status"\xb4\x08\n\rEvaluationRun\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n\x07team_id\x18\x02 \x01(\tR\x06teamId\x12%\n\x0eenvironment_id\x18\x03 \x01(\tR\renvironmentId\x12#\n\revaluation_id\x18\x04 \x01(\tR\x0cevaluationId\x12@\n\x06status\x18\x05 \x01(\x0e2(.chalk.evaluation.v1.EvaluationRunStatusR\x06status\x123\n\x08metadata\x18\x06 \x01(\x0b2\x17.google.protobuf.StructR\x08metadata\x12"\n\ncreated_by\x18\x07 \x01(\tH\x00R\tcreatedBy\x88\x01\x01\x129\n\ncreated_at\x18\x08 \x01(\x0b2\x1a.google.protobuf.TimestampR\tcreatedAt\x12>\n\nstarted_at\x18\t \x01(\x0b2\x1a.google.protobuf.TimestampH\x01R\tstartedAt\x88\x01\x01\x12B\n\x0ccompleted_at\x18\n \x01(\x0b2\x1a.google.protobuf.TimestampH\x02R\x0bcompletedAt\x88\x01\x01\x12/\n\x11result_dataset_id\x18\x0b \x01(\tH\x03R\x0fresultDatasetId\x88\x01\x01\x12@\n\x1aresult_dataset_revision_id\x18\x0c \x01(\tH\x04R\x17resultDatasetRevisionId\x88\x01\x01\x12(\n\rerror_message\x18\r \x01(\tH\x05R\x0cerrorMessage\x88\x01\x01\x12\x1f\n\x0bis_baseline\x18\x0e \x01(\x08R\nisBaseline\x12V\n\x0eexecution_mode\x18\x0f \x01(\x0e2/.chalk.evaluation.v1.EvaluationRunExecutionModeR\rexecutionMode\x12%\n\x0csql_query_id\x18\x10 \x01(\tH\x06R\nsqlQueryId\x88\x01\x01\x12\x1e\n\x08suite_id\x18\x11 \x01(\tH\x07R\x07suiteId\x88\x01\x01\x12c\n\x14score_summary_status\x18\x12 \x01(\x0e21.chalk.evaluation.v1.EvaluationScoreSummaryStatusR\x12scoreSummaryStatusB\r\n\x0b_created_byB\r\n\x0b_started_atB\x0f\n\r_completed_atB\x14\n\x12_result_dataset_idB\x1d\n\x1b_result_dataset_revision_idB\x10\n\x0e_error_messageB\x0f\n\r_sql_query_idB\x0b\n\t_suite_id"\xd7\x03\n\x17CreateEvaluationRequest\x12\x12\n\x04name\x18\x01 \x01(\tR\x04name\x12\x1d\n\ndataset_id\x18\x02 \x01(\tR\tdatasetId\x12.\n\x13dataset_revision_id\x18\x03 \x01(\tR\x11datasetRevisionId\x127\n\x18task_function_version_id\x18\x04 \x01(\tR\x15taskFunctionVersionId\x12C\n\x07scorers\x18\x05 \x03(\x0b2).chalk.evaluation.v1.EvaluationScorerSpecR\x07scorers\x123\n\x08metadata\x18\x06 \x01(\x0b2\x17.google.protobuf.StructR\x08metadata\x12!\n\x0cdataset_name\x18\x07 \x01(\tR\x0bdatasetName\x12\x1e\n\x08suite_id\x18\x08 \x01(\tH\x00R\x07suiteId\x88\x01\x01\x12V\n\x13task_sql_expression\x18\t \x01(\x0b2&.chalk.evaluation.v1.SqlExpressionTaskR\x11taskSqlExpressionB\x0b\n\t_suite_id"[\n\x18CreateEvaluationResponse\x12?\n\nevaluation\x18\x01 \x01(\x0b2\x1f.chalk.evaluation.v1.EvaluationR\nevaluation";\n\x14GetEvaluationRequest\x12#\n\revaluation_id\x18\x01 \x01(\tR\x0cevaluationId"X\n\x15GetEvaluationResponse\x12?\n\nevaluation\x18\x01 \x01(\x0b2\x1f.chalk.evaluation.v1.EvaluationR\nevaluation"\xd9\x01\n\x16ListEvaluationsRequest\x12\x1b\n\x06cursor\x18\x01 \x01(\tH\x00R\x06cursor\x88\x01\x01\x12\x19\n\x05limit\x18\x02 \x01(\x05H\x01R\x05limit\x88\x01\x01\x12\x1e\n\x08suite_id\x18\x03 \x01(\tH\x02R\x07suiteId\x88\x01\x01\x12E\n\x07filters\x18\x04 \x01(\x0b2+.chalk.evaluation.v1.ListEvaluationsFiltersR\x07filtersB\t\n\x07_cursorB\x08\n\x06_limitB\x0b\n\t_suite_id"O\n\x16ListEvaluationsFilters\x12\x1d\n\ncreated_by\x18\x01 \x03(\tR\tcreatedBy\x12\x16\n\x06search\x18\x02 \x01(\tR\x06search"\xe8\x01\n\x17ListEvaluationsResponse\x12A\n\x0bevaluations\x18\x01 \x03(\x0b2\x1f.chalk.evaluation.v1.EvaluationR\x0bevaluations\x12$\n\x0bnext_cursor\x18\x02 \x01(\tH\x00R\nnextCursor\x88\x01\x01\x12T\n\x0fscore_summaries\x18\x03 \x03(\x0b2+.chalk.evaluation.v1.EvaluationScoreSummaryR\x0escoreSummariesB\x0e\n\x0c_next_cursor"?\n\x18ArchiveEvaluationRequest\x12#\n\revaluation_id\x18\x01 \x01(\tR\x0cevaluationId"\\\n\x19ArchiveEvaluationResponse\x12?\n\nevaluation\x18\x01 \x01(\x0b2\x1f.chalk.evaluation.v1.EvaluationR\nevaluation"A\n\x1aUnarchiveEvaluationRequest\x12#\n\revaluation_id\x18\x01 \x01(\tR\x0cevaluationId"^\n\x1bUnarchiveEvaluationResponse\x12?\n\nevaluation\x18\x01 \x01(\x0b2\x1f.chalk.evaluation.v1.EvaluationR\nevaluation"\xe6\x01\n\x1aCreateEvaluationRunRequest\x12#\n\revaluation_id\x18\x01 \x01(\tR\x0cevaluationId\x123\n\x08metadata\x18\x02 \x01(\x0b2\x17.google.protobuf.StructR\x08metadata\x12[\n\x0eexecution_mode\x18\x03 \x01(\x0e2/.chalk.evaluation.v1.EvaluationRunExecutionModeH\x00R\rexecutionMode\x88\x01\x01B\x11\n\x0f_execution_mode"h\n\x1bCreateEvaluationRunResponse\x12I\n\x0eevaluation_run\x18\x01 \x01(\x0b2".chalk.evaluation.v1.EvaluationRunR\revaluationRun"\xba\x01\n\x1bRescoreEvaluationRunRequest\x12*\n\x11evaluation_run_id\x18\x01 \x01(\tR\x0fevaluationRunId\x123\n\x08metadata\x18\x02 \x01(\x0b2\x17.google.protobuf.StructR\x08metadata\x12(\n\revaluation_id\x18\x03 \x01(\tH\x00R\x0cevaluationId\x88\x01\x01B\x10\n\x0e_evaluation_id"i\n\x1cRescoreEvaluationRunResponse\x12I\n\x0eevaluation_run\x18\x01 \x01(\x0b2".chalk.evaluation.v1.EvaluationRunR\revaluationRun"E\n\x17GetEvaluationRunRequest\x12*\n\x11evaluation_run_id\x18\x01 \x01(\tR\x0fevaluationRunId"\xb7\x01\n\x18GetEvaluationRunResponse\x12I\n\x0eevaluation_run\x18\x01 \x01(\x0b2".chalk.evaluation.v1.EvaluationRunR\revaluationRun\x12P\n\rscore_summary\x18\x02 \x01(\x0b2+.chalk.evaluation.v1.EvaluationScoreSummaryR\x0cscoreSummary"\x9b\x02\n\x19ListEvaluationRunsRequest\x12(\n\revaluation_id\x18\x01 \x01(\tH\x00R\x0cevaluationId\x88\x01\x01\x12\x1b\n\x06cursor\x18\x02 \x01(\tH\x01R\x06cursor\x88\x01\x01\x12\x19\n\x05limit\x18\x03 \x01(\x05H\x02R\x05limit\x88\x01\x01\x12\x1e\n\x08suite_id\x18\x04 \x01(\tH\x03R\x07suiteId\x88\x01\x01\x12H\n\x07filters\x18\x05 \x01(\x0b2..chalk.evaluation.v1.ListEvaluationRunsFiltersR\x07filtersB\x10\n\x0e_evaluation_idB\t\n\x07_cursorB\x08\n\x06_limitB\x0b\n\t_suite_id"\x90\x03\n\x19ListEvaluationRunsFilters\x12?\n\x1aexclude_post_training_runs\x18\x01 \x01(\x08B\x02\x18\x01R\x17excludePostTrainingRuns\x126\n\x17exclude_experiment_runs\x18\x02 \x01(\x08R\x15excludeExperimentRuns\x12D\n\x08statuses\x18\x03 \x03(\x0e2(.chalk.evaluation.v1.EvaluationRunStatusR\x08statuses\x12%\n\x0eevaluation_ids\x18\x04 \x03(\tR\revaluationIds\x126\n\x17excluded_evaluation_ids\x18\x05 \x03(\tR\x15excludedEvaluationIds\x12U\n\x11excluded_statuses\x18\x06 \x03(\x0e2(.chalk.evaluation.v1.EvaluationRunStatusR\x10excludedStatuses"\xb8\x02\n\x1aListEvaluationRunsResponse\x12K\n\x0fevaluation_runs\x18\x01 \x03(\x0b2".chalk.evaluation.v1.EvaluationRunR\x0eevaluationRuns\x12$\n\x0bnext_cursor\x18\x02 \x01(\tH\x00R\nnextCursor\x88\x01\x01\x12T\n\x0fscore_summaries\x18\x03 \x03(\x0b2+.chalk.evaluation.v1.EvaluationScoreSummaryR\x0escoreSummaries\x12A\n\x0bevaluations\x18\x04 \x03(\x0b2\x1f.chalk.evaluation.v1.EvaluationR\x0bevaluationsB\x0e\n\x0c_next_cursor"M\n\x1fSetEvaluationRunBaselineRequest\x12*\n\x11evaluation_run_id\x18\x01 \x01(\tR\x0fevaluationRunId"m\n SetEvaluationRunBaselineResponse\x12I\n\x0eevaluation_run\x18\x01 \x01(\x0b2".chalk.evaluation.v1.EvaluationRunR\revaluationRun"a\n\x18MoveEvaluationRunRequest\x12*\n\x11evaluation_run_id\x18\x01 \x01(\tR\x0fevaluationRunId\x12\x19\n\x08suite_id\x18\x02 \x01(\tR\x07suiteId"f\n\x19MoveEvaluationRunResponse\x12I\n\x0eevaluation_run\x18\x01 \x01(\x0b2".chalk.evaluation.v1.EvaluationRunR\revaluationRun"I\n\x1bArchiveEvaluationRunRequest\x12*\n\x11evaluation_run_id\x18\x01 \x01(\tR\x0fevaluationRunId"J\n\x1cArchiveEvaluationRunResponse\x12*\n\x11evaluation_run_id\x18\x01 \x01(\tR\x0fevaluationRunId"\xe5\x03\n\x0fEvaluationSuite\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n\x07team_id\x18\x02 \x01(\tR\x06teamId\x12%\n\x0eenvironment_id\x18\x03 \x01(\tR\renvironmentId\x12\x12\n\x04name\x18\x04 \x01(\tR\x04name\x12"\n\ncreated_by\x18\x05 \x01(\tH\x00R\tcreatedBy\x88\x01\x01\x129\n\ncreated_at\x18\x06 \x01(\x0b2\x1a.google.protobuf.TimestampR\tcreatedAt\x12.\n\x10evaluation_count\x18\x07 \x01(\x03H\x01R\x0fevaluationCount\x88\x01\x01\x12(\n\rdataset_count\x18\x08 \x01(\x03H\x02R\x0cdatasetCount\x88\x01\x01\x12 \n\x0bdescription\x18\t \x01(\tR\x0bdescription\x12J\n\x0earchive_status\x18\n \x01(\x0b2\x1e.chalk.common.v1.ArchiveStatusH\x03R\rarchiveStatus\x88\x01\x01B\r\n\x0b_created_byB\x13\n\x11_evaluation_countB\x10\n\x0e_dataset_countB\x11\n\x0f_archive_status"T\n\x1cCreateEvaluationSuiteRequest\x12\x12\n\x04name\x18\x01 \x01(\tR\x04name\x12 \n\x0bdescription\x18\x02 \x01(\tR\x0bdescription"[\n\x1dCreateEvaluationSuiteResponse\x12:\n\x05suite\x18\x01 \x01(\x0b2$.chalk.evaluation.v1.EvaluationSuiteR\x05suite"y\n\x1eUpdateEvaluationSuiteOperation\x12\x17\n\x04name\x18\x01 \x01(\tH\x00R\x04name\x88\x01\x01\x12%\n\x0bdescription\x18\x02 \x01(\tH\x01R\x0bdescription\x88\x01\x01B\x07\n\x05_nameB\x0e\n\x0c_description"\xc3\x01\n\x1cUpdateEvaluationSuiteRequest\x12\x19\n\x08suite_id\x18\x01 \x01(\tR\x07suiteId\x12K\n\x06update\x18\x02 \x01(\x0b23.chalk.evaluation.v1.UpdateEvaluationSuiteOperationR\x06update\x12;\n\x0bupdate_mask\x18\x03 \x01(\x0b2\x1a.google.protobuf.FieldMaskR\nupdateMask"[\n\x1dUpdateEvaluationSuiteResponse\x12:\n\x05suite\x18\x01 \x01(\x0b2$.chalk.evaluation.v1.EvaluationSuiteR\x05suite":\n\x1dArchiveEvaluationSuiteRequest\x12\x19\n\x08suite_id\x18\x01 \x01(\tR\x07suiteId"\\\n\x1eArchiveEvaluationSuiteResponse\x12:\n\x05suite\x18\x01 \x01(\x0b2$.chalk.evaluation.v1.EvaluationSuiteR\x05suite"\x86\x02\n\x1bListEvaluationSuitesRequest\x12J\n\x07filters\x18\x01 \x01(\x0b20.chalk.evaluation.v1.ListEvaluationSuitesFiltersR\x07filters\x125\n\x14created_at_ascending\x18\x02 \x01(\x08H\x00R\x12createdAtAscending\x88\x01\x01\x12\x19\n\x05limit\x18\x03 \x01(\x05H\x01R\x05limit\x88\x01\x01\x12\x1b\n\x06cursor\x18\x04 \x01(\tH\x02R\x06cursor\x88\x01\x01B\x17\n\x15_created_at_ascendingB\x08\n\x06_limitB\t\n\x07_cursor"T\n\x1bListEvaluationSuitesFilters\x12\x1d\n\ncreated_by\x18\x01 \x03(\tR\tcreatedBy\x12\x16\n\x06search\x18\x02 \x01(\tR\x06search"\x92\x01\n\x1cListEvaluationSuitesResponse\x12<\n\x06suites\x18\x01 \x03(\x0b2$.chalk.evaluation.v1.EvaluationSuiteR\x06suites\x12$\n\x0bnext_cursor\x18\x02 \x01(\tH\x00R\nnextCursor\x88\x01\x01B\x0e\n\x0c_next_cursor"A\n\x18OnlineEvaluatorPredicate\x12%\n\x0esql_expression\x18\x01 \x01(\tR\rsqlExpression"\x89\x01\n\x15OnlineEvaluatorScorer\x12\x12\n\x04name\x18\x01 \x01(\tR\x04name\x12=\n\x04spec\x18\x02 \x01(\x0b2).chalk.evaluation.v1.EvaluationScorerSpecR\x04spec\x12\x1d\n\ndepends_on\x18\x03 \x03(\tR\tdependsOn"\xfc\x02\n\x13OnlineEvaluatorSpec\x12\x12\n\x04name\x18\x01 \x01(\tR\x04name\x12D\n\x07scorers\x18\x02 \x03(\x0b2*.chalk.evaluation.v1.OnlineEvaluatorScorerR\x07scorers\x12K\n\tpredicate\x18\x03 \x01(\x0b2-.chalk.evaluation.v1.OnlineEvaluatorPredicateR\tpredicate\x129\n\x05scope\x18\x04 \x01(\x0e2#.chalk.evaluation.v1.EvaluatorScopeR\x05scope\x12$\n\x0bsample_rate\x18\x05 \x01(\x01H\x00R\nsampleRate\x88\x01\x01\x12\x18\n\x07enabled\x18\x06 \x01(\x08R\x07enabled\x123\n\x08metadata\x18\x07 \x01(\x0b2\x17.google.protobuf.StructR\x08metadataB\x0e\n\x0c_sample_rate"\xe4\x02\n\x0fOnlineEvaluator\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n\x07team_id\x18\x02 \x01(\tR\x06teamId\x12%\n\x0eenvironment_id\x18\x03 \x01(\tR\renvironmentId\x12<\n\x04spec\x18\x04 \x01(\x0b2(.chalk.evaluation.v1.OnlineEvaluatorSpecR\x04spec\x12\x1a\n\x08revision\x18\x05 \x01(\x03R\x08revision\x12"\n\ncreated_by\x18\x06 \x01(\tH\x00R\tcreatedBy\x88\x01\x01\x129\n\ncreated_at\x18\x07 \x01(\x0b2\x1a.google.protobuf.TimestampR\tcreatedAt\x129\n\nupdated_at\x18\x08 \x01(\x0b2\x1a.google.protobuf.TimestampR\tupdatedAtB\r\n\x0b_created_by"\\\n\x1cCreateOnlineEvaluatorRequest\x12<\n\x04spec\x18\x01 \x01(\x0b2(.chalk.evaluation.v1.OnlineEvaluatorSpecR\x04spec"p\n\x1dCreateOnlineEvaluatorResponse\x12O\n\x10online_evaluator\x18\x01 \x01(\x0b2$.chalk.evaluation.v1.OnlineEvaluatorR\x0fonlineEvaluator"K\n\x19GetOnlineEvaluatorRequest\x12.\n\x13online_evaluator_id\x18\x01 \x01(\tR\x11onlineEvaluatorId"m\n\x1aGetOnlineEvaluatorResponse\x12O\n\x10online_evaluator\x18\x01 \x01(\x0b2$.chalk.evaluation.v1.OnlineEvaluatorR\x0fonlineEvaluator"H\n\x1bListOnlineEvaluatorsFilters\x12\x1d\n\x07enabled\x18\x01 \x01(\x08H\x00R\x07enabled\x88\x01\x01B\n\n\x08_enabled"\xb6\x01\n\x1bListOnlineEvaluatorsRequest\x12\x1b\n\x06cursor\x18\x01 \x01(\tH\x00R\x06cursor\x88\x01\x01\x12\x19\n\x05limit\x18\x02 \x01(\x05H\x01R\x05limit\x88\x01\x01\x12J\n\x07filters\x18\x03 \x01(\x0b20.chalk.evaluation.v1.ListOnlineEvaluatorsFiltersR\x07filtersB\t\n\x07_cursorB\x08\n\x06_limit"\xa7\x01\n\x1cListOnlineEvaluatorsResponse\x12Q\n\x11online_evaluators\x18\x01 \x03(\x0b2$.chalk.evaluation.v1.OnlineEvaluatorR\x10onlineEvaluators\x12$\n\x0bnext_cursor\x18\x02 \x01(\tH\x00R\nnextCursor\x88\x01\x01B\x0e\n\x0c_next_cursor"\xd4\x01\n\x1cUpdateOnlineEvaluatorRequest\x12.\n\x13online_evaluator_id\x18\x01 \x01(\tR\x11onlineEvaluatorId\x12<\n\x04spec\x18\x02 \x01(\x0b2(.chalk.evaluation.v1.OnlineEvaluatorSpecR\x04spec\x120\n\x11expected_revision\x18\x03 \x01(\x03H\x00R\x10expectedRevision\x88\x01\x01B\x14\n\x12_expected_revision"p\n\x1dUpdateOnlineEvaluatorResponse\x12O\n\x10online_evaluator\x18\x01 \x01(\x0b2$.chalk.evaluation.v1.OnlineEvaluatorR\x0fonlineEvaluator"N\n\x1cDeleteOnlineEvaluatorRequest\x12.\n\x13online_evaluator_id\x18\x01 \x01(\tR\x11onlineEvaluatorId"O\n\x1dDeleteOnlineEvaluatorResponse\x12.\n\x13online_evaluator_id\x18\x01 \x01(\tR\x11onlineEvaluatorId"2\n\x13LangSmithTrajectory\x12\x1b\n\truns_json\x18\x01 \x01(\x0cR\x08runsJson"3\n\x14BraintrustTrajectory\x12\x1b\n\trows_json\x18\x01 \x01(\x0cR\x08rowsJson"A\n\x12LangfuseTrajectory\x12+\n\x11observations_json\x18\x01 \x01(\x0cR\x10observationsJson"\xf8\x02\n\x1cInsertTrajectoryTraceRequest\x12\x1d\n\nsession_id\x18\x01 \x01(\tR\tsessionId\x12H\n\tlangsmith\x18\x02 \x01(\x0b2(.chalk.evaluation.v1.LangSmithTrajectoryH\x00R\tlangsmith\x12K\n\nbraintrust\x18\x04 \x01(\x0b2).chalk.evaluation.v1.BraintrustTrajectoryH\x00R\nbraintrust\x12E\n\x08langfuse\x18\x05 \x01(\x0b2\'.chalk.evaluation.v1.LangfuseTrajectoryH\x00R\x08langfuse\x12>\n\nstart_time\x18\x03 \x01(\x0b2\x1a.google.protobuf.TimestampH\x01R\tstartTime\x88\x01\x01B\x0c\n\ntrajectoryB\r\n\x0b_start_time"[\n\x1dInsertTrajectoryTraceResponse\x12\x1d\n\nspan_count\x18\x01 \x01(\x05R\tspanCount\x12\x1b\n\ttrace_ids\x18\x02 \x03(\tR\x08traceIds*\x93\x02\n\x13EvaluationRunStatus\x12%\n!EVALUATION_RUN_STATUS_UNSPECIFIED\x10\x00\x12!\n\x1dEVALUATION_RUN_STATUS_PENDING\x10\x01\x12!\n\x1dEVALUATION_RUN_STATUS_RUNNING\x10\x02\x12#\n\x1fEVALUATION_RUN_STATUS_SUCCEEDED\x10\x03\x12 \n\x1cEVALUATION_RUN_STATUS_FAILED\x10\x04\x12"\n\x1eEVALUATION_RUN_STATUS_CANCELED\x10\x05\x12$\n EVALUATION_RUN_STATUS_FINALIZING\x10\x06*\xa2\x01\n\x1aEvaluationRunExecutionMode\x12-\n)EVALUATION_RUN_EXECUTION_MODE_UNSPECIFIED\x10\x00\x12)\n%EVALUATION_RUN_EXECUTION_MODE_ON_READ\x10\x01\x12*\n&EVALUATION_RUN_EXECUTION_MODE_WORKFLOW\x10\x02*\xd3\x01\n\x1cEvaluationScoreSummaryStatus\x12/\n+EVALUATION_SCORE_SUMMARY_STATUS_UNSPECIFIED\x10\x00\x12+\n\'EVALUATION_SCORE_SUMMARY_STATUS_PENDING\x10\x01\x12)\n%EVALUATION_SCORE_SUMMARY_STATUS_READY\x10\x02\x12*\n&EVALUATION_SCORE_SUMMARY_STATUS_FAILED\x10\x03*\x83\x01\n\x0eEvaluatorScope\x12\x1f\n\x1bEVALUATOR_SCOPE_UNSPECIFIED\x10\x00\x12\x18\n\x14EVALUATOR_SCOPE_SPAN\x10\x01\x12\x19\n\x15EVALUATOR_SCOPE_TRACE\x10\x02\x12\x1b\n\x17EVALUATOR_SCOPE_SESSION\x10\x032\xcd"\n\x11EvaluationService\x12\xc8\x01\n\x15CreateEvaluationSuite\x121.chalk.evaluation.v1.CreateEvaluationSuiteRequest\x1a2.chalk.evaluation.v1.CreateEvaluationSuiteResponse"H\x80}\x04\x92\xd3\x0eA\n\x13evaluations_enabled\x12*Enables evaluation creation and execution.\x12\xc8\x01\n\x15UpdateEvaluationSuite\x121.chalk.evaluation.v1.UpdateEvaluationSuiteRequest\x1a2.chalk.evaluation.v1.UpdateEvaluationSuiteResponse"H\x80}\x04\x92\xd3\x0eA\n\x13evaluations_enabled\x12*Enables evaluation creation and execution.\x12\xce\x01\n\x16ArchiveEvaluationSuite\x122.chalk.evaluation.v1.ArchiveEvaluationSuiteRequest\x1a3.chalk.evaluation.v1.ArchiveEvaluationSuiteResponse"K\x90\x02\x02\x80}\x04\x92\xd3\x0eA\n\x13evaluations_enabled\x12*Enables evaluation creation and execution.\x12\xcc\x01\n\x14ListEvaluationSuites\x120.chalk.evaluation.v1.ListEvaluationSuitesRequest\x1a1.chalk.evaluation.v1.ListEvaluationSuitesResponse"O\x90\x02\x02\x80}\x04\x92}\x01$\x92\xd3\x0eA\n\x13evaluations_enabled\x12*Enables evaluation creation and execution.\x12\xb9\x01\n\x10CreateEvaluation\x12,.chalk.evaluation.v1.CreateEvaluationRequest\x1a-.chalk.evaluation.v1.CreateEvaluationResponse"H\x80}\x04\x92\xd3\x0eA\n\x13evaluations_enabled\x12*Enables evaluation creation and execution.\x12\xb7\x01\n\rGetEvaluation\x12).chalk.evaluation.v1.GetEvaluationRequest\x1a*.chalk.evaluation.v1.GetEvaluationResponse"O\x90\x02\x01\x80}\x04\x92}\x01$\x92\xd3\x0eA\n\x13evaluations_enabled\x12*Enables evaluation creation and execution.\x12\xbd\x01\n\x0fListEvaluations\x12+.chalk.evaluation.v1.ListEvaluationsRequest\x1a,.chalk.evaluation.v1.ListEvaluationsResponse"O\x90\x02\x01\x80}\x04\x92}\x01$\x92\xd3\x0eA\n\x13evaluations_enabled\x12*Enables evaluation creation and execution.\x12\xbf\x01\n\x11ArchiveEvaluation\x12-.chalk.evaluation.v1.ArchiveEvaluationRequest\x1a..chalk.evaluation.v1.ArchiveEvaluationResponse"K\x90\x02\x02\x80}\x04\x92\xd3\x0eA\n\x13evaluations_enabled\x12*Enables evaluation creation and execution.\x12\xc5\x01\n\x13UnarchiveEvaluation\x12/.chalk.evaluation.v1.UnarchiveEvaluationRequest\x1a0.chalk.evaluation.v1.UnarchiveEvaluationResponse"K\x90\x02\x02\x80}\x04\x92\xd3\x0eA\n\x13evaluations_enabled\x12*Enables evaluation creation and execution.\x12\xc2\x01\n\x13CreateEvaluationRun\x12/.chalk.evaluation.v1.CreateEvaluationRunRequest\x1a0.chalk.evaluation.v1.CreateEvaluationRunResponse"H\x80}\x04\x92\xd3\x0eA\n\x13evaluations_enabled\x12*Enables evaluation creation and execution.\x12\xc5\x01\n\x14RescoreEvaluationRun\x120.chalk.evaluation.v1.RescoreEvaluationRunRequest\x1a1.chalk.evaluation.v1.RescoreEvaluationRunResponse"H\x80}\x04\x92\xd3\x0eA\n\x13evaluations_enabled\x12*Enables evaluation creation and execution.\x12\xc0\x01\n\x10GetEvaluationRun\x12,.chalk.evaluation.v1.GetEvaluationRunRequest\x1a-.chalk.evaluation.v1.GetEvaluationRunResponse"O\x90\x02\x02\x80}\x04\x92}\x01$\x92\xd3\x0eA\n\x13evaluations_enabled\x12*Enables evaluation creation and execution.\x12\xc6\x01\n\x12ListEvaluationRuns\x12..chalk.evaluation.v1.ListEvaluationRunsRequest\x1a/.chalk.evaluation.v1.ListEvaluationRunsResponse"O\x90\x02\x02\x80}\x04\x92}\x01$\x92\xd3\x0eA\n\x13evaluations_enabled\x12*Enables evaluation creation and execution.\x12\xd4\x01\n\x18SetEvaluationRunBaseline\x124.chalk.evaluation.v1.SetEvaluationRunBaselineRequest\x1a5.chalk.evaluation.v1.SetEvaluationRunBaselineResponse"K\x90\x02\x02\x80}\x04\x92\xd3\x0eA\n\x13evaluations_enabled\x12*Enables evaluation creation and execution.\x12\xbf\x01\n\x11MoveEvaluationRun\x12-.chalk.evaluation.v1.MoveEvaluationRunRequest\x1a..chalk.evaluation.v1.MoveEvaluationRunResponse"K\x90\x02\x02\x80}\x04\x92\xd3\x0eA\n\x13evaluations_enabled\x12*Enables evaluation creation and execution.\x12\xc8\x01\n\x14ArchiveEvaluationRun\x120.chalk.evaluation.v1.ArchiveEvaluationRunRequest\x1a1.chalk.evaluation.v1.ArchiveEvaluationRunResponse"K\x90\x02\x02\x80}\x04\x92\xd3\x0eA\n\x13evaluations_enabled\x12*Enables evaluation creation and execution.\x12\xc8\x01\n\x15CreateOnlineEvaluator\x121.chalk.evaluation.v1.CreateOnlineEvaluatorRequest\x1a2.chalk.evaluation.v1.CreateOnlineEvaluatorResponse"H\x80}\x04\x92\xd3\x0eA\n\x13evaluations_enabled\x12*Enables evaluation creation and execution.\x12\xc6\x01\n\x12GetOnlineEvaluator\x12..chalk.evaluation.v1.GetOnlineEvaluatorRequest\x1a/.chalk.evaluation.v1.GetOnlineEvaluatorResponse"O\x90\x02\x01\x80}\x04\x92}\x01$\x92\xd3\x0eA\n\x13evaluations_enabled\x12*Enables evaluation creation and execution.\x12\xcc\x01\n\x14ListOnlineEvaluators\x120.chalk.evaluation.v1.ListOnlineEvaluatorsRequest\x1a1.chalk.evaluation.v1.ListOnlineEvaluatorsResponse"O\x90\x02\x01\x80}\x04\x92}\x01$\x92\xd3\x0eA\n\x13evaluations_enabled\x12*Enables evaluation creation and execution.\x12\xc8\x01\n\x15UpdateOnlineEvaluator\x121.chalk.evaluation.v1.UpdateOnlineEvaluatorRequest\x1a2.chalk.evaluation.v1.UpdateOnlineEvaluatorResponse"H\x80}\x04\x92\xd3\x0eA\n\x13evaluations_enabled\x12*Enables evaluation creation and execution.\x12\xcb\x01\n\x15DeleteOnlineEvaluator\x121.chalk.evaluation.v1.DeleteOnlineEvaluatorRequest\x1a2.chalk.evaluation.v1.DeleteOnlineEvaluatorResponse"K\x90\x02\x02\x80}\x04\x92\xd3\x0eA\n\x13evaluations_enabled\x12*Enables evaluation creation and execution.\x12\xc8\x01\n\x15InsertTrajectoryTrace\x121.chalk.evaluation.v1.InsertTrajectoryTraceRequest\x1a2.chalk.evaluation.v1.InsertTrajectoryTraceResponse"H\x80}\x04\x92\xd3\x0eA\n\x13evaluations_enabled\x12*Enables evaluation creation and execution.B\xb1\x01\n\x17com.chalk.evaluation.v1B\x0cServiceProtoP\x01Z\x1aevaluation/v1;evaluationv1\xa2\x02\x03CEX\xaa\x02\x13Chalk.Evaluation.V1\xca\x02\x13Chalk\\Evaluation\\V1\xe2\x02\x1fChalk\\Evaluation\\V1\\GPBMetadata\xea\x02\x15Chalk::Evaluation::V1b\x06proto3',
+    b'\n!chalk/evaluation/v1/service.proto\x12\x13chalk.evaluation.v1\x1a\x1fchalk/auth/v1/permissions.proto\x1a\x1dchalk/common/v1/archive.proto\x1a\x1achalk/flags/v1/flags.proto\x1a google/protobuf/field_mask.proto\x1a\x1cgoogle/protobuf/struct.proto\x1a\x1fgoogle/protobuf/timestamp.proto"@\n\x0eFunctionScorer\x12.\n\x13function_version_id\x18\x01 \x01(\tR\x11functionVersionId"\x1f\n\rBuiltinScorer\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id"I\n\x13SqlExpressionScorer\x12\x12\n\x04name\x18\x01 \x01(\tR\x04name\x12\x1e\n\nexpression\x18\x02 \x01(\tR\nexpression"3\n\x11SqlExpressionTask\x12\x1e\n\nexpression\x18\x01 \x01(\tR\nexpression"\xfe\x01\n\x14EvaluationScorerSpec\x12A\n\x08function\x18\x01 \x01(\x0b2#.chalk.evaluation.v1.FunctionScorerH\x00R\x08function\x12>\n\x07builtin\x18\x02 \x01(\x0b2".chalk.evaluation.v1.BuiltinScorerH\x00R\x07builtin\x12Q\n\x0esql_expression\x18\x03 \x01(\x0b2(.chalk.evaluation.v1.SqlExpressionScorerH\x00R\rsqlExpressionB\x10\n\x0eimplementation"a\n\x10EvaluationScorer\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id\x12=\n\x04spec\x18\x02 \x01(\x0b2).chalk.evaluation.v1.EvaluationScorerSpecR\x04spec"T\n\x11EvaluationScorers\x12?\n\x07scorers\x18\x01 \x03(\x0b2%.chalk.evaluation.v1.EvaluationScorerR\x07scorers"\xef\x01\n\x1cEvaluationScorerScoreSummary\x12=\n\x06scorer\x18\x01 \x01(\x0b2%.chalk.evaluation.v1.EvaluationScorerR\x06scorer\x12(\n\raverage_score\x18\x02 \x01(\x01H\x00R\x0caverageScore\x88\x01\x01\x12T\n\x0cdistribution\x18\x03 \x01(\x0b20.chalk.evaluation.v1.EvaluationValueDistributionR\x0cdistributionB\x10\n\x0e_average_score"\xb5\x01\n\x1bEvaluationValueDistribution\x12\x13\n\x02p5\x18\x01 \x01(\x01H\x00R\x02p5\x88\x01\x01\x12\x15\n\x03p25\x18\x02 \x01(\x01H\x01R\x03p25\x88\x01\x01\x12\x15\n\x03p50\x18\x03 \x01(\x01H\x02R\x03p50\x88\x01\x01\x12\x15\n\x03p75\x18\x04 \x01(\x01H\x03R\x03p75\x88\x01\x01\x12\x15\n\x03p95\x18\x05 \x01(\x01H\x04R\x03p95\x88\x01\x01B\x05\n\x03_p5B\x06\n\x04_p25B\x06\n\x04_p50B\x06\n\x04_p75B\x06\n\x04_p95"\xd1\x06\n\x16EvaluationScoreSummary\x12#\n\revaluation_id\x18\x01 \x01(\tR\x0cevaluationId\x12*\n\x11evaluation_run_id\x18\x02 \x01(\tR\x0fevaluationRunId\x12(\n\raverage_score\x18\x03 \x01(\x01H\x00R\x0caverageScore\x88\x01\x01\x12V\n\rscorer_scores\x18\x04 \x03(\x0b21.chalk.evaluation.v1.EvaluationScorerScoreSummaryR\x0cscorerScores\x129\n\ncreated_at\x18\x05 \x01(\x0b2\x1a.google.protobuf.TimestampR\tcreatedAt\x123\n\x08metadata\x18\x06 \x01(\x0b2\x17.google.protobuf.StructR\x08metadata\x12R\n\x07metrics\x18\x07 \x03(\x0b28.chalk.evaluation.v1.EvaluationScoreSummary.MetricsEntryR\x07metrics\x12_\n\x12score_distribution\x18\x08 \x01(\x0b20.chalk.evaluation.v1.EvaluationValueDistributionR\x11scoreDistribution\x12w\n\x14metric_distributions\x18\t \x03(\x0b2D.chalk.evaluation.v1.EvaluationScoreSummary.MetricDistributionsEntryR\x13metricDistributions\x1a:\n\x0cMetricsEntry\x12\x10\n\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n\x05value\x18\x02 \x01(\x01R\x05value:\x028\x01\x1ax\n\x18MetricDistributionsEntry\x12\x10\n\x03key\x18\x01 \x01(\tR\x03key\x12F\n\x05value\x18\x02 \x01(\x0b20.chalk.evaluation.v1.EvaluationValueDistributionR\x05value:\x028\x01B\x10\n\x0e_average_score"\xae\x05\n\nEvaluation\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n\x07team_id\x18\x02 \x01(\tR\x06teamId\x12%\n\x0eenvironment_id\x18\x03 \x01(\tR\renvironmentId\x12\x12\n\x04name\x18\x04 \x01(\tR\x04name\x12\x1d\n\ndataset_id\x18\x05 \x01(\tR\tdatasetId\x12.\n\x13dataset_revision_id\x18\x06 \x01(\tR\x11datasetRevisionId\x127\n\x18task_function_version_id\x18\x07 \x01(\tR\x15taskFunctionVersionId\x12?\n\x07scorers\x18\x08 \x03(\x0b2%.chalk.evaluation.v1.EvaluationScorerR\x07scorers\x123\n\x08metadata\x18\t \x01(\x0b2\x17.google.protobuf.StructR\x08metadata\x12"\n\ncreated_by\x18\n \x01(\tH\x00R\tcreatedBy\x88\x01\x01\x129\n\ncreated_at\x18\x0b \x01(\x0b2\x1a.google.protobuf.TimestampR\tcreatedAt\x12\x19\n\x08suite_id\x18\x0c \x01(\tR\x07suiteId\x12V\n\x13task_sql_expression\x18\r \x01(\x0b2&.chalk.evaluation.v1.SqlExpressionTaskR\x11taskSqlExpression\x12J\n\x0earchive_status\x18\x0e \x01(\x0b2\x1e.chalk.common.v1.ArchiveStatusH\x01R\rarchiveStatus\x88\x01\x01B\r\n\x0b_created_byB\x11\n\x0f_archive_status"\xb4\x08\n\rEvaluationRun\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n\x07team_id\x18\x02 \x01(\tR\x06teamId\x12%\n\x0eenvironment_id\x18\x03 \x01(\tR\renvironmentId\x12#\n\revaluation_id\x18\x04 \x01(\tR\x0cevaluationId\x12@\n\x06status\x18\x05 \x01(\x0e2(.chalk.evaluation.v1.EvaluationRunStatusR\x06status\x123\n\x08metadata\x18\x06 \x01(\x0b2\x17.google.protobuf.StructR\x08metadata\x12"\n\ncreated_by\x18\x07 \x01(\tH\x00R\tcreatedBy\x88\x01\x01\x129\n\ncreated_at\x18\x08 \x01(\x0b2\x1a.google.protobuf.TimestampR\tcreatedAt\x12>\n\nstarted_at\x18\t \x01(\x0b2\x1a.google.protobuf.TimestampH\x01R\tstartedAt\x88\x01\x01\x12B\n\x0ccompleted_at\x18\n \x01(\x0b2\x1a.google.protobuf.TimestampH\x02R\x0bcompletedAt\x88\x01\x01\x12/\n\x11result_dataset_id\x18\x0b \x01(\tH\x03R\x0fresultDatasetId\x88\x01\x01\x12@\n\x1aresult_dataset_revision_id\x18\x0c \x01(\tH\x04R\x17resultDatasetRevisionId\x88\x01\x01\x12(\n\rerror_message\x18\r \x01(\tH\x05R\x0cerrorMessage\x88\x01\x01\x12\x1f\n\x0bis_baseline\x18\x0e \x01(\x08R\nisBaseline\x12V\n\x0eexecution_mode\x18\x0f \x01(\x0e2/.chalk.evaluation.v1.EvaluationRunExecutionModeR\rexecutionMode\x12%\n\x0csql_query_id\x18\x10 \x01(\tH\x06R\nsqlQueryId\x88\x01\x01\x12\x1e\n\x08suite_id\x18\x11 \x01(\tH\x07R\x07suiteId\x88\x01\x01\x12c\n\x14score_summary_status\x18\x12 \x01(\x0e21.chalk.evaluation.v1.EvaluationScoreSummaryStatusR\x12scoreSummaryStatusB\r\n\x0b_created_byB\r\n\x0b_started_atB\x0f\n\r_completed_atB\x14\n\x12_result_dataset_idB\x1d\n\x1b_result_dataset_revision_idB\x10\n\x0e_error_messageB\x0f\n\r_sql_query_idB\x0b\n\t_suite_id"\xd7\x03\n\x17CreateEvaluationRequest\x12\x12\n\x04name\x18\x01 \x01(\tR\x04name\x12\x1d\n\ndataset_id\x18\x02 \x01(\tR\tdatasetId\x12.\n\x13dataset_revision_id\x18\x03 \x01(\tR\x11datasetRevisionId\x127\n\x18task_function_version_id\x18\x04 \x01(\tR\x15taskFunctionVersionId\x12C\n\x07scorers\x18\x05 \x03(\x0b2).chalk.evaluation.v1.EvaluationScorerSpecR\x07scorers\x123\n\x08metadata\x18\x06 \x01(\x0b2\x17.google.protobuf.StructR\x08metadata\x12!\n\x0cdataset_name\x18\x07 \x01(\tR\x0bdatasetName\x12\x1e\n\x08suite_id\x18\x08 \x01(\tH\x00R\x07suiteId\x88\x01\x01\x12V\n\x13task_sql_expression\x18\t \x01(\x0b2&.chalk.evaluation.v1.SqlExpressionTaskR\x11taskSqlExpressionB\x0b\n\t_suite_id"[\n\x18CreateEvaluationResponse\x12?\n\nevaluation\x18\x01 \x01(\x0b2\x1f.chalk.evaluation.v1.EvaluationR\nevaluation";\n\x14GetEvaluationRequest\x12#\n\revaluation_id\x18\x01 \x01(\tR\x0cevaluationId"X\n\x15GetEvaluationResponse\x12?\n\nevaluation\x18\x01 \x01(\x0b2\x1f.chalk.evaluation.v1.EvaluationR\nevaluation"\xd9\x01\n\x16ListEvaluationsRequest\x12\x1b\n\x06cursor\x18\x01 \x01(\tH\x00R\x06cursor\x88\x01\x01\x12\x19\n\x05limit\x18\x02 \x01(\x05H\x01R\x05limit\x88\x01\x01\x12\x1e\n\x08suite_id\x18\x03 \x01(\tH\x02R\x07suiteId\x88\x01\x01\x12E\n\x07filters\x18\x04 \x01(\x0b2+.chalk.evaluation.v1.ListEvaluationsFiltersR\x07filtersB\t\n\x07_cursorB\x08\n\x06_limitB\x0b\n\t_suite_id"O\n\x16ListEvaluationsFilters\x12\x1d\n\ncreated_by\x18\x01 \x03(\tR\tcreatedBy\x12\x16\n\x06search\x18\x02 \x01(\tR\x06search"\xe8\x01\n\x17ListEvaluationsResponse\x12A\n\x0bevaluations\x18\x01 \x03(\x0b2\x1f.chalk.evaluation.v1.EvaluationR\x0bevaluations\x12$\n\x0bnext_cursor\x18\x02 \x01(\tH\x00R\nnextCursor\x88\x01\x01\x12T\n\x0fscore_summaries\x18\x03 \x03(\x0b2+.chalk.evaluation.v1.EvaluationScoreSummaryR\x0escoreSummariesB\x0e\n\x0c_next_cursor"?\n\x18ArchiveEvaluationRequest\x12#\n\revaluation_id\x18\x01 \x01(\tR\x0cevaluationId"\\\n\x19ArchiveEvaluationResponse\x12?\n\nevaluation\x18\x01 \x01(\x0b2\x1f.chalk.evaluation.v1.EvaluationR\nevaluation"A\n\x1aUnarchiveEvaluationRequest\x12#\n\revaluation_id\x18\x01 \x01(\tR\x0cevaluationId"^\n\x1bUnarchiveEvaluationResponse\x12?\n\nevaluation\x18\x01 \x01(\x0b2\x1f.chalk.evaluation.v1.EvaluationR\nevaluation"\xe6\x01\n\x1aCreateEvaluationRunRequest\x12#\n\revaluation_id\x18\x01 \x01(\tR\x0cevaluationId\x123\n\x08metadata\x18\x02 \x01(\x0b2\x17.google.protobuf.StructR\x08metadata\x12[\n\x0eexecution_mode\x18\x03 \x01(\x0e2/.chalk.evaluation.v1.EvaluationRunExecutionModeH\x00R\rexecutionMode\x88\x01\x01B\x11\n\x0f_execution_mode"h\n\x1bCreateEvaluationRunResponse\x12I\n\x0eevaluation_run\x18\x01 \x01(\x0b2".chalk.evaluation.v1.EvaluationRunR\revaluationRun"\xba\x01\n\x1bRescoreEvaluationRunRequest\x12*\n\x11evaluation_run_id\x18\x01 \x01(\tR\x0fevaluationRunId\x123\n\x08metadata\x18\x02 \x01(\x0b2\x17.google.protobuf.StructR\x08metadata\x12(\n\revaluation_id\x18\x03 \x01(\tH\x00R\x0cevaluationId\x88\x01\x01B\x10\n\x0e_evaluation_id"i\n\x1cRescoreEvaluationRunResponse\x12I\n\x0eevaluation_run\x18\x01 \x01(\x0b2".chalk.evaluation.v1.EvaluationRunR\revaluationRun"E\n\x17GetEvaluationRunRequest\x12*\n\x11evaluation_run_id\x18\x01 \x01(\tR\x0fevaluationRunId"\xb7\x01\n\x18GetEvaluationRunResponse\x12I\n\x0eevaluation_run\x18\x01 \x01(\x0b2".chalk.evaluation.v1.EvaluationRunR\revaluationRun\x12P\n\rscore_summary\x18\x02 \x01(\x0b2+.chalk.evaluation.v1.EvaluationScoreSummaryR\x0cscoreSummary"\x9b\x02\n\x19ListEvaluationRunsRequest\x12(\n\revaluation_id\x18\x01 \x01(\tH\x00R\x0cevaluationId\x88\x01\x01\x12\x1b\n\x06cursor\x18\x02 \x01(\tH\x01R\x06cursor\x88\x01\x01\x12\x19\n\x05limit\x18\x03 \x01(\x05H\x02R\x05limit\x88\x01\x01\x12\x1e\n\x08suite_id\x18\x04 \x01(\tH\x03R\x07suiteId\x88\x01\x01\x12H\n\x07filters\x18\x05 \x01(\x0b2..chalk.evaluation.v1.ListEvaluationRunsFiltersR\x07filtersB\x10\n\x0e_evaluation_idB\t\n\x07_cursorB\x08\n\x06_limitB\x0b\n\t_suite_id"\x90\x03\n\x19ListEvaluationRunsFilters\x12?\n\x1aexclude_post_training_runs\x18\x01 \x01(\x08B\x02\x18\x01R\x17excludePostTrainingRuns\x126\n\x17exclude_experiment_runs\x18\x02 \x01(\x08R\x15excludeExperimentRuns\x12D\n\x08statuses\x18\x03 \x03(\x0e2(.chalk.evaluation.v1.EvaluationRunStatusR\x08statuses\x12%\n\x0eevaluation_ids\x18\x04 \x03(\tR\revaluationIds\x126\n\x17excluded_evaluation_ids\x18\x05 \x03(\tR\x15excludedEvaluationIds\x12U\n\x11excluded_statuses\x18\x06 \x03(\x0e2(.chalk.evaluation.v1.EvaluationRunStatusR\x10excludedStatuses"\xb8\x02\n\x1aListEvaluationRunsResponse\x12K\n\x0fevaluation_runs\x18\x01 \x03(\x0b2".chalk.evaluation.v1.EvaluationRunR\x0eevaluationRuns\x12$\n\x0bnext_cursor\x18\x02 \x01(\tH\x00R\nnextCursor\x88\x01\x01\x12T\n\x0fscore_summaries\x18\x03 \x03(\x0b2+.chalk.evaluation.v1.EvaluationScoreSummaryR\x0escoreSummaries\x12A\n\x0bevaluations\x18\x04 \x03(\x0b2\x1f.chalk.evaluation.v1.EvaluationR\x0bevaluationsB\x0e\n\x0c_next_cursor"M\n\x1fSetEvaluationRunBaselineRequest\x12*\n\x11evaluation_run_id\x18\x01 \x01(\tR\x0fevaluationRunId"m\n SetEvaluationRunBaselineResponse\x12I\n\x0eevaluation_run\x18\x01 \x01(\x0b2".chalk.evaluation.v1.EvaluationRunR\revaluationRun"a\n\x18MoveEvaluationRunRequest\x12*\n\x11evaluation_run_id\x18\x01 \x01(\tR\x0fevaluationRunId\x12\x19\n\x08suite_id\x18\x02 \x01(\tR\x07suiteId"f\n\x19MoveEvaluationRunResponse\x12I\n\x0eevaluation_run\x18\x01 \x01(\x0b2".chalk.evaluation.v1.EvaluationRunR\revaluationRun"I\n\x1bArchiveEvaluationRunRequest\x12*\n\x11evaluation_run_id\x18\x01 \x01(\tR\x0fevaluationRunId"J\n\x1cArchiveEvaluationRunResponse\x12*\n\x11evaluation_run_id\x18\x01 \x01(\tR\x0fevaluationRunId"\xe5\x03\n\x0fEvaluationSuite\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n\x07team_id\x18\x02 \x01(\tR\x06teamId\x12%\n\x0eenvironment_id\x18\x03 \x01(\tR\renvironmentId\x12\x12\n\x04name\x18\x04 \x01(\tR\x04name\x12"\n\ncreated_by\x18\x05 \x01(\tH\x00R\tcreatedBy\x88\x01\x01\x129\n\ncreated_at\x18\x06 \x01(\x0b2\x1a.google.protobuf.TimestampR\tcreatedAt\x12.\n\x10evaluation_count\x18\x07 \x01(\x03H\x01R\x0fevaluationCount\x88\x01\x01\x12(\n\rdataset_count\x18\x08 \x01(\x03H\x02R\x0cdatasetCount\x88\x01\x01\x12 \n\x0bdescription\x18\t \x01(\tR\x0bdescription\x12J\n\x0earchive_status\x18\n \x01(\x0b2\x1e.chalk.common.v1.ArchiveStatusH\x03R\rarchiveStatus\x88\x01\x01B\r\n\x0b_created_byB\x13\n\x11_evaluation_countB\x10\n\x0e_dataset_countB\x11\n\x0f_archive_status"T\n\x1cCreateEvaluationSuiteRequest\x12\x12\n\x04name\x18\x01 \x01(\tR\x04name\x12 \n\x0bdescription\x18\x02 \x01(\tR\x0bdescription"[\n\x1dCreateEvaluationSuiteResponse\x12:\n\x05suite\x18\x01 \x01(\x0b2$.chalk.evaluation.v1.EvaluationSuiteR\x05suite"y\n\x1eUpdateEvaluationSuiteOperation\x12\x17\n\x04name\x18\x01 \x01(\tH\x00R\x04name\x88\x01\x01\x12%\n\x0bdescription\x18\x02 \x01(\tH\x01R\x0bdescription\x88\x01\x01B\x07\n\x05_nameB\x0e\n\x0c_description"\xc3\x01\n\x1cUpdateEvaluationSuiteRequest\x12\x19\n\x08suite_id\x18\x01 \x01(\tR\x07suiteId\x12K\n\x06update\x18\x02 \x01(\x0b23.chalk.evaluation.v1.UpdateEvaluationSuiteOperationR\x06update\x12;\n\x0bupdate_mask\x18\x03 \x01(\x0b2\x1a.google.protobuf.FieldMaskR\nupdateMask"[\n\x1dUpdateEvaluationSuiteResponse\x12:\n\x05suite\x18\x01 \x01(\x0b2$.chalk.evaluation.v1.EvaluationSuiteR\x05suite":\n\x1dArchiveEvaluationSuiteRequest\x12\x19\n\x08suite_id\x18\x01 \x01(\tR\x07suiteId"\\\n\x1eArchiveEvaluationSuiteResponse\x12:\n\x05suite\x18\x01 \x01(\x0b2$.chalk.evaluation.v1.EvaluationSuiteR\x05suite"\x86\x02\n\x1bListEvaluationSuitesRequest\x12J\n\x07filters\x18\x01 \x01(\x0b20.chalk.evaluation.v1.ListEvaluationSuitesFiltersR\x07filters\x125\n\x14created_at_ascending\x18\x02 \x01(\x08H\x00R\x12createdAtAscending\x88\x01\x01\x12\x19\n\x05limit\x18\x03 \x01(\x05H\x01R\x05limit\x88\x01\x01\x12\x1b\n\x06cursor\x18\x04 \x01(\tH\x02R\x06cursor\x88\x01\x01B\x17\n\x15_created_at_ascendingB\x08\n\x06_limitB\t\n\x07_cursor"T\n\x1bListEvaluationSuitesFilters\x12\x1d\n\ncreated_by\x18\x01 \x03(\tR\tcreatedBy\x12\x16\n\x06search\x18\x02 \x01(\tR\x06search"\x92\x01\n\x1cListEvaluationSuitesResponse\x12<\n\x06suites\x18\x01 \x03(\x0b2$.chalk.evaluation.v1.EvaluationSuiteR\x06suites\x12$\n\x0bnext_cursor\x18\x02 \x01(\tH\x00R\nnextCursor\x88\x01\x01B\x0e\n\x0c_next_cursor"A\n\x18OnlineEvaluatorPredicate\x12%\n\x0esql_expression\x18\x01 \x01(\tR\rsqlExpression"\x89\x01\n\x15OnlineEvaluatorScorer\x12\x12\n\x04name\x18\x01 \x01(\tR\x04name\x12=\n\x04spec\x18\x02 \x01(\x0b2).chalk.evaluation.v1.EvaluationScorerSpecR\x04spec\x12\x1d\n\ndepends_on\x18\x03 \x03(\tR\tdependsOn"\xfc\x02\n\x13OnlineEvaluatorSpec\x12\x12\n\x04name\x18\x01 \x01(\tR\x04name\x12D\n\x07scorers\x18\x02 \x03(\x0b2*.chalk.evaluation.v1.OnlineEvaluatorScorerR\x07scorers\x12K\n\tpredicate\x18\x03 \x01(\x0b2-.chalk.evaluation.v1.OnlineEvaluatorPredicateR\tpredicate\x129\n\x05scope\x18\x04 \x01(\x0e2#.chalk.evaluation.v1.EvaluatorScopeR\x05scope\x12$\n\x0bsample_rate\x18\x05 \x01(\x01H\x00R\nsampleRate\x88\x01\x01\x12\x18\n\x07enabled\x18\x06 \x01(\x08R\x07enabled\x123\n\x08metadata\x18\x07 \x01(\x0b2\x17.google.protobuf.StructR\x08metadataB\x0e\n\x0c_sample_rate"\xe4\x02\n\x0fOnlineEvaluator\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n\x07team_id\x18\x02 \x01(\tR\x06teamId\x12%\n\x0eenvironment_id\x18\x03 \x01(\tR\renvironmentId\x12<\n\x04spec\x18\x04 \x01(\x0b2(.chalk.evaluation.v1.OnlineEvaluatorSpecR\x04spec\x12\x1a\n\x08revision\x18\x05 \x01(\x03R\x08revision\x12"\n\ncreated_by\x18\x06 \x01(\tH\x00R\tcreatedBy\x88\x01\x01\x129\n\ncreated_at\x18\x07 \x01(\x0b2\x1a.google.protobuf.TimestampR\tcreatedAt\x129\n\nupdated_at\x18\x08 \x01(\x0b2\x1a.google.protobuf.TimestampR\tupdatedAtB\r\n\x0b_created_by"\\\n\x1cCreateOnlineEvaluatorRequest\x12<\n\x04spec\x18\x01 \x01(\x0b2(.chalk.evaluation.v1.OnlineEvaluatorSpecR\x04spec"p\n\x1dCreateOnlineEvaluatorResponse\x12O\n\x10online_evaluator\x18\x01 \x01(\x0b2$.chalk.evaluation.v1.OnlineEvaluatorR\x0fonlineEvaluator"K\n\x19GetOnlineEvaluatorRequest\x12.\n\x13online_evaluator_id\x18\x01 \x01(\tR\x11onlineEvaluatorId"m\n\x1aGetOnlineEvaluatorResponse\x12O\n\x10online_evaluator\x18\x01 \x01(\x0b2$.chalk.evaluation.v1.OnlineEvaluatorR\x0fonlineEvaluator"H\n\x1bListOnlineEvaluatorsFilters\x12\x1d\n\x07enabled\x18\x01 \x01(\x08H\x00R\x07enabled\x88\x01\x01B\n\n\x08_enabled"\xb6\x01\n\x1bListOnlineEvaluatorsRequest\x12\x1b\n\x06cursor\x18\x01 \x01(\tH\x00R\x06cursor\x88\x01\x01\x12\x19\n\x05limit\x18\x02 \x01(\x05H\x01R\x05limit\x88\x01\x01\x12J\n\x07filters\x18\x03 \x01(\x0b20.chalk.evaluation.v1.ListOnlineEvaluatorsFiltersR\x07filtersB\t\n\x07_cursorB\x08\n\x06_limit"\xa7\x01\n\x1cListOnlineEvaluatorsResponse\x12Q\n\x11online_evaluators\x18\x01 \x03(\x0b2$.chalk.evaluation.v1.OnlineEvaluatorR\x10onlineEvaluators\x12$\n\x0bnext_cursor\x18\x02 \x01(\tH\x00R\nnextCursor\x88\x01\x01B\x0e\n\x0c_next_cursor"\xd4\x01\n\x1cUpdateOnlineEvaluatorRequest\x12.\n\x13online_evaluator_id\x18\x01 \x01(\tR\x11onlineEvaluatorId\x12<\n\x04spec\x18\x02 \x01(\x0b2(.chalk.evaluation.v1.OnlineEvaluatorSpecR\x04spec\x120\n\x11expected_revision\x18\x03 \x01(\x03H\x00R\x10expectedRevision\x88\x01\x01B\x14\n\x12_expected_revision"p\n\x1dUpdateOnlineEvaluatorResponse\x12O\n\x10online_evaluator\x18\x01 \x01(\x0b2$.chalk.evaluation.v1.OnlineEvaluatorR\x0fonlineEvaluator"N\n\x1cDeleteOnlineEvaluatorRequest\x12.\n\x13online_evaluator_id\x18\x01 \x01(\tR\x11onlineEvaluatorId"O\n\x1dDeleteOnlineEvaluatorResponse\x12.\n\x13online_evaluator_id\x18\x01 \x01(\tR\x11onlineEvaluatorId"\x8f\x01\n\x12RecordedTrajectory\x127\n\x05spans\x18\x01 \x03(\x0b2!.chalk.evaluation.v1.RecordedSpanR\x05spans\x12@\n\x06source\x18\x02 \x01(\x0e2(.chalk.evaluation.v1.RecordedTraceSourceR\x06source"\xec\x05\n\x0cRecordedSpan\x12\x19\n\x08trace_id\x18\x01 \x01(\tR\x07traceId\x12\x17\n\x07span_id\x18\x02 \x01(\tR\x06spanId\x12)\n\x0eparent_span_id\x18\x03 \x01(\tH\x01R\x0cparentSpanId\x88\x01\x01\x12\x12\n\x04name\x18\x04 \x01(\tR\x04name\x129\n\nstart_time\x18\x05 \x01(\x0b2\x1a.google.protobuf.TimestampR\tstartTime\x125\n\x08end_time\x18\x06 \x01(\x0b2\x1a.google.protobuf.TimestampR\x07endTime\x12(\n\rerror_message\x18\x07 \x01(\tH\x02R\x0cerrorMessage\x88\x01\x01\x12G\n\nmodel_call\x18\x08 \x01(\x0b2&.chalk.evaluation.v1.RecordedModelCallH\x00R\tmodelCall\x12D\n\ttool_call\x18\t \x01(\x0b2%.chalk.evaluation.v1.RecordedToolCallH\x00R\x08toolCall\x12F\n\toperation\x18\n \x01(\x0b2&.chalk.evaluation.v1.RecordedOperationH\x00R\toperation\x12,\n\x05input\x18\x0b \x01(\x0b2\x16.google.protobuf.ValueR\x05input\x12.\n\x06output\x18\x0c \x01(\x0b2\x16.google.protobuf.ValueR\x06output\x123\n\x08metadata\x18\r \x01(\x0b2\x17.google.protobuf.StructR\x08metadata\x12\x12\n\x04tags\x18\x0e \x03(\tR\x04tags\x12\x1f\n\x0bsource_kind\x18\x0f \x01(\tR\nsourceKindB\t\n\x07detailsB\x11\n\x0f_parent_span_idB\x10\n\x0e_error_message"\xaf\x04\n\x11RecordedModelCall\x12\x14\n\x05model\x18\x01 \x01(\tR\x05model\x12K\n\x0einput_messages\x18\x02 \x03(\x0b2$.chalk.evaluation.v1.RecordedMessageR\rinputMessages\x12M\n\x0foutput_messages\x18\x03 \x03(\x0b2$.chalk.evaluation.v1.RecordedMessageR\x0eoutputMessages\x12=\n\x05usage\x18\x04 \x01(\x0b2\'.chalk.evaluation.v1.RecordedTokenUsageR\x05usage\x12\x1a\n\x08provider\x18\x05 \x01(\tR\x08provider\x12#\n\rfinish_reason\x18\x06 \x01(\tR\x0cfinishReason\x12L\n\x15invocation_parameters\x18\x07 \x01(\x0b2\x17.google.protobuf.StructR\x14invocationParameters\x12"\n\ninput_cost\x18\x08 \x01(\x01H\x00R\tinputCost\x88\x01\x01\x12$\n\x0boutput_cost\x18\t \x01(\x01H\x01R\noutputCost\x88\x01\x01\x12"\n\ntotal_cost\x18\n \x01(\x01H\x02R\ttotalCost\x88\x01\x01B\r\n\x0b_input_costB\x0e\n\x0c_output_costB\r\n\x0b_total_cost"\xce\x03\n\x12RecordedTokenUsage\x12&\n\x0cinput_tokens\x18\x01 \x01(\x03H\x00R\x0binputTokens\x88\x01\x01\x12(\n\routput_tokens\x18\x02 \x01(\x03H\x01R\x0coutputTokens\x88\x01\x01\x12&\n\x0ctotal_tokens\x18\x03 \x01(\x03H\x02R\x0btotalTokens\x88\x01\x01\x12:\n\x17cache_read_input_tokens\x18\x04 \x01(\x03H\x03R\x14cacheReadInputTokens\x88\x01\x01\x12<\n\x18cache_write_input_tokens\x18\x05 \x01(\x03H\x04R\x15cacheWriteInputTokens\x88\x01\x01\x12;\n\x17reasoning_output_tokens\x18\x06 \x01(\x03H\x05R\x15reasoningOutputTokens\x88\x01\x01B\x0f\n\r_input_tokensB\x10\n\x0e_output_tokensB\x0f\n\r_total_tokensB\x1a\n\x18_cache_read_input_tokensB\x1b\n\x19_cache_write_input_tokensB\x1a\n\x18_reasoning_output_tokens"\x9e\x01\n\x0fRecordedMessage\x12\x12\n\x04role\x18\x01 \x01(\tR\x04role\x12A\n\x06blocks\x18\x02 \x03(\x0b2).chalk.evaluation.v1.RecordedContentBlockR\x06blocks\x12\x12\n\x04name\x18\x03 \x01(\tR\x04name\x12 \n\x0ctool_call_id\x18\x04 \x01(\tR\ntoolCallId"\xd2\x01\n\x14RecordedContentBlock\x12\x14\n\x04text\x18\x01 \x01(\tH\x00R\x04text\x12\x1e\n\treasoning\x18\x02 \x01(\tH\x00R\treasoning\x12K\n\ttool_call\x18\x03 \x01(\x0b2,.chalk.evaluation.v1.RecordedMessageToolCallH\x00R\x08toolCall\x12,\n\x04data\x18\x04 \x01(\x0b2\x16.google.protobuf.ValueH\x00R\x04dataB\t\n\x07content"|\n\x17RecordedMessageToolCall\x12\x17\n\x07call_id\x18\x01 \x01(\tR\x06callId\x12\x12\n\x04name\x18\x02 \x01(\tR\x04name\x124\n\targuments\x18\x03 \x01(\x0b2\x16.google.protobuf.ValueR\targuments"\xa5\x01\n\x10RecordedToolCall\x12\x17\n\x07call_id\x18\x01 \x01(\tR\x06callId\x12\x12\n\x04name\x18\x02 \x01(\tR\x04name\x124\n\targuments\x18\x03 \x01(\x0b2\x16.google.protobuf.ValueR\targuments\x12.\n\x06result\x18\x04 \x01(\x0b2\x16.google.protobuf.ValueR\x06result"S\n\x11RecordedOperation\x12>\n\x04kind\x18\x01 \x01(\x0e2*.chalk.evaluation.v1.RecordedOperationKindR\x04kind"\xd5\x01\n\x1cInsertTrajectoryTraceRequest\x12\x1d\n\nsession_id\x18\x01 \x01(\tR\tsessionId\x12G\n\ntrajectory\x18\x02 \x01(\x0b2\'.chalk.evaluation.v1.RecordedTrajectoryR\ntrajectory\x12>\n\nstart_time\x18\x03 \x01(\x0b2\x1a.google.protobuf.TimestampH\x00R\tstartTime\x88\x01\x01B\r\n\x0b_start_time"[\n\x1dInsertTrajectoryTraceResponse\x12\x1d\n\nspan_count\x18\x01 \x01(\x05R\tspanCount\x12\x1b\n\ttrace_ids\x18\x02 \x03(\tR\x08traceIds*\x93\x02\n\x13EvaluationRunStatus\x12%\n!EVALUATION_RUN_STATUS_UNSPECIFIED\x10\x00\x12!\n\x1dEVALUATION_RUN_STATUS_PENDING\x10\x01\x12!\n\x1dEVALUATION_RUN_STATUS_RUNNING\x10\x02\x12#\n\x1fEVALUATION_RUN_STATUS_SUCCEEDED\x10\x03\x12 \n\x1cEVALUATION_RUN_STATUS_FAILED\x10\x04\x12"\n\x1eEVALUATION_RUN_STATUS_CANCELED\x10\x05\x12$\n EVALUATION_RUN_STATUS_FINALIZING\x10\x06*\xa2\x01\n\x1aEvaluationRunExecutionMode\x12-\n)EVALUATION_RUN_EXECUTION_MODE_UNSPECIFIED\x10\x00\x12)\n%EVALUATION_RUN_EXECUTION_MODE_ON_READ\x10\x01\x12*\n&EVALUATION_RUN_EXECUTION_MODE_WORKFLOW\x10\x02*\xd3\x01\n\x1cEvaluationScoreSummaryStatus\x12/\n+EVALUATION_SCORE_SUMMARY_STATUS_UNSPECIFIED\x10\x00\x12+\n\'EVALUATION_SCORE_SUMMARY_STATUS_PENDING\x10\x01\x12)\n%EVALUATION_SCORE_SUMMARY_STATUS_READY\x10\x02\x12*\n&EVALUATION_SCORE_SUMMARY_STATUS_FAILED\x10\x03*\x83\x01\n\x0eEvaluatorScope\x12\x1f\n\x1bEVALUATOR_SCOPE_UNSPECIFIED\x10\x00\x12\x18\n\x14EVALUATOR_SCOPE_SPAN\x10\x01\x12\x19\n\x15EVALUATOR_SCOPE_TRACE\x10\x02\x12\x1b\n\x17EVALUATOR_SCOPE_SESSION\x10\x03*\xab\x01\n\x13RecordedTraceSource\x12%\n!RECORDED_TRACE_SOURCE_UNSPECIFIED\x10\x00\x12#\n\x1fRECORDED_TRACE_SOURCE_LANGSMITH\x10\x01\x12$\n RECORDED_TRACE_SOURCE_BRAINTRUST\x10\x02\x12"\n\x1eRECORDED_TRACE_SOURCE_LANGFUSE\x10\x03*\xa2\x02\n\x15RecordedOperationKind\x12\'\n#RECORDED_OPERATION_KIND_UNSPECIFIED\x10\x00\x12!\n\x1dRECORDED_OPERATION_KIND_AGENT\x10\x01\x12!\n\x1dRECORDED_OPERATION_KIND_CHAIN\x10\x02\x12%\n!RECORDED_OPERATION_KIND_RETRIEVER\x10\x03\x12%\n!RECORDED_OPERATION_KIND_EMBEDDING\x10\x04\x12%\n!RECORDED_OPERATION_KIND_EVALUATOR\x10\x05\x12%\n!RECORDED_OPERATION_KIND_GUARDRAIL\x10\x062\xcd"\n\x11EvaluationService\x12\xc8\x01\n\x15CreateEvaluationSuite\x121.chalk.evaluation.v1.CreateEvaluationSuiteRequest\x1a2.chalk.evaluation.v1.CreateEvaluationSuiteResponse"H\x80}\x04\x92\xd3\x0eA\n\x13evaluations_enabled\x12*Enables evaluation creation and execution.\x12\xc8\x01\n\x15UpdateEvaluationSuite\x121.chalk.evaluation.v1.UpdateEvaluationSuiteRequest\x1a2.chalk.evaluation.v1.UpdateEvaluationSuiteResponse"H\x80}\x04\x92\xd3\x0eA\n\x13evaluations_enabled\x12*Enables evaluation creation and execution.\x12\xce\x01\n\x16ArchiveEvaluationSuite\x122.chalk.evaluation.v1.ArchiveEvaluationSuiteRequest\x1a3.chalk.evaluation.v1.ArchiveEvaluationSuiteResponse"K\x90\x02\x02\x80}\x04\x92\xd3\x0eA\n\x13evaluations_enabled\x12*Enables evaluation creation and execution.\x12\xcc\x01\n\x14ListEvaluationSuites\x120.chalk.evaluation.v1.ListEvaluationSuitesRequest\x1a1.chalk.evaluation.v1.ListEvaluationSuitesResponse"O\x90\x02\x02\x80}\x04\x92}\x01$\x92\xd3\x0eA\n\x13evaluations_enabled\x12*Enables evaluation creation and execution.\x12\xb9\x01\n\x10CreateEvaluation\x12,.chalk.evaluation.v1.CreateEvaluationRequest\x1a-.chalk.evaluation.v1.CreateEvaluationResponse"H\x80}\x04\x92\xd3\x0eA\n\x13evaluations_enabled\x12*Enables evaluation creation and execution.\x12\xb7\x01\n\rGetEvaluation\x12).chalk.evaluation.v1.GetEvaluationRequest\x1a*.chalk.evaluation.v1.GetEvaluationResponse"O\x90\x02\x01\x80}\x04\x92}\x01$\x92\xd3\x0eA\n\x13evaluations_enabled\x12*Enables evaluation creation and execution.\x12\xbd\x01\n\x0fListEvaluations\x12+.chalk.evaluation.v1.ListEvaluationsRequest\x1a,.chalk.evaluation.v1.ListEvaluationsResponse"O\x90\x02\x01\x80}\x04\x92}\x01$\x92\xd3\x0eA\n\x13evaluations_enabled\x12*Enables evaluation creation and execution.\x12\xbf\x01\n\x11ArchiveEvaluation\x12-.chalk.evaluation.v1.ArchiveEvaluationRequest\x1a..chalk.evaluation.v1.ArchiveEvaluationResponse"K\x90\x02\x02\x80}\x04\x92\xd3\x0eA\n\x13evaluations_enabled\x12*Enables evaluation creation and execution.\x12\xc5\x01\n\x13UnarchiveEvaluation\x12/.chalk.evaluation.v1.UnarchiveEvaluationRequest\x1a0.chalk.evaluation.v1.UnarchiveEvaluationResponse"K\x90\x02\x02\x80}\x04\x92\xd3\x0eA\n\x13evaluations_enabled\x12*Enables evaluation creation and execution.\x12\xc2\x01\n\x13CreateEvaluationRun\x12/.chalk.evaluation.v1.CreateEvaluationRunRequest\x1a0.chalk.evaluation.v1.CreateEvaluationRunResponse"H\x80}\x04\x92\xd3\x0eA\n\x13evaluations_enabled\x12*Enables evaluation creation and execution.\x12\xc5\x01\n\x14RescoreEvaluationRun\x120.chalk.evaluation.v1.RescoreEvaluationRunRequest\x1a1.chalk.evaluation.v1.RescoreEvaluationRunResponse"H\x80}\x04\x92\xd3\x0eA\n\x13evaluations_enabled\x12*Enables evaluation creation and execution.\x12\xc0\x01\n\x10GetEvaluationRun\x12,.chalk.evaluation.v1.GetEvaluationRunRequest\x1a-.chalk.evaluation.v1.GetEvaluationRunResponse"O\x90\x02\x02\x80}\x04\x92}\x01$\x92\xd3\x0eA\n\x13evaluations_enabled\x12*Enables evaluation creation and execution.\x12\xc6\x01\n\x12ListEvaluationRuns\x12..chalk.evaluation.v1.ListEvaluationRunsRequest\x1a/.chalk.evaluation.v1.ListEvaluationRunsResponse"O\x90\x02\x02\x80}\x04\x92}\x01$\x92\xd3\x0eA\n\x13evaluations_enabled\x12*Enables evaluation creation and execution.\x12\xd4\x01\n\x18SetEvaluationRunBaseline\x124.chalk.evaluation.v1.SetEvaluationRunBaselineRequest\x1a5.chalk.evaluation.v1.SetEvaluationRunBaselineResponse"K\x90\x02\x02\x80}\x04\x92\xd3\x0eA\n\x13evaluations_enabled\x12*Enables evaluation creation and execution.\x12\xbf\x01\n\x11MoveEvaluationRun\x12-.chalk.evaluation.v1.MoveEvaluationRunRequest\x1a..chalk.evaluation.v1.MoveEvaluationRunResponse"K\x90\x02\x02\x80}\x04\x92\xd3\x0eA\n\x13evaluations_enabled\x12*Enables evaluation creation and execution.\x12\xc8\x01\n\x14ArchiveEvaluationRun\x120.chalk.evaluation.v1.ArchiveEvaluationRunRequest\x1a1.chalk.evaluation.v1.ArchiveEvaluationRunResponse"K\x90\x02\x02\x80}\x04\x92\xd3\x0eA\n\x13evaluations_enabled\x12*Enables evaluation creation and execution.\x12\xc8\x01\n\x15CreateOnlineEvaluator\x121.chalk.evaluation.v1.CreateOnlineEvaluatorRequest\x1a2.chalk.evaluation.v1.CreateOnlineEvaluatorResponse"H\x80}\x04\x92\xd3\x0eA\n\x13evaluations_enabled\x12*Enables evaluation creation and execution.\x12\xc6\x01\n\x12GetOnlineEvaluator\x12..chalk.evaluation.v1.GetOnlineEvaluatorRequest\x1a/.chalk.evaluation.v1.GetOnlineEvaluatorResponse"O\x90\x02\x01\x80}\x04\x92}\x01$\x92\xd3\x0eA\n\x13evaluations_enabled\x12*Enables evaluation creation and execution.\x12\xcc\x01\n\x14ListOnlineEvaluators\x120.chalk.evaluation.v1.ListOnlineEvaluatorsRequest\x1a1.chalk.evaluation.v1.ListOnlineEvaluatorsResponse"O\x90\x02\x01\x80}\x04\x92}\x01$\x92\xd3\x0eA\n\x13evaluations_enabled\x12*Enables evaluation creation and execution.\x12\xc8\x01\n\x15UpdateOnlineEvaluator\x121.chalk.evaluation.v1.UpdateOnlineEvaluatorRequest\x1a2.chalk.evaluation.v1.UpdateOnlineEvaluatorResponse"H\x80}\x04\x92\xd3\x0eA\n\x13evaluations_enabled\x12*Enables evaluation creation and execution.\x12\xcb\x01\n\x15DeleteOnlineEvaluator\x121.chalk.evaluation.v1.DeleteOnlineEvaluatorRequest\x1a2.chalk.evaluation.v1.DeleteOnlineEvaluatorResponse"K\x90\x02\x02\x80}\x04\x92\xd3\x0eA\n\x13evaluations_enabled\x12*Enables evaluation creation and execution.\x12\xc8\x01\n\x15InsertTrajectoryTrace\x121.chalk.evaluation.v1.InsertTrajectoryTraceRequest\x1a2.chalk.evaluation.v1.InsertTrajectoryTraceResponse"H\x80}\x04\x92\xd3\x0eA\n\x13evaluations_enabled\x12*Enables evaluation creation and execution.B\xb1\x01\n\x17com.chalk.evaluation.v1B\x0cServiceProtoP\x01Z\x1aevaluation/v1;evaluationv1\xa2\x02\x03CEX\xaa\x02\x13Chalk.Evaluation.V1\xca\x02\x13Chalk\\Evaluation\\V1\xe2\x02\x1fChalk\\Evaluation\\V1\\GPBMetadata\xea\x02\x15Chalk::Evaluation::V1b\x06proto3',
     [
         permissions_pb.desc(),
         archive_pb.desc(),
@@ -3075,15 +3528,23 @@ _DESC = file_desc(
         "UpdateOnlineEvaluatorResponse": UpdateOnlineEvaluatorResponse,
         "DeleteOnlineEvaluatorRequest": DeleteOnlineEvaluatorRequest,
         "DeleteOnlineEvaluatorResponse": DeleteOnlineEvaluatorResponse,
-        "LangSmithTrajectory": LangSmithTrajectory,
-        "BraintrustTrajectory": BraintrustTrajectory,
-        "LangfuseTrajectory": LangfuseTrajectory,
+        "RecordedTrajectory": RecordedTrajectory,
+        "RecordedSpan": RecordedSpan,
+        "RecordedModelCall": RecordedModelCall,
+        "RecordedTokenUsage": RecordedTokenUsage,
+        "RecordedMessage": RecordedMessage,
+        "RecordedContentBlock": RecordedContentBlock,
+        "RecordedMessageToolCall": RecordedMessageToolCall,
+        "RecordedToolCall": RecordedToolCall,
+        "RecordedOperation": RecordedOperation,
         "InsertTrajectoryTraceRequest": InsertTrajectoryTraceRequest,
         "InsertTrajectoryTraceResponse": InsertTrajectoryTraceResponse,
         "EvaluationRunStatus": EvaluationRunStatus,
         "EvaluationRunExecutionMode": EvaluationRunExecutionMode,
         "EvaluationScoreSummaryStatus": EvaluationScoreSummaryStatus,
         "EvaluatorScope": EvaluatorScope,
+        "RecordedTraceSource": RecordedTraceSource,
+        "RecordedOperationKind": RecordedOperationKind,
     },
 )
 
