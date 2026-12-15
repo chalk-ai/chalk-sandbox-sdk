@@ -133,6 +133,7 @@ _LAZY_MAP: dict[str, tuple[str, str]] = {
     ),
     "ExperimentPhase": ("chalkcompute._experiment", "ExperimentPhase"),
     "ExperimentResult": ("chalkcompute._experiment", "ExperimentResult"),
+    "ExperimentRowRerun": ("chalkcompute._experiment", "ExperimentRowRerun"),
     "ExperimentScorerResult": (
         "chalkcompute._experiment",
         "ExperimentScorerResult",

@@ -489,6 +489,166 @@ def test_cancel_returns_the_canceled_experiment() -> None:
     assert connect.calls[-1][1].experiment_id == "exp-1"
 
 
+def _rerun_responses(run_id: str = "run-rows-1") -> dict[str, list[Any]]:
+    return {
+        "rerun_experiment_rows": [
+            _message(
+                experiment_pb.RerunExperimentRowsResponse,
+                {"experiment": _experiment_dict(), "evaluationRunId": run_id},
+            )
+        ],
+        "get_evaluation_run": [
+            _message(
+                evaluation_pb.GetEvaluationRunResponse,
+                {
+                    "evaluationRun": {
+                        "id": run_id,
+                        "evaluationId": "eval-1",
+                        "status": "EVALUATION_RUN_STATUS_PENDING",
+                    }
+                },
+            )
+        ],
+    }
+
+
+def test_rerun_failed_rows_selects_the_final_runs_errored_rows_by_default() -> None:
+    client, connect = _client(_rerun_responses())
+
+    run = client.rerun_failed_rows(" exp-1 ")
+
+    assert run.id == "run-rows-1"
+    method, request = connect.calls[0]
+    assert method == "rerun_experiment_rows"
+    assert request.experiment_id == "exp-1"
+    # Unset leaves the choice of run to the server, which reads the final run.
+    assert not request.has_field("evaluation_run_id")
+    assert request.rows.errored is True
+    assert list(request.rows.scores_below) == []
+    assert connect.calls[1][1].evaluation_run_id == "run-rows-1"
+
+
+def test_rerun_failed_rows_reads_every_scorer_or_the_named_ones() -> None:
+    client, connect = _client(
+        {method: outcomes * 2 for method, outcomes in _rerun_responses().items()}
+    )
+
+    client.rerun_failed_rows("exp-1", scores_below=0.5, run="run-baseline")
+    client.rerun_failed_rows(
+        "exp-1", errored=False, scores_below={"scorer-a": 0.8, "scorer-b": 1}
+    )
+
+    any_scorer, named = (
+        request
+        for method, request in connect.calls
+        if method == "rerun_experiment_rows"
+    )
+    assert any_scorer.evaluation_run_id == "run-baseline"
+    [below] = any_scorer.rows.scores_below
+    assert (below.has_field("scorer_id"), below.threshold) == (False, 0.5)
+    assert named.rows.errored is False
+    assert [(b.scorer_id, b.threshold) for b in named.rows.scores_below] == [
+        ("scorer-a", 0.8),
+        ("scorer-b", 1.0),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "error", "message"),
+    [
+        ({"errored": False}, ValueError, "select rows"),
+        ({"scores_below": {}}, ValueError, "at least one scorer"),
+        ({"scores_below": "0.5"}, TypeError, "must be a number"),
+        ({"scores_below": True}, TypeError, "must be a number"),
+        ({"scores_below": float("nan")}, ValueError, "must be finite"),
+        (
+            {"scores_below": {"scorer-a": None}},
+            TypeError,
+            r"scores_below\['scorer-a'\]",
+        ),
+        ({"run": " "}, ValueError, "run"),
+    ],
+)
+def test_rerun_failed_rows_rejects_an_unusable_selection_before_calling(
+    kwargs: dict[str, Any], error: type[Exception], message: str
+) -> None:
+    client, connect = _client({})
+
+    with pytest.raises(error, match=message):
+        client.rerun_failed_rows("exp-1", **kwargs)
+
+    assert connect.calls == []
+
+
+def test_rerun_failed_rows_surfaces_the_servers_refusal() -> None:
+    client, _ = _client(
+        {
+            "rerun_experiment_rows": [
+                ConnectRpcError(
+                    Code.FAILED_PRECONDITION, "the experiment is still running"
+                )
+            ]
+        }
+    )
+
+    with pytest.raises(ExperimentError, match="still running") as raised:
+        client.rerun_failed_rows("exp-1")
+
+    assert not isinstance(raised.value, ExperimentNotFoundError)
+
+
+def test_experiment_lists_its_row_reruns_and_reruns_from_a_run_object() -> None:
+    client, connect = _client(
+        {
+            "get_experiment": [
+                _response(
+                    experiment_pb.GetExperimentResponse,
+                    status="EXPERIMENT_STATUS_SUCCEEDED",
+                    finalRunId="run-final",
+                    rowReruns=[
+                        {
+                            "evaluationRunId": "run-rows-1",
+                            "sourceEvaluationRunId": "run-final",
+                            "rows": {
+                                "errored": True,
+                                "scoresBelow": [
+                                    {"scorerId": "scorer-a", "threshold": 0.5},
+                                    {"threshold": 0.2},
+                                ],
+                            },
+                            "createdBy": "user-1",
+                            "createdAt": "2026-12-14T08:00:00Z",
+                        },
+                        {
+                            "evaluationRunId": "run-rows-2",
+                            "sourceEvaluationRunId": "run-rows-1",
+                        },
+                    ],
+                )
+            ],
+            **{
+                method: outcomes * 2
+                for method, outcomes in _rerun_responses("run-rows-1").items()
+            },
+        }
+    )
+
+    experiment = client.get("exp-1")
+    first, second = experiment.row_reruns
+
+    assert (first.run_id, first.source_run_id) == ("run-rows-1", "run-final")
+    assert first.errored is True
+    assert first.scores_below == (("scorer-a", 0.5), (None, 0.2))
+    assert first.created_by == "user-1"
+    assert first.created_at is not None and first.created_at.year == 2026
+    assert (second.errored, second.scores_below, second.created_by) == (False, (), None)
+
+    earlier = client.evaluations.get_run(first.run_id)
+    experiment.rerun_failed_rows(run=earlier)
+
+    assert connect.calls[-2][1].evaluation_run_id == "run-rows-1"
+
+
 def test_retry_without_arguments_keeps_the_config() -> None:
     client, connect = _client(
         {

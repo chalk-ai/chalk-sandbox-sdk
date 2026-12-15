@@ -99,6 +99,7 @@ from chalkcompute._experiment import (
 )
 from chalkcompute._experiment import ExperimentPhase as ExperimentPhase
 from chalkcompute._experiment import ExperimentResult as ExperimentResult
+from chalkcompute._experiment import ExperimentRowRerun as ExperimentRowRerun
 from chalkcompute._experiment import (
     ExperimentScorerResult as ExperimentScorerResult,
 )
@@ -346,6 +347,7 @@ __all__ = [
     "ExperimentNotFoundError",
     "ExperimentPhase",
     "ExperimentResult",
+    "ExperimentRowRerun",
     "ExperimentScorerResult",
     "ExperimentStatus",
     "ExperimentStep",

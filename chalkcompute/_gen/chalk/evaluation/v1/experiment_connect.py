@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 from connectrpc.client import ConnectClientSync
 from connectrpc.method import IdempotencyLevel, MethodInfo
 
-from .experiment_pb import CancelExperimentRequest, CancelExperimentResponse, GetExperimentRequest, GetExperimentResponse, ListExperimentsRequest, ListExperimentsResponse, RetryExperimentRequest, RetryExperimentResponse, StartExperimentRequest, StartExperimentResponse
+from .experiment_pb import CancelExperimentRequest, CancelExperimentResponse, GetExperimentRequest, GetExperimentResponse, ListExperimentsRequest, ListExperimentsResponse, RerunExperimentRowsRequest, RerunExperimentRowsResponse, RetryExperimentRequest, RetryExperimentResponse, StartExperimentRequest, StartExperimentResponse
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -130,6 +130,30 @@ class ExperimentServiceClientSync(ConnectClientSync):
                 service_name="chalk.evaluation.v1.ExperimentService",
                 input=CancelExperimentRequest,
                 output=CancelExperimentResponse,
+                idempotency_level=IdempotencyLevel.UNKNOWN,
+            ),
+            headers=headers,
+            timeout_ms=timeout_ms,
+        )
+    def rerun_experiment_rows(
+        self,
+        request: RerunExperimentRowsRequest,
+        *,
+        headers: Headers | Mapping[str, str] | None = None,
+        timeout_ms: int | None = None,
+    ) -> RerunExperimentRowsResponse:
+        """
+        Starts an evaluation run over the rows one of a finished experiment's runs failed, and
+        records it on the experiment. An experiment that is PENDING or RUNNING is rejected with
+        FAILED_PRECONDITION.
+        """
+        return self.execute_unary(
+            request=request,
+            method=MethodInfo(
+                name="RerunExperimentRows",
+                service_name="chalk.evaluation.v1.ExperimentService",
+                input=RerunExperimentRowsRequest,
+                output=RerunExperimentRowsResponse,
                 idempotency_level=IdempotencyLevel.UNKNOWN,
             ),
             headers=headers,

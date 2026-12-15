@@ -438,7 +438,7 @@ class ExperimentIteration(Message[_ExperimentIterationFields]):
         samples_generated: int
         samples_accepted: int
 
-_ExperimentFields: TypeAlias = Literal["id", "evaluation_id", "status", "config", "iterations", "created_by", "created_at", "started_at", "completed_at", "error_message", "retry_count", "baseline_run_id", "training_run_id", "model_version_id", "final_run_id", "baseline_scorer_scores", "final_scorer_scores"]
+_ExperimentFields: TypeAlias = Literal["id", "evaluation_id", "status", "config", "iterations", "created_by", "created_at", "started_at", "completed_at", "error_message", "retry_count", "baseline_run_id", "training_run_id", "model_version_id", "final_run_id", "baseline_scorer_scores", "final_scorer_scores", "row_reruns"]
 
 class Experiment(Message[_ExperimentFields]):
     """
@@ -532,9 +532,16 @@ class Experiment(Message[_ExperimentFields]):
             ```proto
             map<string, double> final_scorer_scores = 17;
             ```
+        row_reruns:
+            Runs over the rows one of the experiment's runs failed, oldest first. Each covers only its
+            selected rows, so its scores do not compare with the baseline or final run's.
+
+            ```proto
+            repeated chalk.evaluation.v1.ExperimentRowRerun row_reruns = 18;
+            ```
     """
 
-    __slots__ = ("id", "evaluation_id", "status", "config", "iterations", "created_by", "created_at", "started_at", "completed_at", "error_message", "retry_count", "baseline_run_id", "training_run_id", "model_version_id", "final_run_id", "baseline_scorer_scores", "final_scorer_scores")
+    __slots__ = ("id", "evaluation_id", "status", "config", "iterations", "created_by", "created_at", "started_at", "completed_at", "error_message", "retry_count", "baseline_run_id", "training_run_id", "model_version_id", "final_run_id", "baseline_scorer_scores", "final_scorer_scores", "row_reruns")
 
     if TYPE_CHECKING:
 
@@ -558,6 +565,7 @@ class Experiment(Message[_ExperimentFields]):
             final_run_id: str | None = None,
             baseline_scorer_scores: dict[str, float] | None = None,
             final_scorer_scores: dict[str, float] | None = None,
+            row_reruns: list[ExperimentRowRerun] | None = None,
         ) -> None:
             pass
 
@@ -578,6 +586,143 @@ class Experiment(Message[_ExperimentFields]):
         final_run_id: str
         baseline_scorer_scores: dict[str, float]
         final_scorer_scores: dict[str, float]
+        row_reruns: list[ExperimentRowRerun]
+
+_ExperimentRowSelectionFields: TypeAlias = Literal["errored", "scores_below"]
+
+class ExperimentRowSelection(Message[_ExperimentRowSelectionFields]):
+    """
+    Which rows of one of an experiment's finished runs to run again. A row is selected when any
+    set condition holds.
+
+    ```proto
+    message chalk.evaluation.v1.ExperimentRowSelection
+    ```
+
+    Attributes:
+        errored:
+            Rows whose task raised, and rows a scorer raised on.
+
+            ```proto
+            bool errored = 1;
+            ```
+        scores_below:
+            Rows a scorer scored below a threshold.
+
+            ```proto
+            repeated chalk.evaluation.v1.ExperimentScoreBelow scores_below = 2;
+            ```
+    """
+
+    __slots__ = ("errored", "scores_below")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            errored: bool = False,
+            scores_below: list[ExperimentScoreBelow] | None = None,
+        ) -> None:
+            pass
+
+        errored: bool
+        scores_below: list[ExperimentScoreBelow]
+
+_ExperimentScoreBelowFields: TypeAlias = Literal["scorer_id", "threshold"]
+
+class ExperimentScoreBelow(Message[_ExperimentScoreBelowFields]):
+    """
+    Selects the rows a scorer gave a finite value below `threshold`.
+
+    ```proto
+    message chalk.evaluation.v1.ExperimentScoreBelow
+    ```
+
+    Attributes:
+        scorer_id:
+            The scorer to read, one of the evaluation's scorers. Unset reads every scorer, which suits
+            scorers that share a scale.
+
+            ```proto
+            optional string scorer_id = 1;
+            ```
+        threshold:
+            ```proto
+            double threshold = 2;
+            ```
+    """
+
+    __slots__ = ("scorer_id", "threshold")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            scorer_id: str | None = None,
+            threshold: float = 0,
+        ) -> None:
+            pass
+
+        scorer_id: str
+        threshold: float
+
+_ExperimentRowRerunFields: TypeAlias = Literal["evaluation_run_id", "source_evaluation_run_id", "rows", "created_at", "created_by"]
+
+class ExperimentRowRerun(Message[_ExperimentRowRerunFields]):
+    """
+    An evaluation run over the rows selected out of another of the experiment's runs.
+
+    ```proto
+    message chalk.evaluation.v1.ExperimentRowRerun
+    ```
+
+    Attributes:
+        evaluation_run_id:
+            ```proto
+            string evaluation_run_id = 1;
+            ```
+        source_evaluation_run_id:
+            The run whose result the rows were selected from.
+
+            ```proto
+            string source_evaluation_run_id = 2;
+            ```
+        rows:
+            ```proto
+            optional chalk.evaluation.v1.ExperimentRowSelection rows = 3;
+            ```
+        created_at:
+            ```proto
+            optional google.protobuf.Timestamp created_at = 4;
+            ```
+        created_by:
+            ```proto
+            optional string created_by = 5;
+            ```
+    """
+
+    __slots__ = ("evaluation_run_id", "source_evaluation_run_id", "rows", "created_at", "created_by")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            evaluation_run_id: str = "",
+            source_evaluation_run_id: str = "",
+            rows: ExperimentRowSelection | None = None,
+            created_at: Timestamp | None = None,
+            created_by: str | None = None,
+        ) -> None:
+            pass
+
+        evaluation_run_id: str
+        source_evaluation_run_id: str
+        rows: ExperimentRowSelection | None
+        created_at: Timestamp | None
+        created_by: str
 
 _StartExperimentRequestFields: TypeAlias = Literal["evaluation_id", "config"]
 
@@ -932,6 +1077,88 @@ class RetryExperimentResponse(Message[_RetryExperimentResponseFields]):
 
         experiment: Experiment | None
 
+_RerunExperimentRowsRequestFields: TypeAlias = Literal["experiment_id", "evaluation_run_id", "rows"]
+
+class RerunExperimentRowsRequest(Message[_RerunExperimentRowsRequestFields]):
+    """
+    Runs the experiment's evaluation again over only the rows one of its runs failed. The new run
+    calls the model the source run called and runs the task and every scorer on each selected row.
+
+    ```proto
+    message chalk.evaluation.v1.RerunExperimentRowsRequest
+    ```
+
+    Attributes:
+        experiment_id:
+            ```proto
+            string experiment_id = 1;
+            ```
+        evaluation_run_id:
+            The run to select rows from: the experiment's baseline run, its final run, or one of its
+            earlier reruns. It must have succeeded. Unset selects from the final run.
+
+            ```proto
+            optional string evaluation_run_id = 2;
+            ```
+        rows:
+            ```proto
+            optional chalk.evaluation.v1.ExperimentRowSelection rows = 3;
+            ```
+    """
+
+    __slots__ = ("experiment_id", "evaluation_run_id", "rows")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            experiment_id: str = "",
+            evaluation_run_id: str | None = None,
+            rows: ExperimentRowSelection | None = None,
+        ) -> None:
+            pass
+
+        experiment_id: str
+        evaluation_run_id: str
+        rows: ExperimentRowSelection | None
+
+_RerunExperimentRowsResponseFields: TypeAlias = Literal["experiment", "evaluation_run_id"]
+
+class RerunExperimentRowsResponse(Message[_RerunExperimentRowsResponseFields]):
+    """
+    ```proto
+    message chalk.evaluation.v1.RerunExperimentRowsResponse
+    ```
+
+    Attributes:
+        experiment:
+            ```proto
+            optional chalk.evaluation.v1.Experiment experiment = 1;
+            ```
+        evaluation_run_id:
+            The run that was started, also the last entry of experiment.row_reruns.
+
+            ```proto
+            string evaluation_run_id = 2;
+            ```
+    """
+
+    __slots__ = ("experiment", "evaluation_run_id")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            experiment: Experiment | None = None,
+            evaluation_run_id: str = "",
+        ) -> None:
+            pass
+
+        experiment: Experiment | None
+        evaluation_run_id: str
+
 class ExperimentKind(Enum):
     """
     What an experiment trains, and so which config fields it reads.
@@ -1078,7 +1305,7 @@ class ExperimentPhase(Enum):
 
 
 _DESC = file_desc(
-    b'\n$chalk/evaluation/v1/experiment.proto\x12\x13chalk.evaluation.v1\x1a\x1fchalk/auth/v1/permissions.proto\x1a chalk/container/v1/service.proto\x1a\x1achalk/flags/v1/flags.proto\x1a google/protobuf/field_mask.proto\x1a\x1cgoogle/protobuf/struct.proto\x1a\x1fgoogle/protobuf/timestamp.proto"\xb5\x08\n\x15ExperimentTrainingRun\x12\x14\n\x05image\x18\x01 \x01(\tR\x05image\x12@\n\tresources\x18\x02 \x01(\x0b2".chalk.container.v1.ResourceLimitsR\tresources\x12/\n\x06config\x18\x03 \x01(\x0b2\x17.google.protobuf.StructR\x06config\x12E\n\x03env\x18\x04 \x03(\x0b23.chalk.evaluation.v1.ExperimentTrainingRun.EnvEntryR\x03env\x12\x1e\n\nentrypoint\x18\x05 \x03(\tR\nentrypoint\x12>\n\x0bsecret_refs\x18\x06 \x03(\x0b2\x1d.chalk.container.v1.SecretRefR\nsecretRefs\x12D\n\rvolume_mounts\x18\x07 \x03(\x0b2\x1f.chalk.container.v1.VolumeMountR\x0cvolumeMounts\x12J\n\rcompute_class\x18\x08 \x01(\x0e2 .chalk.container.v1.ComputeClassH\x01R\x0ccomputeClass\x88\x01\x01\x12M\n\x0enetwork_policy\x18\t \x01(\x0b2!.chalk.container.v1.NetworkPolicyH\x02R\rnetworkPolicy\x88\x01\x01\x12N\n\x10execution_target\x18\n \x01(\x0b2#.chalk.container.v1.ExecutionTargetR\x0fexecutionTarget\x12$\n\x0bmax_retries\x18\x0b \x01(\x05H\x03R\nmaxRetries\x88\x01\x01\x12#\n\x0cdataset_name\x18\x0c \x01(\tH\x00R\x0bdatasetName\x120\n\x13dataset_revision_id\x18\r \x01(\tH\x00R\x11datasetRevisionId\x12\x1d\n\tinput_sql\x18\x0e \x01(\tH\x00R\x08inputSql\x12U\n\tmeta_data\x18\x0f \x03(\x0b28.chalk.evaluation.v1.ExperimentTrainingRun.MetaDataEntryR\x08metaData\x1a6\n\x08EnvEntry\x12\x10\n\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1aS\n\rMetaDataEntry\x12\x10\n\x03key\x18\x01 \x01(\tR\x03key\x12,\n\x05value\x18\x02 \x01(\x0b2\x16.google.protobuf.ValueR\x05value:\x028\x01B\x06\n\x04dataB\x10\n\x0e_compute_classB\x11\n\x0f_network_policyB\x0e\n\x0c_max_retries"\xfb\x08\n\x10ExperimentConfig\x12\x1d\n\nbase_model\x18\x01 \x01(\tR\tbaseModel\x12\x1e\n\niterations\x18\x02 \x01(\x05R\niterations\x12&\n\x0fsamples_per_row\x18\x03 \x01(\x05R\rsamplesPerRow\x12_\n\x0ereward_weights\x18\x04 \x03(\x0b28.chalk.evaluation.v1.ExperimentConfig.RewardWeightsEntryR\rrewardWeights\x12#\n\rlearning_rate\x18\x05 \x01(\x01R\x0clearningRate\x12\x1b\n\tlora_rank\x18\x06 \x01(\x05R\x08loraRank\x12#\n\rtrainer_image\x18\x07 \x01(\tR\x0ctrainerImage\x12\x1f\n\x0btrainer_gpu\x18\x08 \x01(\tR\ntrainerGpu\x120\n\x14policy_router_prefix\x18\t \x01(\tR\x12policyRouterPrefix\x12*\n\x11policy_server_url\x18\n \x01(\tR\x0fpolicyServerUrl\x12%\n\x0eadapter_volume\x18\x0b \x01(\tR\radapterVolume\x123\n\x13model_registry_name\x18\x0c \x01(\tH\x00R\x11modelRegistryName\x88\x01\x01\x12Y\n\x15trainer_compute_class\x18\r \x01(\x0e2 .chalk.container.v1.ComputeClassH\x01R\x13trainerComputeClass\x88\x01\x01\x122\n\x15trainer_allowed_hosts\x18\x0e \x03(\tR\x13trainerAllowedHosts\x12=\n\x06method\x18\x0f \x01(\x0e2%.chalk.evaluation.v1.ExperimentMethodR\x06method\x12(\n\rteacher_model\x18\x10 \x01(\tH\x02R\x0cteacherModel\x88\x01\x01\x12\x1b\n\x06epochs\x18\x11 \x01(\x05H\x03R\x06epochs\x88\x01\x01\x127\n\x04kind\x18\x12 \x01(\x0e2#.chalk.evaluation.v1.ExperimentKindR\x04kind\x12/\n\x06recipe\x18\x13 \x01(\x0b2\x17.google.protobuf.StructR\x06recipe\x12M\n\x0ctraining_run\x18\x14 \x01(\x0b2*.chalk.evaluation.v1.ExperimentTrainingRunR\x0btrainingRun\x1a@\n\x12RewardWeightsEntry\x12\x10\n\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n\x05value\x18\x02 \x01(\x01R\x05value:\x028\x01B\x16\n\x14_model_registry_nameB\x18\n\x16_trainer_compute_classB\x10\n\x0e_teacher_modelB\t\n\x07_epochs"\x80\x06\n\x13ExperimentIteration\x12\x1c\n\titeration\x18\x01 \x01(\x05R\titeration\x12:\n\x05phase\x18\x02 \x01(\x0e2$.chalk.evaluation.v1.ExperimentPhaseR\x05phase\x12!\n\x0cpolicy_model\x18\x03 \x01(\tR\x0bpolicyModel\x12,\n\x12evaluation_run_ids\x18\x04 \x03(\tR\x10evaluationRunIds\x12+\n\x0ftraining_run_id\x18\x05 \x01(\tH\x00R\rtrainingRunId\x88\x01\x01\x12$\n\x0bmean_reward\x18\x06 \x01(\x01H\x01R\nmeanReward\x88\x01\x01\x12&\n\x0cadapter_name\x18\x07 \x01(\tH\x02R\x0badapterName\x88\x01\x01\x12-\n\x10model_version_id\x18\x08 \x01(\tH\x03R\x0emodelVersionId\x88\x01\x01\x12u\n\x15scorer_average_scores\x18\t \x03(\x0b2A.chalk.evaluation.v1.ExperimentIteration.ScorerAverageScoresEntryR\x13scorerAverageScores\x120\n\x11samples_generated\x18\n \x01(\x03H\x04R\x10samplesGenerated\x88\x01\x01\x12.\n\x10samples_accepted\x18\x0b \x01(\x03H\x05R\x0fsamplesAccepted\x88\x01\x01\x1aF\n\x18ScorerAverageScoresEntry\x12\x10\n\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n\x05value\x18\x02 \x01(\x01R\x05value:\x028\x01B\x12\n\x10_training_run_idB\x0e\n\x0c_mean_rewardB\x0f\n\r_adapter_nameB\x13\n\x11_model_version_idB\x14\n\x12_samples_generatedB\x13\n\x11_samples_accepted"\xde\t\n\nExperiment\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id\x12#\n\revaluation_id\x18\x02 \x01(\tR\x0cevaluationId\x12=\n\x06status\x18\x03 \x01(\x0e2%.chalk.evaluation.v1.ExperimentStatusR\x06status\x12=\n\x06config\x18\x04 \x01(\x0b2%.chalk.evaluation.v1.ExperimentConfigR\x06config\x12H\n\niterations\x18\x05 \x03(\x0b2(.chalk.evaluation.v1.ExperimentIterationR\niterations\x12"\n\ncreated_by\x18\x06 \x01(\tH\x00R\tcreatedBy\x88\x01\x01\x129\n\ncreated_at\x18\x07 \x01(\x0b2\x1a.google.protobuf.TimestampR\tcreatedAt\x12>\n\nstarted_at\x18\x08 \x01(\x0b2\x1a.google.protobuf.TimestampH\x01R\tstartedAt\x88\x01\x01\x12B\n\x0ccompleted_at\x18\t \x01(\x0b2\x1a.google.protobuf.TimestampH\x02R\x0bcompletedAt\x88\x01\x01\x12(\n\rerror_message\x18\n \x01(\tH\x03R\x0cerrorMessage\x88\x01\x01\x12\x1f\n\x0bretry_count\x18\x0b \x01(\x05R\nretryCount\x12+\n\x0fbaseline_run_id\x18\x0c \x01(\tH\x04R\rbaselineRunId\x88\x01\x01\x12+\n\x0ftraining_run_id\x18\r \x01(\tH\x05R\rtrainingRunId\x88\x01\x01\x12-\n\x10model_version_id\x18\x0e \x01(\tH\x06R\x0emodelVersionId\x88\x01\x01\x12%\n\x0cfinal_run_id\x18\x0f \x01(\tH\x07R\nfinalRunId\x88\x01\x01\x12o\n\x16baseline_scorer_scores\x18\x10 \x03(\x0b29.chalk.evaluation.v1.Experiment.BaselineScorerScoresEntryR\x14baselineScorerScores\x12f\n\x13final_scorer_scores\x18\x11 \x03(\x0b26.chalk.evaluation.v1.Experiment.FinalScorerScoresEntryR\x11finalScorerScores\x1aG\n\x19BaselineScorerScoresEntry\x12\x10\n\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n\x05value\x18\x02 \x01(\x01R\x05value:\x028\x01\x1aD\n\x16FinalScorerScoresEntry\x12\x10\n\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n\x05value\x18\x02 \x01(\x01R\x05value:\x028\x01B\r\n\x0b_created_byB\r\n\x0b_started_atB\x0f\n\r_completed_atB\x10\n\x0e_error_messageB\x12\n\x10_baseline_run_idB\x12\n\x10_training_run_idB\x13\n\x11_model_version_idB\x0f\n\r_final_run_id"|\n\x16StartExperimentRequest\x12#\n\revaluation_id\x18\x01 \x01(\tR\x0cevaluationId\x12=\n\x06config\x18\x02 \x01(\x0b2%.chalk.evaluation.v1.ExperimentConfigR\x06config"Z\n\x17StartExperimentResponse\x12?\n\nexperiment\x18\x01 \x01(\x0b2\x1f.chalk.evaluation.v1.ExperimentR\nexperiment";\n\x14GetExperimentRequest\x12#\n\rexperiment_id\x18\x01 \x01(\tR\x0cexperimentId"X\n\x15GetExperimentResponse\x12?\n\nexperiment\x18\x01 \x01(\x0b2\x1f.chalk.evaluation.v1.ExperimentR\nexperiment"T\n\x16ListExperimentsFilters\x12(\n\revaluation_id\x18\x01 \x01(\tH\x00R\x0cevaluationId\x88\x01\x01B\x10\n\x0e_evaluation_id"\x88\x01\n\x16ListExperimentsRequest\x12\'\n\revaluation_id\x18\x01 \x01(\tR\x0cevaluationIdB\x02\x18\x01\x12E\n\x07filters\x18\x02 \x01(\x0b2+.chalk.evaluation.v1.ListExperimentsFiltersR\x07filters"\\\n\x17ListExperimentsResponse\x12A\n\x0bexperiments\x18\x01 \x03(\x0b2\x1f.chalk.evaluation.v1.ExperimentR\x0bexperiments">\n\x17CancelExperimentRequest\x12#\n\rexperiment_id\x18\x01 \x01(\tR\x0cexperimentId"[\n\x18CancelExperimentResponse\x12?\n\nexperiment\x18\x01 \x01(\x0b2\x1f.chalk.evaluation.v1.ExperimentR\nexperiment"\xb9\x01\n\x16RetryExperimentRequest\x12#\n\rexperiment_id\x18\x01 \x01(\tR\x0cexperimentId\x12=\n\x06config\x18\x02 \x01(\x0b2%.chalk.evaluation.v1.ExperimentConfigR\x06config\x12;\n\x0bupdate_mask\x18\x03 \x01(\x0b2\x1a.google.protobuf.FieldMaskR\nupdateMask"Z\n\x17RetryExperimentResponse\x12?\n\nexperiment\x18\x01 \x01(\x0b2\x1f.chalk.evaluation.v1.ExperimentR\nexperiment*m\n\x0eExperimentKind\x12\x1f\n\x1bEXPERIMENT_KIND_UNSPECIFIED\x10\x00\x12\x1e\n\x1aEXPERIMENT_KIND_POST_TRAIN\x10\x01\x12\x1a\n\x16EXPERIMENT_KIND_CUSTOM\x10\x02*~\n\x10ExperimentMethod\x12!\n\x1dEXPERIMENT_METHOD_UNSPECIFIED\x10\x00\x12\x1a\n\x16EXPERIMENT_METHOD_GRPO\x10\x01\x12+\n\'EXPERIMENT_METHOD_REJECTION_SAMPLED_SFT\x10\x02*\xd2\x01\n\x10ExperimentStatus\x12!\n\x1dEXPERIMENT_STATUS_UNSPECIFIED\x10\x00\x12\x1d\n\x19EXPERIMENT_STATUS_PENDING\x10\x01\x12\x1d\n\x19EXPERIMENT_STATUS_RUNNING\x10\x02\x12\x1f\n\x1bEXPERIMENT_STATUS_SUCCEEDED\x10\x03\x12\x1c\n\x18EXPERIMENT_STATUS_FAILED\x10\x04\x12\x1e\n\x1aEXPERIMENT_STATUS_CANCELED\x10\x05*\x8b\x01\n\x0fExperimentPhase\x12 \n\x1cEXPERIMENT_PHASE_UNSPECIFIED\x10\x00\x12\x1c\n\x18EXPERIMENT_PHASE_ROLLOUT\x10\x01\x12\x1d\n\x19EXPERIMENT_PHASE_TRAINING\x10\x02\x12\x19\n\x15EXPERIMENT_PHASE_DONE\x10\x032\x91\n\n\x11ExperimentService\x12\xfc\x01\n\x0fStartExperiment\x12+.chalk.evaluation.v1.StartExperimentRequest\x1a,.chalk.evaluation.v1.StartExperimentResponse"\x8d\x01\x80}E\x92\xd3\x0e\x85\x01\n evaluation_post_training_enabled\x12aEnables experiments: training a model on an evaluation\'s task and judging it with the evaluation.\x12\xf9\x01\n\rGetExperiment\x12).chalk.evaluation.v1.GetExperimentRequest\x1a*.chalk.evaluation.v1.GetExperimentResponse"\x90\x01\x90\x02\x01\x80}D\x92\xd3\x0e\x85\x01\n evaluation_post_training_enabled\x12aEnables experiments: training a model on an evaluation\'s task and judging it with the evaluation.\x12\xff\x01\n\x0fListExperiments\x12+.chalk.evaluation.v1.ListExperimentsRequest\x1a,.chalk.evaluation.v1.ListExperimentsResponse"\x90\x01\x90\x02\x01\x80}D\x92\xd3\x0e\x85\x01\n evaluation_post_training_enabled\x12aEnables experiments: training a model on an evaluation\'s task and judging it with the evaluation.\x12\xfc\x01\n\x0fRetryExperiment\x12+.chalk.evaluation.v1.RetryExperimentRequest\x1a,.chalk.evaluation.v1.RetryExperimentResponse"\x8d\x01\x80}E\x92\xd3\x0e\x85\x01\n evaluation_post_training_enabled\x12aEnables experiments: training a model on an evaluation\'s task and judging it with the evaluation.\x12\xff\x01\n\x10CancelExperiment\x12,.chalk.evaluation.v1.CancelExperimentRequest\x1a-.chalk.evaluation.v1.CancelExperimentResponse"\x8d\x01\x80}E\x92\xd3\x0e\x85\x01\n evaluation_post_training_enabled\x12aEnables experiments: training a model on an evaluation\'s task and judging it with the evaluation.B\xb4\x01\n\x17com.chalk.evaluation.v1B\x0fExperimentProtoP\x01Z\x1aevaluation/v1;evaluationv1\xa2\x02\x03CEX\xaa\x02\x13Chalk.Evaluation.V1\xca\x02\x13Chalk\\Evaluation\\V1\xe2\x02\x1fChalk\\Evaluation\\V1\\GPBMetadata\xea\x02\x15Chalk::Evaluation::V1b\x06proto3',
+    b'\n$chalk/evaluation/v1/experiment.proto\x12\x13chalk.evaluation.v1\x1a\x1fchalk/auth/v1/permissions.proto\x1a chalk/container/v1/service.proto\x1a\x1achalk/flags/v1/flags.proto\x1a google/protobuf/field_mask.proto\x1a\x1cgoogle/protobuf/struct.proto\x1a\x1fgoogle/protobuf/timestamp.proto"\xb5\x08\n\x15ExperimentTrainingRun\x12\x14\n\x05image\x18\x01 \x01(\tR\x05image\x12@\n\tresources\x18\x02 \x01(\x0b2".chalk.container.v1.ResourceLimitsR\tresources\x12/\n\x06config\x18\x03 \x01(\x0b2\x17.google.protobuf.StructR\x06config\x12E\n\x03env\x18\x04 \x03(\x0b23.chalk.evaluation.v1.ExperimentTrainingRun.EnvEntryR\x03env\x12\x1e\n\nentrypoint\x18\x05 \x03(\tR\nentrypoint\x12>\n\x0bsecret_refs\x18\x06 \x03(\x0b2\x1d.chalk.container.v1.SecretRefR\nsecretRefs\x12D\n\rvolume_mounts\x18\x07 \x03(\x0b2\x1f.chalk.container.v1.VolumeMountR\x0cvolumeMounts\x12J\n\rcompute_class\x18\x08 \x01(\x0e2 .chalk.container.v1.ComputeClassH\x01R\x0ccomputeClass\x88\x01\x01\x12M\n\x0enetwork_policy\x18\t \x01(\x0b2!.chalk.container.v1.NetworkPolicyH\x02R\rnetworkPolicy\x88\x01\x01\x12N\n\x10execution_target\x18\n \x01(\x0b2#.chalk.container.v1.ExecutionTargetR\x0fexecutionTarget\x12$\n\x0bmax_retries\x18\x0b \x01(\x05H\x03R\nmaxRetries\x88\x01\x01\x12#\n\x0cdataset_name\x18\x0c \x01(\tH\x00R\x0bdatasetName\x120\n\x13dataset_revision_id\x18\r \x01(\tH\x00R\x11datasetRevisionId\x12\x1d\n\tinput_sql\x18\x0e \x01(\tH\x00R\x08inputSql\x12U\n\tmeta_data\x18\x0f \x03(\x0b28.chalk.evaluation.v1.ExperimentTrainingRun.MetaDataEntryR\x08metaData\x1a6\n\x08EnvEntry\x12\x10\n\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1aS\n\rMetaDataEntry\x12\x10\n\x03key\x18\x01 \x01(\tR\x03key\x12,\n\x05value\x18\x02 \x01(\x0b2\x16.google.protobuf.ValueR\x05value:\x028\x01B\x06\n\x04dataB\x10\n\x0e_compute_classB\x11\n\x0f_network_policyB\x0e\n\x0c_max_retries"\xfb\x08\n\x10ExperimentConfig\x12\x1d\n\nbase_model\x18\x01 \x01(\tR\tbaseModel\x12\x1e\n\niterations\x18\x02 \x01(\x05R\niterations\x12&\n\x0fsamples_per_row\x18\x03 \x01(\x05R\rsamplesPerRow\x12_\n\x0ereward_weights\x18\x04 \x03(\x0b28.chalk.evaluation.v1.ExperimentConfig.RewardWeightsEntryR\rrewardWeights\x12#\n\rlearning_rate\x18\x05 \x01(\x01R\x0clearningRate\x12\x1b\n\tlora_rank\x18\x06 \x01(\x05R\x08loraRank\x12#\n\rtrainer_image\x18\x07 \x01(\tR\x0ctrainerImage\x12\x1f\n\x0btrainer_gpu\x18\x08 \x01(\tR\ntrainerGpu\x120\n\x14policy_router_prefix\x18\t \x01(\tR\x12policyRouterPrefix\x12*\n\x11policy_server_url\x18\n \x01(\tR\x0fpolicyServerUrl\x12%\n\x0eadapter_volume\x18\x0b \x01(\tR\radapterVolume\x123\n\x13model_registry_name\x18\x0c \x01(\tH\x00R\x11modelRegistryName\x88\x01\x01\x12Y\n\x15trainer_compute_class\x18\r \x01(\x0e2 .chalk.container.v1.ComputeClassH\x01R\x13trainerComputeClass\x88\x01\x01\x122\n\x15trainer_allowed_hosts\x18\x0e \x03(\tR\x13trainerAllowedHosts\x12=\n\x06method\x18\x0f \x01(\x0e2%.chalk.evaluation.v1.ExperimentMethodR\x06method\x12(\n\rteacher_model\x18\x10 \x01(\tH\x02R\x0cteacherModel\x88\x01\x01\x12\x1b\n\x06epochs\x18\x11 \x01(\x05H\x03R\x06epochs\x88\x01\x01\x127\n\x04kind\x18\x12 \x01(\x0e2#.chalk.evaluation.v1.ExperimentKindR\x04kind\x12/\n\x06recipe\x18\x13 \x01(\x0b2\x17.google.protobuf.StructR\x06recipe\x12M\n\x0ctraining_run\x18\x14 \x01(\x0b2*.chalk.evaluation.v1.ExperimentTrainingRunR\x0btrainingRun\x1a@\n\x12RewardWeightsEntry\x12\x10\n\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n\x05value\x18\x02 \x01(\x01R\x05value:\x028\x01B\x16\n\x14_model_registry_nameB\x18\n\x16_trainer_compute_classB\x10\n\x0e_teacher_modelB\t\n\x07_epochs"\x80\x06\n\x13ExperimentIteration\x12\x1c\n\titeration\x18\x01 \x01(\x05R\titeration\x12:\n\x05phase\x18\x02 \x01(\x0e2$.chalk.evaluation.v1.ExperimentPhaseR\x05phase\x12!\n\x0cpolicy_model\x18\x03 \x01(\tR\x0bpolicyModel\x12,\n\x12evaluation_run_ids\x18\x04 \x03(\tR\x10evaluationRunIds\x12+\n\x0ftraining_run_id\x18\x05 \x01(\tH\x00R\rtrainingRunId\x88\x01\x01\x12$\n\x0bmean_reward\x18\x06 \x01(\x01H\x01R\nmeanReward\x88\x01\x01\x12&\n\x0cadapter_name\x18\x07 \x01(\tH\x02R\x0badapterName\x88\x01\x01\x12-\n\x10model_version_id\x18\x08 \x01(\tH\x03R\x0emodelVersionId\x88\x01\x01\x12u\n\x15scorer_average_scores\x18\t \x03(\x0b2A.chalk.evaluation.v1.ExperimentIteration.ScorerAverageScoresEntryR\x13scorerAverageScores\x120\n\x11samples_generated\x18\n \x01(\x03H\x04R\x10samplesGenerated\x88\x01\x01\x12.\n\x10samples_accepted\x18\x0b \x01(\x03H\x05R\x0fsamplesAccepted\x88\x01\x01\x1aF\n\x18ScorerAverageScoresEntry\x12\x10\n\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n\x05value\x18\x02 \x01(\x01R\x05value:\x028\x01B\x12\n\x10_training_run_idB\x0e\n\x0c_mean_rewardB\x0f\n\r_adapter_nameB\x13\n\x11_model_version_idB\x14\n\x12_samples_generatedB\x13\n\x11_samples_accepted"\xa6\n\n\nExperiment\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id\x12#\n\revaluation_id\x18\x02 \x01(\tR\x0cevaluationId\x12=\n\x06status\x18\x03 \x01(\x0e2%.chalk.evaluation.v1.ExperimentStatusR\x06status\x12=\n\x06config\x18\x04 \x01(\x0b2%.chalk.evaluation.v1.ExperimentConfigR\x06config\x12H\n\niterations\x18\x05 \x03(\x0b2(.chalk.evaluation.v1.ExperimentIterationR\niterations\x12"\n\ncreated_by\x18\x06 \x01(\tH\x00R\tcreatedBy\x88\x01\x01\x129\n\ncreated_at\x18\x07 \x01(\x0b2\x1a.google.protobuf.TimestampR\tcreatedAt\x12>\n\nstarted_at\x18\x08 \x01(\x0b2\x1a.google.protobuf.TimestampH\x01R\tstartedAt\x88\x01\x01\x12B\n\x0ccompleted_at\x18\t \x01(\x0b2\x1a.google.protobuf.TimestampH\x02R\x0bcompletedAt\x88\x01\x01\x12(\n\rerror_message\x18\n \x01(\tH\x03R\x0cerrorMessage\x88\x01\x01\x12\x1f\n\x0bretry_count\x18\x0b \x01(\x05R\nretryCount\x12+\n\x0fbaseline_run_id\x18\x0c \x01(\tH\x04R\rbaselineRunId\x88\x01\x01\x12+\n\x0ftraining_run_id\x18\r \x01(\tH\x05R\rtrainingRunId\x88\x01\x01\x12-\n\x10model_version_id\x18\x0e \x01(\tH\x06R\x0emodelVersionId\x88\x01\x01\x12%\n\x0cfinal_run_id\x18\x0f \x01(\tH\x07R\nfinalRunId\x88\x01\x01\x12o\n\x16baseline_scorer_scores\x18\x10 \x03(\x0b29.chalk.evaluation.v1.Experiment.BaselineScorerScoresEntryR\x14baselineScorerScores\x12f\n\x13final_scorer_scores\x18\x11 \x03(\x0b26.chalk.evaluation.v1.Experiment.FinalScorerScoresEntryR\x11finalScorerScores\x12F\n\nrow_reruns\x18\x12 \x03(\x0b2\'.chalk.evaluation.v1.ExperimentRowRerunR\trowReruns\x1aG\n\x19BaselineScorerScoresEntry\x12\x10\n\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n\x05value\x18\x02 \x01(\x01R\x05value:\x028\x01\x1aD\n\x16FinalScorerScoresEntry\x12\x10\n\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n\x05value\x18\x02 \x01(\x01R\x05value:\x028\x01B\r\n\x0b_created_byB\r\n\x0b_started_atB\x0f\n\r_completed_atB\x10\n\x0e_error_messageB\x12\n\x10_baseline_run_idB\x12\n\x10_training_run_idB\x13\n\x11_model_version_idB\x0f\n\r_final_run_id"\x80\x01\n\x16ExperimentRowSelection\x12\x18\n\x07errored\x18\x01 \x01(\x08R\x07errored\x12L\n\x0cscores_below\x18\x02 \x03(\x0b2).chalk.evaluation.v1.ExperimentScoreBelowR\x0bscoresBelow"d\n\x14ExperimentScoreBelow\x12 \n\tscorer_id\x18\x01 \x01(\tH\x00R\x08scorerId\x88\x01\x01\x12\x1c\n\tthreshold\x18\x02 \x01(\x01R\tthresholdB\x0c\n\n_scorer_id"\xa8\x02\n\x12ExperimentRowRerun\x12*\n\x11evaluation_run_id\x18\x01 \x01(\tR\x0fevaluationRunId\x127\n\x18source_evaluation_run_id\x18\x02 \x01(\tR\x15sourceEvaluationRunId\x12?\n\x04rows\x18\x03 \x01(\x0b2+.chalk.evaluation.v1.ExperimentRowSelectionR\x04rows\x129\n\ncreated_at\x18\x04 \x01(\x0b2\x1a.google.protobuf.TimestampR\tcreatedAt\x12"\n\ncreated_by\x18\x05 \x01(\tH\x00R\tcreatedBy\x88\x01\x01B\r\n\x0b_created_by"|\n\x16StartExperimentRequest\x12#\n\revaluation_id\x18\x01 \x01(\tR\x0cevaluationId\x12=\n\x06config\x18\x02 \x01(\x0b2%.chalk.evaluation.v1.ExperimentConfigR\x06config"Z\n\x17StartExperimentResponse\x12?\n\nexperiment\x18\x01 \x01(\x0b2\x1f.chalk.evaluation.v1.ExperimentR\nexperiment";\n\x14GetExperimentRequest\x12#\n\rexperiment_id\x18\x01 \x01(\tR\x0cexperimentId"X\n\x15GetExperimentResponse\x12?\n\nexperiment\x18\x01 \x01(\x0b2\x1f.chalk.evaluation.v1.ExperimentR\nexperiment"T\n\x16ListExperimentsFilters\x12(\n\revaluation_id\x18\x01 \x01(\tH\x00R\x0cevaluationId\x88\x01\x01B\x10\n\x0e_evaluation_id"\x88\x01\n\x16ListExperimentsRequest\x12\'\n\revaluation_id\x18\x01 \x01(\tR\x0cevaluationIdB\x02\x18\x01\x12E\n\x07filters\x18\x02 \x01(\x0b2+.chalk.evaluation.v1.ListExperimentsFiltersR\x07filters"\\\n\x17ListExperimentsResponse\x12A\n\x0bexperiments\x18\x01 \x03(\x0b2\x1f.chalk.evaluation.v1.ExperimentR\x0bexperiments">\n\x17CancelExperimentRequest\x12#\n\rexperiment_id\x18\x01 \x01(\tR\x0cexperimentId"[\n\x18CancelExperimentResponse\x12?\n\nexperiment\x18\x01 \x01(\x0b2\x1f.chalk.evaluation.v1.ExperimentR\nexperiment"\xb9\x01\n\x16RetryExperimentRequest\x12#\n\rexperiment_id\x18\x01 \x01(\tR\x0cexperimentId\x12=\n\x06config\x18\x02 \x01(\x0b2%.chalk.evaluation.v1.ExperimentConfigR\x06config\x12;\n\x0bupdate_mask\x18\x03 \x01(\x0b2\x1a.google.protobuf.FieldMaskR\nupdateMask"Z\n\x17RetryExperimentResponse\x12?\n\nexperiment\x18\x01 \x01(\x0b2\x1f.chalk.evaluation.v1.ExperimentR\nexperiment"\xc9\x01\n\x1aRerunExperimentRowsRequest\x12#\n\rexperiment_id\x18\x01 \x01(\tR\x0cexperimentId\x12/\n\x11evaluation_run_id\x18\x02 \x01(\tH\x00R\x0fevaluationRunId\x88\x01\x01\x12?\n\x04rows\x18\x03 \x01(\x0b2+.chalk.evaluation.v1.ExperimentRowSelectionR\x04rowsB\x14\n\x12_evaluation_run_id"\x8a\x01\n\x1bRerunExperimentRowsResponse\x12?\n\nexperiment\x18\x01 \x01(\x0b2\x1f.chalk.evaluation.v1.ExperimentR\nexperiment\x12*\n\x11evaluation_run_id\x18\x02 \x01(\tR\x0fevaluationRunId*m\n\x0eExperimentKind\x12\x1f\n\x1bEXPERIMENT_KIND_UNSPECIFIED\x10\x00\x12\x1e\n\x1aEXPERIMENT_KIND_POST_TRAIN\x10\x01\x12\x1a\n\x16EXPERIMENT_KIND_CUSTOM\x10\x02*~\n\x10ExperimentMethod\x12!\n\x1dEXPERIMENT_METHOD_UNSPECIFIED\x10\x00\x12\x1a\n\x16EXPERIMENT_METHOD_GRPO\x10\x01\x12+\n\'EXPERIMENT_METHOD_REJECTION_SAMPLED_SFT\x10\x02*\xd2\x01\n\x10ExperimentStatus\x12!\n\x1dEXPERIMENT_STATUS_UNSPECIFIED\x10\x00\x12\x1d\n\x19EXPERIMENT_STATUS_PENDING\x10\x01\x12\x1d\n\x19EXPERIMENT_STATUS_RUNNING\x10\x02\x12\x1f\n\x1bEXPERIMENT_STATUS_SUCCEEDED\x10\x03\x12\x1c\n\x18EXPERIMENT_STATUS_FAILED\x10\x04\x12\x1e\n\x1aEXPERIMENT_STATUS_CANCELED\x10\x05*\x8b\x01\n\x0fExperimentPhase\x12 \n\x1cEXPERIMENT_PHASE_UNSPECIFIED\x10\x00\x12\x1c\n\x18EXPERIMENT_PHASE_ROLLOUT\x10\x01\x12\x1d\n\x19EXPERIMENT_PHASE_TRAINING\x10\x02\x12\x19\n\x15EXPERIMENT_PHASE_DONE\x10\x032\x9c\x0c\n\x11ExperimentService\x12\xfc\x01\n\x0fStartExperiment\x12+.chalk.evaluation.v1.StartExperimentRequest\x1a,.chalk.evaluation.v1.StartExperimentResponse"\x8d\x01\x80}E\x92\xd3\x0e\x85\x01\n evaluation_post_training_enabled\x12aEnables experiments: training a model on an evaluation\'s task and judging it with the evaluation.\x12\xf9\x01\n\rGetExperiment\x12).chalk.evaluation.v1.GetExperimentRequest\x1a*.chalk.evaluation.v1.GetExperimentResponse"\x90\x01\x90\x02\x01\x80}D\x92\xd3\x0e\x85\x01\n evaluation_post_training_enabled\x12aEnables experiments: training a model on an evaluation\'s task and judging it with the evaluation.\x12\xff\x01\n\x0fListExperiments\x12+.chalk.evaluation.v1.ListExperimentsRequest\x1a,.chalk.evaluation.v1.ListExperimentsResponse"\x90\x01\x90\x02\x01\x80}D\x92\xd3\x0e\x85\x01\n evaluation_post_training_enabled\x12aEnables experiments: training a model on an evaluation\'s task and judging it with the evaluation.\x12\xfc\x01\n\x0fRetryExperiment\x12+.chalk.evaluation.v1.RetryExperimentRequest\x1a,.chalk.evaluation.v1.RetryExperimentResponse"\x8d\x01\x80}E\x92\xd3\x0e\x85\x01\n evaluation_post_training_enabled\x12aEnables experiments: training a model on an evaluation\'s task and judging it with the evaluation.\x12\xff\x01\n\x10CancelExperiment\x12,.chalk.evaluation.v1.CancelExperimentRequest\x1a-.chalk.evaluation.v1.CancelExperimentResponse"\x8d\x01\x80}E\x92\xd3\x0e\x85\x01\n evaluation_post_training_enabled\x12aEnables experiments: training a model on an evaluation\'s task and judging it with the evaluation.\x12\x88\x02\n\x13RerunExperimentRows\x12/.chalk.evaluation.v1.RerunExperimentRowsRequest\x1a0.chalk.evaluation.v1.RerunExperimentRowsResponse"\x8d\x01\x80}E\x92\xd3\x0e\x85\x01\n evaluation_post_training_enabled\x12aEnables experiments: training a model on an evaluation\'s task and judging it with the evaluation.B\xb4\x01\n\x17com.chalk.evaluation.v1B\x0fExperimentProtoP\x01Z\x1aevaluation/v1;evaluationv1\xa2\x02\x03CEX\xaa\x02\x13Chalk.Evaluation.V1\xca\x02\x13Chalk\\Evaluation\\V1\xe2\x02\x1fChalk\\Evaluation\\V1\\GPBMetadata\xea\x02\x15Chalk::Evaluation::V1b\x06proto3',
     [
         permissions_pb.desc(),
         service_pb.desc(),
@@ -1092,6 +1319,9 @@ _DESC = file_desc(
         "ExperimentConfig": ExperimentConfig,
         "ExperimentIteration": ExperimentIteration,
         "Experiment": Experiment,
+        "ExperimentRowSelection": ExperimentRowSelection,
+        "ExperimentScoreBelow": ExperimentScoreBelow,
+        "ExperimentRowRerun": ExperimentRowRerun,
         "StartExperimentRequest": StartExperimentRequest,
         "StartExperimentResponse": StartExperimentResponse,
         "GetExperimentRequest": GetExperimentRequest,
@@ -1103,6 +1333,8 @@ _DESC = file_desc(
         "CancelExperimentResponse": CancelExperimentResponse,
         "RetryExperimentRequest": RetryExperimentRequest,
         "RetryExperimentResponse": RetryExperimentResponse,
+        "RerunExperimentRowsRequest": RerunExperimentRowsRequest,
+        "RerunExperimentRowsResponse": RerunExperimentRowsResponse,
         "ExperimentKind": ExperimentKind,
         "ExperimentMethod": ExperimentMethod,
         "ExperimentStatus": ExperimentStatus,
