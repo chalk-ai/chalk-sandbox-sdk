@@ -9,9 +9,9 @@ import pytest
 from chalkcompute import VersionedVolume
 from chalkcompute import _volume as vv
 from chalkcompute._cls import RemoteClass, method
-from chalkcompute._container import Container
+from chalkcompute._container import Container, ContainerError
 from chalkcompute._function import RemoteFunction
-from chalkcompute._sandbox import Sandbox
+from chalkcompute._sandbox import Sandbox, SandboxError
 from chalkcompute._scaling_group import ScalingGroup
 from chalkcompute._volume import VolumeMount, VolumeMountType, normalize_volume_refs
 
@@ -70,6 +70,74 @@ def test_mount_volume_accepts_handle_and_chains(factory) -> None:
     assert resource._referenced_volumes == [
         VolumeMount("code", "/code", ref_name="sandbox-a")
     ]
+
+
+_SURFACES = pytest.mark.parametrize(
+    "factory",
+    [
+        partial(Sandbox, image="ubuntu:latest"),
+        partial(Container, image="ubuntu:latest"),
+        partial(ScalingGroup, image="ubuntu:latest"),
+        partial(RemoteFunction, _identity),
+        partial(RemoteClass, _Worker),
+    ],
+    ids=["sandbox", "container", "scaling_group", "function", "class"],
+)
+
+
+@_SURFACES
+def test_volumes_mapping_keys_are_mount_paths_across_surfaces(factory) -> None:
+    volume = VersionedVolume("code", client=MagicMock(), ref="sandbox-a")
+
+    resource = factory(volumes={"/code": volume, "/data": "data"})
+
+    assert resource._referenced_volumes == [
+        VolumeMount("code", "/code", ref_name="sandbox-a"),
+        VolumeMount("data", "/data"),
+    ]
+
+
+def test_volumes_mapping_rejects_relative_mount_path_with_hint() -> None:
+    with pytest.raises(ValueError, match=r"Did you mean \{'/data': 'data'\}"):
+        normalize_volume_refs({"data": "/data"})
+    with pytest.raises(ValueError, match="absolute mount paths"):
+        normalize_volume_refs({"data": "other"})
+
+
+def test_volumes_mapping_rejects_non_volume_values() -> None:
+    with pytest.raises(ValueError, match="maps an absolute mount path"):
+        normalize_volume_refs({"/data": 42})  # type: ignore[dict-item]
+
+
+@pytest.mark.parametrize("factory", [Sandbox, Container])
+def test_mount_volume_defaults_to_volumes_dir(factory) -> None:
+    pinned = VersionedVolume("code", client=MagicMock(), version_id=3)
+    resource = factory(image="ubuntu:latest")
+
+    resource.mount_volume("data").mount_volume(pinned)
+
+    assert resource._referenced_volumes == [
+        VolumeMount("data", "/volumes/data"),
+        VolumeMount("code", "/volumes/code", version_id=3),
+    ]
+
+
+def test_mount_volume_on_running_sandbox_raises() -> None:
+    sandbox = Sandbox(image="ubuntu:latest")
+    sandbox._id = "sb-123"
+
+    with pytest.raises(SandboxError, match="can't gain volume mounts"):
+        sandbox.mount_volume("data", "/data")
+    assert sandbox._referenced_volumes == []
+
+
+def test_mount_volume_on_running_container_raises() -> None:
+    container = Container(image="ubuntu:latest")
+    container._container_id = "ctr-123"
+
+    with pytest.raises(ContainerError, match="can't gain volume mounts"):
+        container.mount_volume("data", "/data")
+    assert container._referenced_volumes == []
 
 
 def test_normalize_mixed_volume_references() -> None:

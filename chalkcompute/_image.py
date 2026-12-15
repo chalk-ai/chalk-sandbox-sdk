@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
-    from chalkcompute._volume import Volume, VolumeMount
+    from chalkcompute._volume import VolumeMount, Volumes
 
 from protobuf import Oneof
 
@@ -298,8 +298,7 @@ class Image:
     def build(
         self,
         *,
-        volumes: Iterable[tuple[str | Volume, str] | Volume | VolumeMount]
-        | None = None,
+        volumes: Volumes | None = None,
         name: str | None = None,
         materialize: bool = False,
         publish_as: Sequence[str] | None = None,
@@ -312,7 +311,8 @@ class Image:
         Parameters
         ----------
         volumes
-            Additional volume references, accepting the same forms as Sandbox.
+            Additional volume references, accepting the same forms as Sandbox:
+            a list of entries or a ``{mount_path: name_or_volume}`` mapping.
         name
             Optional retained source volume name for local volume files.
             Defaults to a stable name derived from the build recipe and file
@@ -360,6 +360,7 @@ class Image:
         Empty-dir mounts are recreated for each worker.
         """
         from chalkcompute._image_build import build_image_snapshot
+        from chalkcompute._volume import normalize_volume_refs
 
         if isinstance(publish_as, str):
             raise TypeError(
@@ -368,7 +369,7 @@ class Image:
         publish_names = [normalize_image_name(value) for value in publish_as or ()]
         materialize = materialize or bool(publish_names)
         if publish_names:
-            volumes = list(volumes) if volumes is not None else []
+            volumes = normalize_volume_refs(volumes)
             if volumes or self._volume_mounts or self._lazy_local_files:
                 raise ValueError(
                     "Published images cannot retain volume mounts. "
@@ -379,7 +380,7 @@ class Image:
                 "Image.build(name=...) requires local volume files to upload"
             )
         if self._built and (not materialize or self._materialized):
-            volumes = list(volumes) if volumes is not None else []
+            volumes = normalize_volume_refs(volumes)
             if not volumes:
                 image = self._from_built(
                     self._base_image,

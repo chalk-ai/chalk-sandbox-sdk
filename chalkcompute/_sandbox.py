@@ -113,6 +113,7 @@ from chalkcompute._volume import (
     cleanup_owned_volumes,
     normalize_volume_refs,
     referenced_volume_mount,
+    volume_ref,
 )
 
 _DEFAULT_READINESS_POLL_INTERVAL = 0.025
@@ -139,12 +140,11 @@ if TYPE_CHECKING:
     )
     from chalkcompute._remote_function_tracing import _RemoteFunctionTracingPolicy
     from chalkcompute._sandbox_fs import FileUpload, SandboxFileSystem
-    from chalkcompute._volume import Volume, VolumeMount
+    from chalkcompute._volume import Volume, VolumeMount, Volumes
 
     # Aliases defined before SandboxClient, which has a ``.list()`` method that
     # would otherwise shadow the builtin ``list`` in class-scope name resolution.
     _GrpcMetadata = list[tuple[str, str]]
-    _VolumeList = list[tuple[str | Volume, str] | Volume | VolumeMount]
     _SecretList = list[Secret]
 
 
@@ -874,7 +874,7 @@ class Sandbox:
         gpu: str | None = None,
         env: Mapping[str, str | Secret | OIDCTokenFile] | None = None,
         secrets: list[Secret] | None = None,
-        volumes: _VolumeList | None = None,
+        volumes: Volumes | None = None,
         port: int | None = None,
         entrypoint: list[str] | None = None,
         lifetime: str | None = None,
@@ -923,9 +923,10 @@ class Sandbox:
             Optional :class:`~chalkcompute.Secret` references to inject.
         volumes
             Optional ``Volume`` handles, ``VolumeMount`` specifications, or
-            ``(name_or_volume, mount_path)`` pairs to mount into the sandbox.
-            Volume handles preserve their selected ref or pinned version.
-            Each volume must already exist; :meth:`run` fails if one is missing.
+            ``(name_or_volume, mount_path)`` pairs to mount into the sandbox,
+            or a ``{mount_path: name_or_volume}`` mapping. Volume handles
+            preserve their selected ref or pinned version. Mounts are fixed
+            when the sandbox starts. Each volume must already exist; :meth:`run` fails if one is missing.
         port
             Optional published port.
         entrypoint
@@ -1310,10 +1311,31 @@ class Sandbox:
             ) from e
         return _pb_to_sandbox_info(resp.sandbox)
 
-    def mount_volume(self, name: str | Volume, mount_path: str) -> Sandbox:
+    def mount_volume(
+        self, name: str | Volume, mount_path: str | None = None
+    ) -> Sandbox:
         """Mount a named volume or volume handle into the sandbox.
 
-        Must be called before the sandbox is run. Returns ``self`` for chaining.
+        Mounts are fixed when the sandbox starts, so this must be called
+        before :meth:`run`. To give a running sandbox a volume, terminate it
+        and run a new sandbox with the volume (files outside mounted volumes
+        are lost), or copy the files in with ``sandbox.fs``. Returns ``self``
+        for chaining.
+
+        Parameters
+        ----------
+        name
+            Name or handle of the Chalk volume to mount. Handles keep their
+            fork or pinned version. The volume must exist when the sandbox
+            runs.
+        mount_path
+            Absolute path inside the sandbox. Defaults to
+            ``/volumes/<volume-name>``.
+
+        Raises
+        ------
+        SandboxError
+            If the sandbox is already running.
 
         Examples
         --------
@@ -1323,7 +1345,15 @@ class Sandbox:
         >>> with SandboxClient.from_env() as client:
         ...     client.run(sandbox)
         """
-        self._referenced_volumes.extend(normalize_volume_refs([(name, mount_path)]))
+        if self._id is not None:
+            raise SandboxError(
+                f"Sandbox {self._id} is already running, and a running sandbox "
+                "can't gain volume mounts. Mount the volume on a new sandbox "
+                "before calling .run(), or copy the files in with sandbox.fs."
+            )
+        self._referenced_volumes.extend(
+            normalize_volume_refs([volume_ref(name, mount_path)])
+        )
         return self
 
     def add_credentials(
@@ -2370,7 +2400,7 @@ class SandboxClient:
         gpu: str | None = None,
         env: Mapping[str, str | Secret] | None = None,
         secrets: _SecretList | None = None,
-        volumes: _VolumeList | None = None,
+        volumes: Volumes | None = None,
         port: int | None = None,
         entrypoint: _StrList | None = None,
         lifetime: str | None = None,
@@ -2416,8 +2446,9 @@ class SandboxClient:
             The mapping key sets the injected name.
         volumes
             Optional ``Volume`` handles, ``VolumeMount`` specifications, or
-            ``(name_or_volume, mount_path)`` pairs to mount into the sandbox.
-            Volume handles preserve their selected ref or pinned version.
+            ``(name_or_volume, mount_path)`` pairs to mount into the sandbox,
+            or a ``{mount_path: name_or_volume}`` mapping. Volume handles
+            preserve their selected ref or pinned version.
         entrypoint
             Optional command to run as the sandbox container's main process.
         network_policy

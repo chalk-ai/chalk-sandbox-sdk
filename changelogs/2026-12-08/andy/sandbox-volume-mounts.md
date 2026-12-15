@@ -1,0 +1,4 @@
+- Accept a `{mount_path: name_or_volume}` mapping for `volumes=` on sandboxes, containers, scaling groups, functions, classes, training functions, and `Image.build`
+- Default `Sandbox.mount_volume` and `Container.mount_volume` to `/volumes/<name>` when no mount path is given
+- Fix `Sandbox.mount_volume` and `Container.mount_volume` silently ignoring a volume added after the sandbox or container started; they now raise
+- Document mounting volumes into sandboxes, with a comparison to Modal, E2B, and Daytona and a proposed API for attaching volumes to running sandboxes

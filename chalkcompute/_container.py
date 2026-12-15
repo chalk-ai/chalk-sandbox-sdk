@@ -81,9 +81,11 @@ from chalkcompute._volume import (
     VolumeClient,
     VolumeMount,
     VolumeMountType,
+    Volumes,
     cleanup_owned_volumes,
     normalize_volume_refs,
     referenced_volume_mount,
+    volume_ref,
 )
 
 logger = logging.getLogger(__name__)
@@ -720,7 +722,7 @@ class Container:
         gpu: str | None = None,
         env: Mapping[str, str | Secret] | None = None,
         secrets: list[Secret] | None = None,
-        volumes: list[tuple[str | Volume, str] | Volume | VolumeMount] | None = None,
+        volumes: Volumes | None = None,
         port: int | None = None,
         entrypoint: list[str] | None = None,
         lifetime: str | None = None,
@@ -953,10 +955,13 @@ class Container:
 
     # -- Volume helpers --------------------------------------------------------
 
-    def mount_volume(self, name: str | Volume, mount_path: str) -> Container:
+    def mount_volume(
+        self, name: str | Volume, mount_path: str | None = None
+    ) -> Container:
         """Mount a named volume or volume handle into the container.
 
-        Must be called before :meth:`run`. Returns ``self`` for chaining.
+        Mounts are fixed when the container starts, so this must be called
+        before :meth:`run`. Returns ``self`` for chaining.
 
         Parameters
         ----------
@@ -965,11 +970,17 @@ class Container:
             their selected ref or pinned version.
         mount_path
             Absolute path inside the container where the volume is mounted.
+            Defaults to ``/volumes/<volume-name>``.
 
         Returns
         -------
         Container
             ``self``, to allow chaining.
+
+        Raises
+        ------
+        ContainerError
+            If the container is already running.
 
         Examples
         --------
@@ -980,9 +991,17 @@ class Container:
         ...     .run()
         ... )
         """
+        if self._container_id is not None:
+            raise ContainerError(
+                f"Container {self._container_id} is already running, and a running "
+                "container can't gain volume mounts. Call .stop() and mount the "
+                "volume before calling .run() again."
+            )
         # Referenced volume: its mount type is resolved from the backend at
         # run() time, not defaulted here.
-        self._referenced_volumes.extend(normalize_volume_refs([(name, mount_path)]))
+        self._referenced_volumes.extend(
+            normalize_volume_refs([volume_ref(name, mount_path)])
+        )
         return self
 
     # -- Lifecycle -------------------------------------------------------------

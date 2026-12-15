@@ -9,9 +9,9 @@ from typing import Any, Iterable
 from chalkcompute._connect import build_image
 from chalkcompute._image import Image
 from chalkcompute._volume import (
-    Volume,
     VolumeClient,
     VolumeMount,
+    Volumes,
     normalize_volume_refs,
     pinned_volume_mount,
 )
@@ -75,7 +75,7 @@ def default_source_volume_name(image: Image) -> str:
 def build_image_snapshot(
     image: Image,
     *,
-    volumes: Iterable[tuple[str | Volume, str] | Volume | VolumeMount] | None = None,
+    volumes: Volumes | None = None,
     name: str | None = None,
     materialize: bool = False,
     chalk_client: Any | None = None,
@@ -140,7 +140,7 @@ def build_image_snapshot(
 
 def normalize_image_volumes(
     image: Image | str | None,
-    volumes: Iterable[tuple[str | Volume, str] | Volume | VolumeMount] | None,
+    volumes: Volumes | None,
 ) -> tuple[Image | str | None, list[VolumeMount]]:
     """Separate image content mounts from the container build specification.
 
