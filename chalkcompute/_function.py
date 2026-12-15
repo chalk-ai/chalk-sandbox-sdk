@@ -729,7 +729,7 @@ def _generate_handler_shim(
                         for k, v in event.items()
                         if k not in _RESERVED_COLUMNS
                     }}
-                    n = _chalk_row_count(event)
+                    n = _chalk_row_count(event, context)
                     rows_by_caller.append([None] * n)
                     for ri in range(n):
                         work.append((
@@ -875,7 +875,7 @@ def _generate_handler_shim(
                 for k, v in event.items()
                 if k not in _RESERVED_COLUMNS
             }}
-            n = _chalk_row_count(event)
+            n = _chalk_row_count(event, context)
             if _is_sync_gen:
                 def _gen():
                     for i in range(n):

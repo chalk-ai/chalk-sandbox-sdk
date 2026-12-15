@@ -623,12 +623,12 @@ def _generate_class_handler_shim(
         _output_encoder = _chalk_encoder(_chalk_result_annotation(_target), dtype=_output_dtype)
 
 
-        def _decode_event(event):
+        def _decode_event(event, context):
             columns = {{
                 name: _input_decoders.get(name, _chalk_to_pylist)(column)
                 for name, column in event.items() if name not in _RESERVED_COLUMNS
             }}
-            return columns, _chalk_row_count(event)
+            return columns, _chalk_row_count(event, context)
 
 
         def _encoded(value):
@@ -652,7 +652,7 @@ def _generate_class_handler_shim(
                             row_metadata = (
                                 row_metadata.to_pylist() if row_metadata is not None else None
                             )
-                            columns, n = _decode_event(event)
+                            columns, n = _decode_event(event, context)
                             per_caller = []
                             for i in range(n):
                                 kwargs = {{k: v[i] for k, v in columns.items()}}
@@ -668,7 +668,7 @@ def _generate_class_handler_shim(
                     row_metadata = (
                         row_metadata.to_pylist() if row_metadata is not None else None
                     )
-                    columns, n = _decode_event(event)
+                    columns, n = _decode_event(event, context)
                     per_caller = []
                     for i in range(n):
                         kwargs = {{k: v[i] for k, v in columns.items()}}
@@ -688,7 +688,7 @@ def _generate_class_handler_shim(
 
             def handler(event, context):
                 row_metadata = event.get(_ROW_METADATA_COLUMN)
-                columns, n = _decode_event(event)
+                columns, n = _decode_event(event, context)
                 if _is_sync_gen:
                     def _gen():
                         for i in range(n):

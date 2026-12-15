@@ -745,7 +745,6 @@ class TestShimViaRemoteCallLib:
     @pytest.mark.parametrize("batched", [False, True], ids=["single", "coalesced"])
     @pytest.mark.parametrize("target", ["function", "method"])
     def test_columnless_request_invokes_once_per_row(self, batched, target):
-        from chalk_remote_call import input_transform
         from chalk_remote_call.servicer import (
             process_batches,
             process_batches_coalesced,
@@ -784,8 +783,16 @@ class TestShimViaRemoteCallLib:
                 for chunk in process_batches(request, handler, None, {})
             ]
 
-        if not hasattr(input_transform, "InputEvent"):
-            with pytest.raises(ValueError, match="runtime that preserves num_rows"):
+        probe = process_batches(
+            requests[0],
+            lambda event, context: [context.get("input_num_rows")],
+            None,
+            {},
+        )
+        if _decode_result_column(probe) == [[None]]:
+            with pytest.raises(
+                ValueError, match="runtime that supplies input_num_rows"
+            ):
                 dispatch()
             assert not calls
             return
