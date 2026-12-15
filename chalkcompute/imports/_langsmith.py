@@ -84,7 +84,55 @@ def _model_call(
     )
 
 
+def _validate_run_fields(run: dict[str, Any]) -> None:
+    # The import envelope uses concrete types. Application data inside its objects
+    # remains flexible, and null envelope fields are absent values.
+    fields = (
+        (
+            (
+                "id",
+                "trace_id",
+                "parent_run_id",
+                "name",
+                "run_type",
+                "start_time",
+                "end_time",
+                "status",
+                "dotted_order",
+            ),
+            (str,),
+            "a string",
+        ),
+        (("inputs", "outputs", "extra"), (dict,), "an object"),
+        (
+            (
+                "prompt_tokens",
+                "completion_tokens",
+                "total_tokens",
+                "prompt_cost",
+                "completion_cost",
+                "total_cost",
+            ),
+            (int, float),
+            "a number",
+        ),
+    )
+    for names, accepted, expected in fields:
+        for field in names:
+            item = run.get(field)
+            if item is not None and type(item) not in accepted:
+                raise ValueError(f"LangSmith {field} must be {expected} or null")
+
+    tags = run.get("tags")
+    if tags is not None and (
+        not isinstance(tags, list)
+        or any(tag is not None and not isinstance(tag, str) for tag in tags)
+    ):
+        raise ValueError("LangSmith tags must be a list of strings or nulls")
+
+
 def _normalize_run(run: dict[str, Any]) -> pb.RecordedSpan:
+    _validate_run_fields(run)
     span_id = string(run, "id")
     parent_id = string(run, "parent_run_id")
     name = string(run, "name")
@@ -159,9 +207,7 @@ def _normalize_run(run: dict[str, Any]) -> pb.RecordedSpan:
         input=span_input,
         output=span_output,
         metadata=json_object(metadata),
-        tags=[tag for tag in tags if isinstance(tag, str)]
-        if isinstance(tags, list)
-        else [],
+        tags=[tag or "" for tag in tags] if isinstance(tags, list) else [],
         source_kind=run_type,
     )
 

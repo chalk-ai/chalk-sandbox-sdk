@@ -412,6 +412,52 @@ def test_insert_rejects_bad_arguments_without_calling(
     assert not rpc.instances or not rpc.instances[0].calls
 
 
+@pytest.mark.parametrize(
+    ("field", "bad_value"),
+    [
+        ("parent_run_id", 42),
+        ("end_time", 42),
+        ("inputs", ["not an object"]),
+        ("outputs", "not an object"),
+        ("extra", True),
+        ("dotted_order", 42),
+        ("prompt_tokens", True),
+        ("total_cost", "0.01"),
+        ("tags", ["ok", 42]),
+    ],
+)
+def test_insert_rejects_malformed_langsmith_run_fields(
+    rpc: type[_FakeConnect], field: str, bad_value: Any
+) -> None:
+    run = {**REPLAY_LANGSMITH_RUN, field: bad_value}
+    rpc.outcomes.append(_ok())
+    with pytest.raises(ValueError, match=field):
+        imports.insert_trajectory_trace("s", [run], format="langsmith")
+    assert not rpc.instances
+
+
+@pytest.mark.parametrize(
+    ("fmt", "record", "field", "bad_value"),
+    [
+        ("braintrust", REPLAY_BRAINTRUST_ROW, "span_parents", "root"),
+        ("braintrust", REPLAY_BRAINTRUST_ROW, "span_parents", ["root", 1]),
+        ("langfuse", REPLAY_LANGFUSE_OBSERVATION, "parentObservationId", 1),
+        ("langfuse", REPLAY_LANGFUSE_OBSERVATION, "endTime", 1),
+    ],
+)
+def test_insert_rejects_malformed_vendor_parent_or_end(
+    rpc: type[_FakeConnect],
+    fmt: _trajectory.TrajectoryFormat,
+    record: dict[str, Any],
+    field: str,
+    bad_value: Any,
+) -> None:
+    rpc.outcomes.append(_ok())
+    with pytest.raises(ValueError, match=field):
+        imports.insert_trajectory_trace("s", [{**record, field: bad_value}], format=fmt)
+    assert not rpc.instances
+
+
 def test_insert_trajectory_trace_is_not_retried_by_the_retry_interceptor() -> None:
     """Catches UNAVAILABLE retries, which would insert spans twice after a lost response."""
     ctx = RequestContext(
