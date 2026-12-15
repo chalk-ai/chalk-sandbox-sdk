@@ -1495,6 +1495,41 @@ def test_api_rpc_call_omits_extra_headers_by_default() -> None:
     assert client.rpc_calls[0][2]["extra_headers"] is None
 
 
+@pytest.mark.parametrize("queue", [False, True])
+def test_warm_function_rebuilds_transport_with_destination_auth(
+    monkeypatch, queue
+) -> None:
+    monkeypatch.delenv("CHALK_FUNCTION_SNAPSHOT_ACTIVATION_ID", raising=False)
+    monkeypatch.setenv("CHALK_REMOTE_AUTH_EXCHANGE_TOKEN", "capture-exchange")
+
+    def service_auth():
+        import os
+
+        return ServiceAuthContext(
+            auth_endpoint="https://api.chalk.test",
+            exchange_token=os.environ["CHALK_REMOTE_AUTH_EXCHANGE_TOKEN"],
+            environment_id="env-1",
+            requested_permissions=(2, 3, 11),
+            grpc_engine=None,
+        )
+
+    monkeypatch.setattr(
+        "chalkcompute._function.service_auth_context_from_env", service_auth
+    )
+    function = _remote_function()
+    source = function._ensure_remote_call_client(queue=queue)
+    assert source.kwargs["exchange_token"] == "capture-exchange"
+
+    monkeypatch.setenv("CHALK_REMOTE_AUTH_EXCHANGE_TOKEN", "destination-exchange")
+    monkeypatch.setenv("CHALK_FUNCTION_SNAPSHOT_ACTIVATION_ID", "destination")
+    destination = function._using_remote_call_client(
+        queue=queue, call=lambda client: client
+    )
+    assert source.closed
+    assert destination.kwargs["exchange_token"] == "destination-exchange"
+    assert destination is function._ensure_remote_call_client(queue=queue)
+
+
 def test_direct_call_rebuilds_client_after_identity_token_rotation(
     monkeypatch,
 ) -> None:

@@ -87,6 +87,7 @@ from chalkcompute._concurrency import ConcurrencyPolicy
 from chalkcompute._connect import (
     ConnectClient,
     ConnectError,
+    function_snapshot_activation_id,
     grpc_target_from_url,
     rpc_address_from_target,
     service_auth_context_from_env,
@@ -3382,7 +3383,7 @@ class RemoteFunction:
         # This scope lives in the RPC worker, so a Python deadline does not
         # release a lease while the uncancelled native RPC is still running.
         cache = self._transport_cache(queue=queue)
-        with cache.borrow(key=self._remote_call_identity_token()) as client:
+        with cache.borrow(key=self._remote_call_cache_key()) as client:
             try:
                 return call(client)
             except Exception as exc:
@@ -3538,16 +3539,15 @@ class RemoteFunction:
             metadata.append((_REQUEST_TIMESTAMP_HEADER, self._knowledge_cutoff))
         return metadata
 
-    def _remote_call_identity_token(self) -> str | None:
+    def _remote_call_cache_key(self) -> tuple[str | None, str | None]:
+        activation_id = function_snapshot_activation_id()
         if getattr(self._client, "_uses_web_identity_token", lambda: False)() is True:
             self._client._ensure_auth()
-            return self._client._access_token
-        return None
+            return activation_id, self._client._access_token
+        return activation_id, None
 
     def _ensure_remote_call_client(self, *, queue: bool = False) -> Any:
-        return self._transport_cache(queue=queue).get(
-            key=self._remote_call_identity_token()
-        )
+        return self._transport_cache(queue=queue).get(key=self._remote_call_cache_key())
 
     def _create_remote_call_transport(self, *, queue: bool) -> Any:
         from chalkcompute._remote_call_client import RemoteCallClientUnavailable

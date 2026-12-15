@@ -1179,6 +1179,62 @@ class TestConnectClientTracing:
 
 
 class TestConnectClientServiceAuth:
+    def test_warm_client_exchanges_destination_token_after_activation(
+        self, monkeypatch
+    ):
+        monkeypatch.delenv("CHALK_FUNCTION_SNAPSHOT_ACTIVATION_ID", raising=False)
+        monkeypatch.setenv("CHALK_REMOTE_AUTH_EXCHANGE_TOKEN", "capture-exchange")
+
+        def service_auth():
+            import os
+
+            return ServiceAuthContext(
+                auth_endpoint="https://api.chalk.test",
+                exchange_token=os.environ["CHALK_REMOTE_AUTH_EXCHANGE_TOKEN"],
+                environment_id="env-1",
+                requested_permissions=(2, 3, 11),
+                grpc_engine=None,
+            )
+
+        monkeypatch.setattr(
+            "chalkcompute._connect.resolve_service_auth_context", service_auth
+        )
+        posted: dict[str, Any] = {}
+        _install_auth_client(monkeypatch, {"accessToken": "capture-bearer"}, posted)
+
+        class Stub:
+            closed = False
+
+            def __init__(self, *_args, **_kwargs):
+                pass
+
+            def close(self):
+                self.closed = True
+
+        client = ConnectClient()
+        old_stub = client.stub(Stub)
+        assert ("authorization", "Bearer capture-bearer") in client._rpc_metadata()
+
+        monkeypatch.setenv("CHALK_REMOTE_AUTH_EXCHANGE_TOKEN", "destination-exchange")
+        monkeypatch.setenv("CHALK_FUNCTION_SNAPSHOT_ACTIVATION_ID", "destination")
+        _install_auth_client(monkeypatch, {"accessToken": "destination-bearer"}, posted)
+        new_stub = client.stub(Stub)
+        assert old_stub.closed
+        assert new_stub is client.stub(Stub)
+        assert ("authorization", "Bearer destination-bearer") in client._rpc_metadata()
+        assert (
+            posted["call_kwargs"]["headers"]["Authorization"]
+            == "Bearer destination-exchange"
+        )
+
+    def test_activation_keeps_explicit_client_credentials(self, monkeypatch):
+        monkeypatch.delenv("CHALK_FUNCTION_SNAPSHOT_ACTIVATION_ID", raising=False)
+        client = ConnectClient(chalk_client=object())
+        client._access_token = "explicit-bearer"
+
+        monkeypatch.setenv("CHALK_FUNCTION_SNAPSHOT_ACTIVATION_ID", "destination")
+        assert ("authorization", "Bearer explicit-bearer") in client._rpc_metadata()
+
     def test_uses_exchange_token_without_client_id(self, monkeypatch):
         monkeypatch.setattr(
             "chalkcompute._connect.resolve_service_auth_context",

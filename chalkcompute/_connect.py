@@ -139,6 +139,11 @@ def service_auth_context_from_env() -> ServiceAuthContext | None:
         return None
 
 
+def function_snapshot_activation_id() -> str | None:
+    """Return the host-published generation of this function's ambient auth."""
+    return os.environ.get("CHALK_FUNCTION_SNAPSHOT_ACTIVATION_ID") or None
+
+
 def chalk_client_from_env(
     *,
     api_server: str | None = None,
@@ -212,8 +217,25 @@ class ConnectClient:
         self._web_identity_token_file: str | None = None
         self._web_identity_cached_at: float | None = None
         self._web_identity_cache_ttl_seconds = _WEB_IDENTITY_MAX_CACHE_TTL_SECONDS
+        self._auth_activation_id = function_snapshot_activation_id()
 
     def _ensure_auth(self) -> None:
+        activation_id = function_snapshot_activation_id()
+        if self._chalk_client is None and self._auth_activation_id != activation_id:
+            self.close()
+            self._api_server = None
+            self._access_token = None
+            self._env_id = None
+            self._headers = None
+            self._grpc_engines = {}
+            self._environment_id_to_name = {}
+            self._environment_id_to_authority = {}
+            self._service_prefixes = {}
+            self._primary_environment = None
+            self._web_identity_token_file = None
+            self._web_identity_cached_at = None
+            self._auth_activation_id = activation_id
+
         identity_token_file = web_identity_token_file_from_env()
         if identity_token_file is not None:
             if (
