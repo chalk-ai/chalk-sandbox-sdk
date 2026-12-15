@@ -292,6 +292,53 @@ def test_redeploy_preserves_callable_and_desired_spec(
     assert fn._bind_call_arguments((), {}) == (41,)
 
 
+def test_function_startup_snapshot_requires_explicit_opt_in(monkeypatch):
+    def add(x: int) -> int:
+        return x
+
+    client = Client([complete() for _ in range(4)])
+    client._env_id = None
+    monkeypatch.setattr(function_module, "ConnectClient", lambda **kwargs: client)
+    monkeypatch.setattr(RemoteFunction, "_start_background_deploy", lambda _: None)
+    monkeypatch.setattr(
+        RemoteFunction, "_build_deploy_image", lambda _: Image("python:3.11")
+    )
+
+    tags = {"team": "inference"}
+    function_module.function(add, tags=tags).deploy()
+    function_module.function(add, tags=tags, snap=False).deploy()
+    opted_in = function_module.function(tags=tags, snap=True)(add)
+    opted_in.deploy()
+    opted_in.with_options().deploy()
+
+    default, disabled, enabled, redeployed = (
+        request.spec.version_spec for request in client.requests
+    )
+    assert default == disabled
+    assert enabled == redeployed
+    assert dict(default.spec.container_spec.tags) == {"team": "inference"}
+    assert dict(enabled.spec.container_spec.tags) == {
+        "team": "inference",
+        "chalk.ai/tag-function-startup-snapshot-request": "true",
+    }
+    assert tags == {"team": "inference"}
+    del enabled.spec.container_spec.tags[
+        "chalk.ai/tag-function-startup-snapshot-request"
+    ]
+    assert enabled == default
+
+
+def test_function_rejects_snapshot_intent_in_user_tags():
+    def add(x: int) -> int:
+        return x
+
+    with pytest.raises(ValueError, match="Use snap=True"):
+        function_module.function(
+            add,
+            tags={"chalk.ai/tag-function-startup-snapshot-request": "true"},
+        )
+
+
 @pytest.mark.parametrize(
     "target", [None, ExecutionBackend.ENVIRONMENT, ExecutionBackend.SERVERLESS]
 )

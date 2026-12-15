@@ -164,6 +164,9 @@ _RemoteCallResult = TypeVar("_RemoteCallResult")
 KnowledgeCutoff = str | _dt.datetime
 
 _REMOTE_ENV_VAR = "CHALK_REMOTE_FUNCTION"
+_FUNCTION_STARTUP_SNAPSHOT_REQUEST_TAG = (
+    "chalk.ai/tag-function-startup-snapshot-request"
+)
 _FNQ_STREAMS_SUPPORTED_ENV_VAR = "CHALK_FNQ_STREAMS_SUPPORTED"
 _FNQ_CANCELLATION_SUPPORTED_ENV_VAR = "CHALK_FNQ_CANCELLATION_SUPPORTED"
 _REQUEST_TIMESTAMP_HEADER = "x-chalk-request-timestamp"
@@ -2339,6 +2342,7 @@ class RemoteFunction:
         secrets: list[_Secret] | None = None,
         volumes: list[tuple[str | Volume, str] | Volume | VolumeMount] | None = None,
         tags: dict[str, str] | None = None,
+        snap: bool = False,
         chalk_identity: bool | ChalkIdentity = False,
         authenticated: bool = False,
         readiness_probe: _ReadinessProbe | None = None,
@@ -2457,6 +2461,14 @@ class RemoteFunction:
         # uploaded volumes.
         self._volumes: list[VolumeMount] = []
         self._tags = dict(tags or {})
+        if _FUNCTION_STARTUP_SNAPSHOT_REQUEST_TAG in self._tags:
+            raise ValueError(
+                f"Tag {_FUNCTION_STARTUP_SNAPSHOT_REQUEST_TAG!r} is reserved. "
+                "Use snap=True to enable function startup snapshots."
+            )
+        if not isinstance(snap, bool):
+            raise TypeError("snap must be a bool")
+        self._snap = snap
         self._chalk_identity = chalk_identity
         self._authenticated = authenticated
         if readiness_probe is not None:
@@ -2706,6 +2718,7 @@ class RemoteFunction:
         f._referenced_volumes = []
         f._volumes = []
         f._tags = {}
+        f._snap = False
         f._chalk_identity = False
         f._authenticated = False
         f._readiness_probe = None
@@ -3089,6 +3102,9 @@ class RemoteFunction:
             ]
 
             resolved_secrets, local_secrets = prepare_lazy_secrets(self._secrets)
+            tags = self._tags
+            if self._snap:
+                tags = {**tags, _FUNCTION_STARTUP_SNAPSHOT_REQUEST_TAG: "true"}
 
             container_spec = ContainerSpec(
                 name=sg_name,
@@ -3114,7 +3130,7 @@ class RemoteFunction:
                     else None
                 ),
                 authentication="AUTHENTICATED" if self._authenticated else None,
-                tags=self._tags,
+                tags=tags,
                 chalk_identity=self._chalk_identity,
             ).to_proto()
             spec = sg_pb.ScalingGroupSpec(
@@ -4312,6 +4328,7 @@ def function(
     secrets: list[_Secret] | None = None,
     volumes: list[tuple[str | Volume, str] | Volume | VolumeMount] | None = None,
     tags: dict[str, str] | None = None,
+    snap: bool = False,
     chalk_identity: bool | ChalkIdentity = False,
     authenticated: bool = False,
     readiness_probe: _ReadinessProbe | None = None,
@@ -4354,6 +4371,7 @@ def function(
     secrets: list[_Secret] | None = None,
     volumes: list[tuple[str | Volume, str] | Volume | VolumeMount] | None = None,
     tags: dict[str, str] | None = None,
+    snap: bool = False,
     chalk_identity: bool | ChalkIdentity = False,
     authenticated: bool = False,
     readiness_probe: _ReadinessProbe | None = None,
@@ -4397,6 +4415,7 @@ def function(
     secrets: list[_Secret] | None = None,
     volumes: list[tuple[str | Volume, str] | Volume | VolumeMount] | None = None,
     tags: dict[str, str] | None = None,
+    snap: bool = False,
     chalk_identity: bool | ChalkIdentity = False,
     authenticated: bool = False,
     readiness_probe: _ReadinessProbe | None = None,
@@ -4493,6 +4512,9 @@ def function(
         List of ``Volume`` handles, ``VolumeMount`` specifications, or
         ``(name_or_volume, mount_path)`` tuples for persistent storage.
         Volume handles preserve their selected ref or pinned version.
+    snap
+        Enable startup snapshots for a supported HOST function. Later replicas of
+        the same revision can start from its warm snapshot. Defaults to False.
     min_replicas
         Minimum number of replicas. Defaults to 1 for ordinary functions.
         Eval deployments default to 0 when both bounds are omitted and no GPU
@@ -4613,6 +4635,7 @@ def function(
             secrets=secrets,
             volumes=volumes,
             tags=tags,
+            snap=snap,
             chalk_identity=chalk_identity,
             authenticated=authenticated,
             readiness_probe=readiness_probe,
