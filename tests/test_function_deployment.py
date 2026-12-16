@@ -306,8 +306,8 @@ def test_function_startup_snapshot_requires_explicit_opt_in(monkeypatch):
 
     tags = {"team": "inference"}
     function_module.function(add, tags=tags).deploy()
-    function_module.function(add, tags=tags, snap=False).deploy()
-    opted_in = function_module.function(tags=tags, snap=True)(add)
+    function_module.function(add, tags=tags, enable_snapshots=False).deploy()
+    opted_in = function_module.function(tags=tags, enable_snapshots=True)(add)
     opted_in.deploy()
     opted_in.with_options().deploy()
 
@@ -332,7 +332,7 @@ def test_function_rejects_snapshot_intent_in_user_tags():
     def add(x: int) -> int:
         return x
 
-    with pytest.raises(ValueError, match="Use snap=True"):
+    with pytest.raises(ValueError, match="Use enable_snapshots=True"):
         function_module.function(
             add,
             tags={"chalk.ai/tag-function-startup-snapshot-request": "true"},

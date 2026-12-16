@@ -2342,7 +2342,7 @@ class RemoteFunction:
         secrets: list[_Secret] | None = None,
         volumes: list[tuple[str | Volume, str] | Volume | VolumeMount] | None = None,
         tags: dict[str, str] | None = None,
-        snap: bool = False,
+        enable_snapshots: bool = False,
         chalk_identity: bool | ChalkIdentity = False,
         authenticated: bool = False,
         readiness_probe: _ReadinessProbe | None = None,
@@ -2464,11 +2464,11 @@ class RemoteFunction:
         if _FUNCTION_STARTUP_SNAPSHOT_REQUEST_TAG in self._tags:
             raise ValueError(
                 f"Tag {_FUNCTION_STARTUP_SNAPSHOT_REQUEST_TAG!r} is reserved. "
-                "Use snap=True to enable function startup snapshots."
+                "Use enable_snapshots=True to enable function startup snapshots."
             )
-        if not isinstance(snap, bool):
-            raise TypeError("snap must be a bool")
-        self._snap = snap
+        if not isinstance(enable_snapshots, bool):
+            raise TypeError("enable_snapshots must be a bool")
+        self._enable_snapshots = enable_snapshots
         self._chalk_identity = chalk_identity
         self._authenticated = authenticated
         if readiness_probe is not None:
@@ -2718,7 +2718,7 @@ class RemoteFunction:
         f._referenced_volumes = []
         f._volumes = []
         f._tags = {}
-        f._snap = False
+        f._enable_snapshots = False
         f._chalk_identity = False
         f._authenticated = False
         f._readiness_probe = None
@@ -3103,7 +3103,7 @@ class RemoteFunction:
 
             resolved_secrets, local_secrets = prepare_lazy_secrets(self._secrets)
             tags = self._tags
-            if self._snap:
+            if self._enable_snapshots:
                 tags = {**tags, _FUNCTION_STARTUP_SNAPSHOT_REQUEST_TAG: "true"}
 
             container_spec = ContainerSpec(
@@ -4328,7 +4328,7 @@ def function(
     secrets: list[_Secret] | None = None,
     volumes: list[tuple[str | Volume, str] | Volume | VolumeMount] | None = None,
     tags: dict[str, str] | None = None,
-    snap: bool = False,
+    enable_snapshots: bool = False,
     chalk_identity: bool | ChalkIdentity = False,
     authenticated: bool = False,
     readiness_probe: _ReadinessProbe | None = None,
@@ -4371,7 +4371,7 @@ def function(
     secrets: list[_Secret] | None = None,
     volumes: list[tuple[str | Volume, str] | Volume | VolumeMount] | None = None,
     tags: dict[str, str] | None = None,
-    snap: bool = False,
+    enable_snapshots: bool = False,
     chalk_identity: bool | ChalkIdentity = False,
     authenticated: bool = False,
     readiness_probe: _ReadinessProbe | None = None,
@@ -4415,7 +4415,7 @@ def function(
     secrets: list[_Secret] | None = None,
     volumes: list[tuple[str | Volume, str] | Volume | VolumeMount] | None = None,
     tags: dict[str, str] | None = None,
-    snap: bool = False,
+    enable_snapshots: bool = False,
     chalk_identity: bool | ChalkIdentity = False,
     authenticated: bool = False,
     readiness_probe: _ReadinessProbe | None = None,
@@ -4512,7 +4512,7 @@ def function(
         List of ``Volume`` handles, ``VolumeMount`` specifications, or
         ``(name_or_volume, mount_path)`` tuples for persistent storage.
         Volume handles preserve their selected ref or pinned version.
-    snap
+    enable_snapshots
         Enable startup snapshots for a supported HOST function. Later replicas of
         the same revision can start from its warm snapshot. Defaults to False.
     min_replicas
@@ -4635,7 +4635,7 @@ def function(
             secrets=secrets,
             volumes=volumes,
             tags=tags,
-            snap=snap,
+            enable_snapshots=enable_snapshots,
             chalk_identity=chalk_identity,
             authenticated=authenticated,
             readiness_probe=readiness_probe,
