@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import enum
 import functools
+import multiprocessing
 import os
 import sys
 import threading
@@ -46,10 +47,39 @@ def _chalk_workflows() -> Any:
     try:
         import chalk.workflows
     except ImportError as exc:
+        if os.environ.get(_REMOTE_ENV_VAR):
+            return _NoChalkpy
         raise WorkflowError(
             "@workflow and @task require chalkpy; install 'chalkcompute[workflows]'"
         ) from exc
     return chalk.workflows
+
+
+class _NoChalkpy:
+    """Stands in for ``chalk.workflows`` in function containers without chalkpy.
+
+    A file can define functions next to workflows. The function's container
+    must still import it, and can start the workflow with ``.defer()``.
+    """
+
+    class _Definition:
+        def __init__(self, fn: Any) -> None:
+            self.fn = fn
+            self.name = fn.__name__
+
+        def __call__(self, *args: Any, **kwargs: Any) -> Any:
+            raise WorkflowError(
+                f"Calling {self.name!r} here requires chalkpy; add "
+                + "'chalkcompute[workflows]' to the function's image"
+            )
+
+    @staticmethod
+    def workflow(fn: Callable[..., Any]) -> Any:
+        return _NoChalkpy._Definition(fn)
+
+    @staticmethod
+    def task(**_: Any) -> Any:
+        return _NoChalkpy._Definition
 
 
 @dataclass(frozen=True)
@@ -79,6 +109,7 @@ class _DeployState(enum.Enum):
 # Workflows to deploy at exit unless they leave PENDING first. Keyed by name, so
 # a redefined workflow replaces the earlier one.
 _exit_workflows: dict[str, Workflow[Any, Any]] = {}
+_main_pid = os.getpid()
 _task_resources: weakref.WeakKeyDictionary[TaskDefinition[Any, Any], Resources] = (
     weakref.WeakKeyDictionary()
 )
@@ -296,7 +327,11 @@ def _deploy_pending_workflows() -> None:
     """
     if getattr(sys, "last_value", None) is not None:
         # The script crashed, maybe before defining every task. Deploying what
-        # exists could replace a working version with a broken one.
+        # exists could replace a working version with a broken one. Python
+        # doesn't record a sys.exit() the same way, so that still deploys.
+        return
+    if os.getpid() != _main_pid or multiprocessing.parent_process() is not None:
+        # Forked and spawned children also end here; the parent deploys.
         return
     for workflow in list(_exit_workflows.values()):
         if workflow._state is not _DeployState.PENDING:

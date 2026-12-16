@@ -148,6 +148,7 @@ def test_tasks_are_grouped_by_spec(server):
         ({"cpu": "0"}, ValueError),
         ({"cpu": True}, ValueError),
         ({"memory": 2}, TypeError),
+        ({"memory": "512m"}, ValueError),
         ({"gpu": 1}, TypeError),
         ({"image": "python:3.11"}, TypeError),
     ],
@@ -244,20 +245,65 @@ def test_loose_script_ships_the_file(server, tmp_path, monkeypatch):
     assert shipped[-1] == {"/app/loose_nightly.py": str(script)}
 
 
-def test_script_moves_aside_for_image_files_in_app(server, tmp_path, monkeypatch):
-    (tmp_path / "helpers.py").write_text("")
-    (tmp_path / "script_with_helpers.py").write_text(
-        "import chalkcompute as cc\n"
-        "image = cc.Image.debian_slim().add_local_python_source('helpers')\n"
-        + _WORKFLOW_SOURCE.replace("@cc.workflow", "@cc.workflow(image=image)")
+def test_workflow_in_a_package_init_ships_the_package(server, tmp_path, monkeypatch):
+    package = tmp_path / "wfinitpkg"
+    package.mkdir()
+    (package / "__init__.py").write_text(_WORKFLOW_SOURCE)
+    (package / "helpers.py").write_text("")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    shipped = _shipped_files(monkeypatch)
+
+    importlib.import_module("wfinitpkg").nightly.deploy()
+
+    assert set(shipped[-1]) == {
+        "/app/wfinitpkg/__init__.py",
+        "/app/wfinitpkg/helpers.py",
+    }
+
+
+@pytest.mark.parametrize("import_line", ["import {0}", "from {0} import fetch"])
+def test_script_importing_tasks_needs_them_in_the_image(
+    server, tmp_path, monkeypatch, import_line
+):
+    sibling = f"sibling_tasks_{len(import_line)}"
+    (tmp_path / f"{sibling}.py").write_text(
+        "import chalkcompute as cc\n@cc.task\ndef fetch() -> None: ...\n"
+    )
+    for name, image in [
+        ("bare", "cc.Image.debian_slim()"),
+        ("ships", f"cc.Image.debian_slim().add_local_python_source({sibling!r})"),
+    ]:
+        (tmp_path / f"{name}_{sibling}.py").write_text(
+            f"{import_line.format(sibling)}\n"
+            + _WORKFLOW_SOURCE.replace("@cc.workflow", f"@cc.workflow(image={image})")
+        )
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    with pytest.raises(cc.WorkflowError, match="add_local_python_source"):
+        importlib.import_module(f"bare_{sibling}").nightly.deploy()
+    assert server.ensures == []
+
+    WORKFLOW_REGISTRY.clear()
+    importlib.import_module(f"ships_{sibling}").nightly.deploy()
+    request = server.ensures[0]
+    # The image's files take /app, so the script moves aside.
+    assert [mount.mount_path for mount in request.groups[0].sources] == ["/app"]
+    assert [mount.mount_path for mount in request.sources] == ["/__chalk_source"]
+
+
+def test_trailing_slash_mount_still_moves_the_script(server, tmp_path, monkeypatch):
+    (tmp_path / "files").mkdir()
+    (tmp_path / "files" / "data.txt").write_text("hello")
+    files = str(tmp_path / "files")
+    image = f"cc.Image.debian_slim().add_local_dir({files!r}, '/app/')"
+    (tmp_path / "slash_script.py").write_text(
+        _WORKFLOW_SOURCE.replace("@cc.workflow", f"@cc.workflow(image={image})")
     )
     monkeypatch.syspath_prepend(str(tmp_path))
 
-    importlib.import_module("script_with_helpers").nightly.deploy()
+    importlib.import_module("slash_script").nightly.deploy()
 
-    request = server.ensures[0]
-    assert [mount.mount_path for mount in request.groups[0].sources] == ["/app"]
-    assert [mount.mount_path for mount in request.sources] == ["/__chalk_source"]
+    assert [m.mount_path for m in server.ensures[0].sources] == ["/__chalk_source"]
 
 
 def test_missing_inputs_uploads_the_listed_trees_and_repeats(
@@ -441,6 +487,25 @@ def test_containers_never_deploy(server, monkeypatch, variable):
     assert "nightly" in WORKFLOW_REGISTRY
 
 
+def test_function_container_without_chalkpy_can_start_workflows(server, monkeypatch):
+    monkeypatch.setenv("CHALK_REMOTE_FUNCTION", "1")
+    monkeypatch.setitem(sys.modules, "chalk.workflows", None)
+
+    @cc.task(retries=1)
+    def fetch() -> None: ...
+
+    workflow = _define()
+    workflow.defer()
+    assert server.starts[0].workflow_name == "nightly"
+    with pytest.raises(cc.WorkflowError, match="requires chalkpy"):
+        workflow()
+
+
+def test_old_run_workflow_points_to_run(server):
+    with pytest.raises(TypeError, match=r"nightly\.run"):
+        cc.run_workflow(_define())
+
+
 _SCRIPT = """
 import os
 import chalkcompute as cc
@@ -471,6 +536,17 @@ async def nightly() -> None: ...
 """
 
 
+_CHILDREN = """
+import multiprocessing
+if __name__ == "__main__":
+    for method in ("fork", "spawn"):
+        child = multiprocessing.get_context(method).Process(target=int)
+        child.start()
+        child.join()
+        assert child.exitcode == 0
+"""
+
+
 @pytest.mark.parametrize(
     ("ending", "env", "calls", "exit_code", "stderr"),
     [
@@ -478,10 +554,12 @@ async def nightly() -> None: ...
         ("", {"FAIL": "1"}, 1, 1, "Deployment of workflow 'nightly' failed"),
         ("nightly.deploy()", {}, 1, 0, ""),
         ("", {"CHALK_WORKFLOW_WORKER": "1"}, 0, 0, ""),
+        # Only the parent deploys.
+        (_CHILDREN, {}, 1, 0, ""),
         # A crash can leave tasks undefined, so nothing is deployed.
         ("raise RuntimeError('crashed')", {}, 0, 1, "crashed"),
     ],
-    ids=["defines", "fails", "deployed", "worker", "crashes"],
+    ids=["defines", "fails", "deployed", "worker", "children", "crashes"],
 )
 def test_deploy_at_exit(tmp_path, ending, env, calls, exit_code, stderr):
     script = tmp_path / "pipeline.py"

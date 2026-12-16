@@ -6,6 +6,7 @@ import inspect
 import os
 import posixpath
 import re
+import sys
 import time
 import uuid
 from collections.abc import Callable, Sequence
@@ -57,7 +58,8 @@ def _parse_quantity(name: str, value: object) -> Decimal:
     match = None
     if isinstance(value, (str, int, float)) and not isinstance(value, bool):
         match = _QUANTITY_RE.fullmatch(str(value).strip())
-    if match is None:
+    # "512m" of memory is half a byte; whoever wrote it meant "512Mi".
+    if match is None or (name == "memory" and match[2] == "m"):
         example = "'2' or '500m'" if name == "cpu" else "'2Gi' or '512Mi'"
         raise ValueError(f"{name} must be a quantity such as {example}, got {value!r}")
     number, suffix = match.groups()
@@ -146,6 +148,49 @@ def _duration(value: timedelta | None) -> Duration | None:
     return None if value is None else Duration.from_timedelta(value)
 
 
+def _package_dir(fn: Callable[..., Any]) -> str | None:
+    """Directory of the top-level package ``fn`` is in, or None in a loose script."""
+    module_name = _deploy_module_name(fn)
+    if "." not in module_name and hasattr(sys.modules.get(module_name), "__path__"):
+        # Defined in a top-level package's own __init__.py.
+        return os.path.dirname(os.path.abspath(inspect.getfile(inspect.unwrap(fn))))
+    return _package_dir_for_module(module_name)
+
+
+def _check_script_imports(
+    fn: Callable[..., Any],
+    name: str,
+    tasks: Sequence[TaskDefinition[Any, Any]],
+    images: Sequence[Image],
+) -> None:
+    """Raise when a loose script imports a task from a file that won't ship.
+
+    Only the script itself ships, so every worker would fail on the import.
+    """
+    script = os.path.abspath(inspect.getfile(inspect.unwrap(fn)))
+    directory = os.path.dirname(script)
+    imported = {id(value) for value in inspect.unwrap(fn).__globals__.values()}
+    for task in tasks:
+        module_name = task.fn.__module__
+        path = os.path.abspath(task.filename)
+        if (
+            path == script
+            or not path.startswith(directory + os.sep)
+            or "site-packages" in path.split(os.sep)
+            or not {id(task), id(sys.modules.get(module_name))} & imported
+        ):
+            continue
+        top_level = module_name.split(".")[0]
+        if all(top_level in image._app_module_names() for image in images):
+            continue
+        raise WorkflowError(
+            f"Workflow {name!r} uses task {task.name!r} from {path}, but only "
+            + f"{script} is deployed, so workers couldn't import it. Move both into "
+            + f"a package, or add .add_local_python_source({top_level!r}) to the "
+            + "image= of the workflow and of every task that sets one."
+        )
+
+
 def _workflow_source(
     fn: Callable[..., Any], name: str, occupied: Sequence[str]
 ) -> Image:
@@ -155,7 +200,7 @@ def _workflow_source(
     sibling modules work. A loose script ships as a single file.
     """
     module_name = _deploy_module_name(fn)
-    package_dir = _package_dir_for_module(module_name)
+    package_dir = _package_dir(fn)
     source_file = inspect.getfile(inspect.unwrap(fn))
     if not os.path.isfile(source_file):
         raise WorkflowError(
@@ -189,6 +234,14 @@ def prepare_workflow_deployment(
 ) -> WorkflowDeployment:
     """Build the request that deploys ``definition`` with ``tasks``."""
     resources = resources.inherit(Resources(image=Image.debian_slim()))
+    if _package_dir(definition.fn) is None:
+        specs = [resources] + [spec.inherit(resources) for _, spec in tasks]
+        _check_script_imports(
+            definition.fn,
+            definition.name,
+            [task for task, _ in tasks],
+            [spec.image for spec in specs if spec.image is not None],
+        )
     prepared_by_digest: dict[str, PreparedFiles] = {}
     # Tasks usually share Image objects; hash each one's local files once.
     image_sources: dict[int, list[function_pb.FunctionSourceMount]] = {}
@@ -241,7 +294,11 @@ def prepare_workflow_deployment(
         if group.kind == kinds.TASK:
             group.task_names.append(task.name)
 
-    occupied = [mount.mount_path for group in groups for mount in group.sources]
+    occupied = [
+        posixpath.normpath(mount.mount_path)
+        for group in groups
+        for mount in group.sources
+    ]
     sources, prepared = _source_trees(
         _workflow_source(definition.fn, definition.name, occupied)
     )
