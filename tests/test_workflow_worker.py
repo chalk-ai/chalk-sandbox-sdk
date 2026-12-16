@@ -4,10 +4,12 @@ import sys
 import textwrap
 from pathlib import Path
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 
 import chalkcompute as cc
+import chalkcompute._scaling_group as scaling_group_mod
 import chalkcompute._workflow_worker as workflow_worker_mod
 from chalkcompute._gen.chalk.scalinggroup.v1 import service_pb as sg_pb
 from chalkcompute._scaling_group import (
@@ -58,6 +60,7 @@ def test_scaling_group_sends_task_queue_trigger() -> None:
         == sg_pb.TaskQueueScalingTrigger(task_queue="chalkcompute-workflows.wf-demo")
     )
     assert request.spec.scaling_spec.min_replicas == 0
+    assert not request.spec.scaling_spec.has_field("termination_grace_period_seconds")
 
 
 def test_scaling_group_omits_trigger_by_default() -> None:
@@ -67,7 +70,9 @@ def test_scaling_group_omits_trigger_by_default() -> None:
 
     group.deploy()
 
-    assert client.calls[0][1].spec.scaling_spec.task_queue_trigger is None
+    scaling = client.calls[0][1].spec.scaling_spec
+    assert scaling.task_queue_trigger is None
+    assert not scaling.has_field("termination_grace_period_seconds")
 
 
 @pytest.mark.parametrize(
@@ -158,26 +163,51 @@ def test_deploy_workflow_worker_builds_a_task_queue_triggered_group(
 ) -> None:
     source = tmp_path / "nightly_scoring.py"
     source.write_text(_SCRIPT)
-    _RecordingScalingGroup.instances.clear()
-    monkeypatch.setattr(workflow_worker_mod, "ScalingGroup", _RecordingScalingGroup)
-
-    worker = deploy_workflow_worker(str(source), max_replicas=3)
+    client = _ScalingLifecycleClient()
+    monkeypatch.setattr(scaling_group_mod, "ConnectClient", lambda **kwargs: client)
+    build_image = MagicMock(return_value="workers:built")
+    monkeypatch.setattr(scaling_group_mod, "build_image", build_image)
+    volume_client = MagicMock(spec=scaling_group_mod.VolumeClient)
+    volume_client.upload_lazy_files.return_value = []
+    monkeypatch.setattr(
+        scaling_group_mod.VolumeClient, "from_connect", lambda _: volume_client
+    )
+    grace_env = "CHALK_WORKFLOW_WORKER_GRACEFUL_SHUTDOWN_SECONDS"
+    env = {"EXTRA": "value", grace_env: "1"}
+    worker = deploy_workflow_worker(str(source), max_replicas=3, env=env)
 
     assert worker.task_queue == "chalkcompute-workflows.wf-nightly-scoring"
-    (group,) = _RecordingScalingGroup.instances
-    kwargs = group.kwargs
-    assert kwargs["name"] == "wf-nightly-scoring"
-    assert kwargs["workflow_task_queue"] == worker.task_queue
-    assert kwargs["min_replicas"] == 0
-    assert kwargs["max_replicas"] == 3
-    assert kwargs["port"] is None
-    assert kwargs["entrypoint"] == [
+    _, request = client.calls[0]
+    spec = sg_pb.CreateScalingGroupRequest.from_binary(request.to_binary()).spec
+    assert spec is not None
+    container = spec.container_spec
+    scaling = spec.scaling_spec
+    assert container is not None
+    assert scaling is not None
+    assert container.name == "wf-nightly-scoring"
+    assert scaling.task_queue_trigger == sg_pb.TaskQueueScalingTrigger(
+        task_queue=worker.task_queue
+    )
+    assert scaling.min_replicas == 0
+    assert scaling.max_replicas == 3
+    assert not container.has_field("port")
+    assert container.entrypoint == [
         "python",
         "-m",
         "chalk.workflows.worker",
         "/app/nightly_scoring.py",
     ]
-    image = kwargs["image"]
+    assert (
+        container.env_vars[grace_env],
+        scaling.termination_grace_period_seconds,
+    ) == (
+        "10800",
+        10860,
+    )
+    assert container.env_vars["EXTRA"] == "value"
+    assert env == {"EXTRA": "value", grace_env: "1"}
+    assert container.chalk_workload_identity is None
+    image = build_image.call_args.args[1]
     assert (
         image._base_image
         == f"python:{sys.version_info.major}.{sys.version_info.minor}-slim-trixie"
@@ -185,7 +215,6 @@ def test_deploy_workflow_worker_builds_a_task_queue_triggered_group(
     assert {(f.src, f.dest) for f in image.lazy_local_files} == {
         (str(source), "/app/nightly_scoring.py")
     }
-    assert kwargs["chalk_identity"] is False
 
 
 def test_deploy_workflow_worker_passes_chalk_identity_to_the_group(
