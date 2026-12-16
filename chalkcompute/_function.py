@@ -88,6 +88,7 @@ from chalkcompute._concurrency import ConcurrencyPolicy
 from chalkcompute._connect import (
     ConnectClient,
     ConnectError,
+    function_snapshot_activation_id,
     grpc_target_from_url,
     rpc_address_from_target,
     service_auth_context_from_env,
@@ -164,6 +165,9 @@ _RemoteCallResult = TypeVar("_RemoteCallResult")
 KnowledgeCutoff = str | _dt.datetime
 
 _REMOTE_ENV_VAR = "CHALK_REMOTE_FUNCTION"
+_FUNCTION_STARTUP_SNAPSHOT_REQUEST_TAG = (
+    "chalk.ai/tag-function-startup-snapshot-request"
+)
 _FNQ_STREAMS_SUPPORTED_ENV_VAR = "CHALK_FNQ_STREAMS_SUPPORTED"
 _FNQ_CANCELLATION_SUPPORTED_ENV_VAR = "CHALK_FNQ_CANCELLATION_SUPPORTED"
 _REQUEST_TIMESTAMP_HEADER = "x-chalk-request-timestamp"
@@ -2368,6 +2372,7 @@ class RemoteFunction:
         secrets: list[_Secret] | None = None,
         volumes: list[tuple[str | Volume, str] | Volume | VolumeMount] | None = None,
         tags: dict[str, str] | None = None,
+        enable_snapshots: bool = False,
         chalk_identity: bool | ChalkIdentity = False,
         authenticated: bool = False,
         readiness_probe: _ReadinessProbe | None = None,
@@ -2486,6 +2491,14 @@ class RemoteFunction:
         # uploaded volumes.
         self._volumes: list[VolumeMount] = []
         self._tags = dict(tags or {})
+        if _FUNCTION_STARTUP_SNAPSHOT_REQUEST_TAG in self._tags:
+            raise ValueError(
+                f"Tag {_FUNCTION_STARTUP_SNAPSHOT_REQUEST_TAG!r} is reserved. "
+                "Use enable_snapshots=True to enable function startup snapshots."
+            )
+        if not isinstance(enable_snapshots, bool):
+            raise TypeError("enable_snapshots must be a bool")
+        self._enable_snapshots = enable_snapshots
         self._chalk_identity = chalk_identity
         self._authenticated = authenticated
         if readiness_probe is not None:
@@ -2735,6 +2748,7 @@ class RemoteFunction:
         f._referenced_volumes = []
         f._volumes = []
         f._tags = {}
+        f._enable_snapshots = False
         f._chalk_identity = False
         f._authenticated = False
         f._readiness_probe = None
@@ -3118,6 +3132,9 @@ class RemoteFunction:
             ]
 
             resolved_secrets, local_secrets = prepare_lazy_secrets(self._secrets)
+            tags = self._tags
+            if self._enable_snapshots:
+                tags = {**tags, _FUNCTION_STARTUP_SNAPSHOT_REQUEST_TAG: "true"}
 
             pythonpath = deploy_image._env.get("PYTHONPATH", "/app")
             container_spec = ContainerSpec(
@@ -3146,7 +3163,7 @@ class RemoteFunction:
                     else None
                 ),
                 authentication="AUTHENTICATED" if self._authenticated else None,
-                tags=self._tags,
+                tags=tags,
                 chalk_identity=self._chalk_identity,
             ).to_proto()
             spec = sg_pb.ScalingGroupSpec(
@@ -3420,7 +3437,7 @@ class RemoteFunction:
         # This scope lives in the RPC worker, so a Python deadline does not
         # release a lease while the uncancelled native RPC is still running.
         cache = self._transport_cache(queue=queue)
-        with cache.borrow(key=self._remote_call_identity_token()) as client:
+        with cache.borrow(key=self._remote_call_cache_key()) as client:
             try:
                 return call(client)
             except Exception as exc:
@@ -3576,16 +3593,15 @@ class RemoteFunction:
             metadata.append((_REQUEST_TIMESTAMP_HEADER, self._knowledge_cutoff))
         return metadata
 
-    def _remote_call_identity_token(self) -> str | None:
+    def _remote_call_cache_key(self) -> tuple[str | None, str | None]:
+        activation_id = function_snapshot_activation_id()
         if getattr(self._client, "_uses_web_identity_token", lambda: False)() is True:
             self._client._ensure_auth()
-            return self._client._access_token
-        return None
+            return activation_id, self._client._access_token
+        return activation_id, None
 
     def _ensure_remote_call_client(self, *, queue: bool = False) -> Any:
-        return self._transport_cache(queue=queue).get(
-            key=self._remote_call_identity_token()
-        )
+        return self._transport_cache(queue=queue).get(key=self._remote_call_cache_key())
 
     def _create_remote_call_transport(self, *, queue: bool) -> Any:
         from chalkcompute._remote_call_client import RemoteCallClientUnavailable
@@ -4350,6 +4366,7 @@ def function(
     secrets: list[_Secret] | None = None,
     volumes: list[tuple[str | Volume, str] | Volume | VolumeMount] | None = None,
     tags: dict[str, str] | None = None,
+    enable_snapshots: bool = False,
     chalk_identity: bool | ChalkIdentity = False,
     authenticated: bool = False,
     readiness_probe: _ReadinessProbe | None = None,
@@ -4392,6 +4409,7 @@ def function(
     secrets: list[_Secret] | None = None,
     volumes: list[tuple[str | Volume, str] | Volume | VolumeMount] | None = None,
     tags: dict[str, str] | None = None,
+    enable_snapshots: bool = False,
     chalk_identity: bool | ChalkIdentity = False,
     authenticated: bool = False,
     readiness_probe: _ReadinessProbe | None = None,
@@ -4435,6 +4453,7 @@ def function(
     secrets: list[_Secret] | None = None,
     volumes: list[tuple[str | Volume, str] | Volume | VolumeMount] | None = None,
     tags: dict[str, str] | None = None,
+    enable_snapshots: bool = False,
     chalk_identity: bool | ChalkIdentity = False,
     authenticated: bool = False,
     readiness_probe: _ReadinessProbe | None = None,
@@ -4531,6 +4550,9 @@ def function(
         List of ``Volume`` handles, ``VolumeMount`` specifications, or
         ``(name_or_volume, mount_path)`` tuples for persistent storage.
         Volume handles preserve their selected ref or pinned version.
+    enable_snapshots
+        Enable startup snapshots for a supported HOST function. Later replicas of
+        the same revision can start from its warm snapshot. Defaults to False.
     min_replicas
         Minimum number of replicas. Defaults to 1 for ordinary functions.
         Eval deployments default to 0 when both bounds are omitted and no GPU
@@ -4651,6 +4673,7 @@ def function(
             secrets=secrets,
             volumes=volumes,
             tags=tags,
+            enable_snapshots=enable_snapshots,
             chalk_identity=chalk_identity,
             authenticated=authenticated,
             readiness_probe=readiness_probe,
