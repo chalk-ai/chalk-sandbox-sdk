@@ -101,7 +101,7 @@ def test_scheduled_deploy_metrics_reach_dashboard() -> None:
     directory = root / "e2etests/function/benchmarks"
     pipeline = yaml.safe_load((root / ".buildkite/sandbox-benchmark.yml").read_text())
     (step,) = (s for s in pipeline["steps"] if "Function deployment" in s["label"])
-    assert "meta-ci" in step["matrix"]
+    assert set(step["matrix"]) == {"staging/ftqa", "meta-ci"}
     assert (
         'e2etests/function/benchmarks/justfile deploy "{{matrix}}"' in step["command"]
     )

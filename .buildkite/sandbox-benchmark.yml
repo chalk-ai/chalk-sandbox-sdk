@@ -47,6 +47,7 @@ steps:
     command: >-
       just --justfile e2etests/function/benchmarks/justfile deploy "{{matrix}}"
     matrix:
+      - "staging/ftqa"
       - "meta-ci"
     agents:
       queue: compile-runner-s

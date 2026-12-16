@@ -37,9 +37,10 @@ later deployment fails. Function results skip the volume-specific archive.
 
 ## Buildkite and Grafana
 
-The daily sandbox benchmark pipeline runs three pairs on `meta-ci` at 6 am
-Pacific on `main`. The [justfile](justfile) selects the environment and passes
-the pyperf file to the shared benchmark runner. It uploads the suite
+The daily sandbox benchmark pipeline runs three pairs each on `staging/ftqa`
+and `meta-ci` at 6 am Pacific on `main`. The [justfile](justfile) selects the
+environment and passes the pyperf file to the shared benchmark runner.
+The runner uploads the suite
 `Function Deployment Benchmarks (<environment>)` and case `function-deploy`
 to the benchmark results server, including a status row on failure.
 
