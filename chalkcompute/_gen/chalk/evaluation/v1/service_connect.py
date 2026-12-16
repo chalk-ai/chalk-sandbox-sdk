@@ -449,7 +449,8 @@ class EvaluationServiceClientSync(ConnectClientSync):
         evaluation task that replays a recorded agent run for scoring.
         Only sessions of an active, unarchived run in the caller's environment are
         accepted, until finalization starts (see `InsertTrajectoryTraceRequest.session_id`).
-        Not idempotent: retrying a call that may have succeeded can duplicate its spans.
+        The handler also requires evaluation_trace_replay_enabled.
+        The RPC does not guarantee idempotency. A retry can re-export spans.
         """
         return self.execute_unary(
             request=request,

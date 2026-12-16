@@ -207,9 +207,11 @@ def rpc(monkeypatch: pytest.MonkeyPatch) -> type[_FakeConnect]:
     return _FakeConnect
 
 
-def _ok(span_count: int = 3) -> evaluation_pb.InsertTrajectoryTraceResponse:
+def _ok(accepted_span_count: int = 3) -> evaluation_pb.InsertTrajectoryTraceResponse:
     return evaluation_pb.InsertTrajectoryTraceResponse(
-        span_count=span_count, rejected_span_count=0, trace_ids=["abc"]
+        accepted_span_count=accepted_span_count,
+        rejected_span_count=0,
+        trace_ids=["abc"],
     )
 
 
@@ -268,7 +270,7 @@ def test_insert_builds_the_request_for_each_format(
     result = imports.insert_trajectory_trace(
         "sess-1", [record], format=fmt, start_time=start
     )
-    assert result.span_count == 3
+    assert result.accepted_span_count == 3
     assert result.rejected_span_count == 0
     assert result.trace_ids == ("abc",)
     name, request = rpc.instances[-1].calls[0]
@@ -659,10 +661,10 @@ def test_insert_trajectory_trace_is_not_retried_by_the_retry_interceptor() -> No
 @pytest.mark.parametrize(
     ("counts", "expected"),
     [
-        ({"span_count": 8, "rejected_span_count": 2}, (8, 2)),
-        ({"span_count": 0, "rejected_span_count": 10}, (0, 10)),
+        ({"accepted_span_count": 8, "rejected_span_count": 2}, (8, 2)),
+        ({"accepted_span_count": 0, "rejected_span_count": 10}, (0, 10)),
         ({}, (None, None)),
-        ({"span_count": 10}, (10, None)),
+        ({"accepted_span_count": 10}, (10, None)),
     ],
 )
 def test_insert_exposes_partial_and_unknown_acknowledgment(
@@ -677,7 +679,7 @@ def test_insert_exposes_partial_and_unknown_acknowledgment(
     result = imports.insert_trajectory_trace(
         "s", [REPLAY_BRAINTRUST_ROW], format="braintrust"
     )
-    assert (result.span_count, result.rejected_span_count) == expected
+    assert (result.accepted_span_count, result.rejected_span_count) == expected
     assert result.trace_ids == ("abc",)
     assert len(rpc.instances[0].calls) == 1
 
@@ -686,11 +688,11 @@ def test_insert_exposes_partial_and_unknown_acknowledgment(
     ("counts", "error"),
     [
         (
-            {"span_count": 8, "rejected_span_count": 2},
+            {"accepted_span_count": 8, "rejected_span_count": 2},
             "accepted 8 spans and rejected 2 spans",
         ),
         ({}, "acknowledgment is unknown"),
-        ({"span_count": 1}, "acknowledgment is unknown"),
+        ({"accepted_span_count": 1}, "acknowledgment is unknown"),
     ],
 )
 def test_replay_fails_before_returning_output_on_a_partial_or_unknown_acknowledgment(
@@ -698,7 +700,7 @@ def test_replay_fails_before_returning_output_on_a_partial_or_unknown_acknowledg
 ) -> None:
     rpc.outcomes.append(
         evaluation_pb.InsertTrajectoryTraceResponse(
-            span_count=counts.get("span_count"),
+            accepted_span_count=counts.get("accepted_span_count"),
             rejected_span_count=counts.get("rejected_span_count"),
         )
     )

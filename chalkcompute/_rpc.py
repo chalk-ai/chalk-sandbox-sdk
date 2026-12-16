@@ -142,9 +142,8 @@ class RetryInterceptor:
             and ctx.method.name == "SuspendSandbox"
         ):
             return call_next(request, ctx)
-        # Inserting a trajectory writes spans with no idempotency key. A lost
-        # response replayed would insert them twice and trace scorers would
-        # double-count.
+        # A lost acknowledgment leaves the export outcome unknown. A retry
+        # can export the same span IDs again, and trace readers may see duplicates.
         if (
             ctx.method.service_name == "chalk.evaluation.v1.EvaluationService"
             and ctx.method.name == "InsertTrajectoryTrace"

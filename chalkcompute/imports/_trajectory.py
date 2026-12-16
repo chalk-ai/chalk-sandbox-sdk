@@ -42,7 +42,7 @@ class TrajectoryImportError(Exception):
 class InsertTrajectoryTraceResult:
     """Collector acknowledgment and submitted trace IDs for one trajectory."""
 
-    span_count: int | None
+    accepted_span_count: int | None
     """Number of spans accepted by the collector, or None if unknown."""
 
     trace_ids: tuple[str, ...]
@@ -67,12 +67,12 @@ def insert_trajectory_trace(
     a list of dictionaries. ``format`` selects the vendor's adapter.
     ``start_time`` shifts the earliest span to that instant, preserving durations.
     Naive timestamps use UTC. If it is unset, the server uses the request time.
-    The caller must have offline query permission in the run's environment.
-    Use the run ID followed by a colon and a nonempty session suffix. The run
+    The caller must have ``QUERY_OFFLINE`` permission in the run's environment.
+    Use the run ID followed by a colon and any nonempty session suffix. The run
     must be unarchived and still accepting tasks, and the replay flag must be enabled.
 
     The SDK makes one attempt. A failed or unacknowledged attempt may have
-    written spans, and another attempt could duplicate them.
+    written spans, and another attempt could export the same span IDs again.
     """
     if not isinstance(session_id, str) or not session_id.strip():
         raise ValueError("session_id is required")
@@ -92,7 +92,11 @@ def insert_trajectory_trace(
             f"insert_trajectory_trace failed: {exc}", status_code=status
         ) from exc
     return InsertTrajectoryTraceResult(
-        span_count=response.span_count if response.has_field("span_count") else None,
+        accepted_span_count=(
+            response.accepted_span_count
+            if response.has_field("accepted_span_count")
+            else None
+        ),
         trace_ids=tuple(response.trace_ids),
         rejected_span_count=(
             response.rejected_span_count
@@ -105,11 +109,12 @@ def insert_trajectory_trace(
 def replay(trajectory: str, trajectory_format: str, recorded_output: str) -> str:
     """Replay task body: insert the recorded trajectory into this call's session, return the output.
 
-    Evaluates an imported run as if the agent had just run: the spans land in the
-    row's session, so ``trace`` scorers and the run's metric summary read them, and
-    the recorded output is the task's output. The evaluation supplies the row's
-    session and the task uses its configured credentials. A partial or unknown collector
-    acknowledgment raises :class:`TrajectoryImportError` before returning output.
+    The recorded spans land in the row's session for ``trace`` scorers and the
+    run's metric summary. The session may also contain replay-task instrumentation,
+    which can affect whole-session span counts and latency. The evaluation
+    supplies the row's session and the task uses its configured credentials.
+    A partial or unknown collector acknowledgment raises
+    :class:`TrajectoryImportError` before returning the recorded output.
 
     Deploy it in one line from your own module with
     :func:`chalkcompute.imports.replay_function`::
@@ -131,11 +136,11 @@ def replay(trajectory: str, trajectory_format: str, recorded_output: str) -> str
         format=cast(TrajectoryFormat, trajectory_format),  # validated by the insert
         start_time=datetime.now(timezone.utc),
     )
-    if result.span_count is None or result.rejected_span_count is None:
+    if result.accepted_span_count is None or result.rejected_span_count is None:
         raise TrajectoryImportError("The trace collector acknowledgment is unknown")
     if result.rejected_span_count:
         raise TrajectoryImportError(
-            f"The trace collector accepted {result.span_count} spans and "
+            f"The trace collector accepted {result.accepted_span_count} spans and "
             f"rejected {result.rejected_span_count} spans"
         )
     return recorded_output

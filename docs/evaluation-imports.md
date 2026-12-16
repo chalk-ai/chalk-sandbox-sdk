@@ -9,7 +9,10 @@ row's recorded spans into the session the evaluation called it under
 and returns the recorded output after the collector acknowledges every span.
 The replay task anchors the earliest span to the current time and preserves
 relative start times and durations. Trace scorers and the evaluation summary
-can read spans across the recording's timeline.
+can read spans across the recording's timeline. The row's session may also
+contain replay-task instrumentation, so whole-session span counts and latency
+can include that overhead. To score only the imported spans, select spans whose
+`resource_attributes["service.name"]` is `chalk-trajectory-replay`.
 
 ## 1. Load and upload rows
 
@@ -87,7 +90,7 @@ agent with mocked tools, and the same scorers. Its task takes the `input` column
 Compare the two evaluations' scores.
 
 `insert_trajectory_trace(session_id, trajectory, format=...)` is the underlying call.
-The caller needs offline query permission in the run's environment. The
+The caller needs `QUERY_OFFLINE` permission in the run's environment. The
 destination session has the form `<evaluation run id>:<nonempty suffix>`. An
 authorized caller can select any suffix of an unarchived run before finalization
 begins. The SDK normalizes vendor records into Chalk spans. A request can include up to 4,096
@@ -95,7 +98,8 @@ spans and 8 MiB of serialized data, and each recording can cover up to 24 hours.
 If supplied, `start_time` must fall between five minutes before the run was created
 and five minutes after the request time. It defaults to the request time.
 
-The result exposes the collector's accepted `span_count` and
+The result exposes the collector's `accepted_span_count` and
 `rejected_span_count`. Both are `None` when the acknowledgment is unknown.
 `trace_ids` lists submitted trace IDs. The SDK makes one attempt because a failed
-or unacknowledged attempt may already have written spans.
+or unacknowledged attempt may already have written spans. Retrying can export
+the same span IDs again, and trace readers may see duplicates.
