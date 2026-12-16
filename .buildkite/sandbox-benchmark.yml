@@ -43,6 +43,19 @@ steps:
         - exit_status: -1
           limit: 2
 
+  - label: ":bar_chart: Function deployment ({{matrix}})"
+    command: >-
+      just --justfile e2etests/function/benchmarks/justfile deploy "{{matrix}}"
+    matrix:
+      - "meta-ci"
+    agents:
+      queue: compile-runner-s
+    timeout_in_minutes: 60
+    retry:
+      automatic:
+        - exit_status: -1
+          limit: 2
+
   - label: ":bar_chart: Volume {{matrix.benchmark}} ({{matrix.environment}})"
     command: >-
       just --justfile e2etests/volume/benchmarks/justfile

@@ -1,0 +1,797 @@
+{
+  "__requires": [
+    {
+      "type": "grafana",
+      "id": "grafana",
+      "name": "Grafana",
+      "version": "10.0.0"
+    },
+    {
+      "type": "datasource",
+      "id": "grafana-postgresql-datasource",
+      "name": "PostgreSQL",
+      "version": "1.0.0"
+    },
+    {
+      "type": "panel",
+      "id": "timeseries",
+      "name": "Time series",
+      "version": ""
+    },
+    {
+      "type": "panel",
+      "id": "stat",
+      "name": "Stat",
+      "version": ""
+    },
+    {
+      "type": "panel",
+      "id": "table",
+      "name": "Table",
+      "version": ""
+    }
+  ],
+  "annotations": {
+    "list": [
+      {
+        "builtIn": 1,
+        "datasource": {
+          "type": "grafana",
+          "uid": "-- Grafana --"
+        },
+        "enable": true,
+        "hide": true,
+        "iconColor": "rgba(0, 211, 255, 1)",
+        "name": "Annotations & Alerts",
+        "type": "dashboard"
+      }
+    ]
+  },
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "liveNow": false,
+  "panels": [
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "benchmark-pg"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "fixedColor": "orange",
+            "mode": "fixed"
+          },
+          "noValue": "No recent run",
+          "unit": "s",
+          "decimals": 2
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 6,
+        "h": 5
+      },
+      "id": 1,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "orientation": "horizontal",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showPercentChange": false,
+        "text": {
+          "titleSize": 12,
+          "valueSize": 40
+        },
+        "textMode": "value_and_name",
+        "wideLayout": false
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "benchmark-pg"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT time, value, metric\nFROM (\n  SELECT DISTINCT ON (suite_name) created_at AS time, p50_us / 1000000.0 AS value, split_part(split_part(suite_name, '(', 2), ')', 1) AS metric\n  FROM benchmark_results\nWHERE $__timeFilter(created_at)\n  AND source = 'ci'\n  AND case_name = 'function-deploy'\n  AND suite_name LIKE 'Function Deployment Benchmarks (%)'\n  AND split_part(split_part(suite_name, '(', 2), ')', 1) IN (${environment:sqlstring})\n  AND n > 0\n  AND EXISTS (\n    SELECT 1 FROM benchmark_results AS status\n    WHERE status.batch_id = benchmark_results.batch_id\n      AND status.suite_name = benchmark_results.suite_name\n      AND status.case_name = benchmark_results.case_name\n      AND status.run_name = 'benchmark-status'\n      AND status.metrics->>'benchmark_error_count' = '0'\n  )\n  AND run_name = 'cold-deploy'\n  ORDER BY suite_name, created_at DESC, id DESC\n) latest\nORDER BY time",
+          "refId": "A"
+        }
+      ],
+      "title": "Cold deploy · p50",
+      "type": "stat",
+      "description": "Median in the latest successful job per environment in the selected range."
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "benchmark-pg"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "fixedColor": "blue",
+            "mode": "fixed"
+          },
+          "noValue": "No recent run",
+          "unit": "s",
+          "decimals": 2
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "x": 6,
+        "y": 0,
+        "w": 6,
+        "h": 5
+      },
+      "id": 2,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "orientation": "horizontal",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showPercentChange": false,
+        "text": {
+          "titleSize": 12,
+          "valueSize": 40
+        },
+        "textMode": "value_and_name",
+        "wideLayout": false
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "benchmark-pg"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT time, value, metric\nFROM (\n  SELECT DISTINCT ON (suite_name) created_at AS time, p50_us / 1000000.0 AS value, split_part(split_part(suite_name, '(', 2), ')', 1) AS metric\n  FROM benchmark_results\nWHERE $__timeFilter(created_at)\n  AND source = 'ci'\n  AND case_name = 'function-deploy'\n  AND suite_name LIKE 'Function Deployment Benchmarks (%)'\n  AND split_part(split_part(suite_name, '(', 2), ')', 1) IN (${environment:sqlstring})\n  AND n > 0\n  AND EXISTS (\n    SELECT 1 FROM benchmark_results AS status\n    WHERE status.batch_id = benchmark_results.batch_id\n      AND status.suite_name = benchmark_results.suite_name\n      AND status.case_name = benchmark_results.case_name\n      AND status.run_name = 'benchmark-status'\n      AND status.metrics->>'benchmark_error_count' = '0'\n  )\n  AND run_name = 'warm-deploy'\n  ORDER BY suite_name, created_at DESC, id DESC\n) latest\nORDER BY time",
+          "refId": "A"
+        }
+      ],
+      "title": "Warm deploy · p50",
+      "type": "stat",
+      "description": "Median in the latest successful job per environment in the selected range."
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "benchmark-pg"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "fixedColor": "orange",
+            "mode": "fixed"
+          },
+          "noValue": "No recent run",
+          "unit": "s",
+          "decimals": 2
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 6,
+        "h": 5
+      },
+      "id": 3,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "orientation": "horizontal",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showPercentChange": false,
+        "text": {
+          "titleSize": 12,
+          "valueSize": 40
+        },
+        "textMode": "value_and_name",
+        "wideLayout": false
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "benchmark-pg"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT time, value, metric\nFROM (\n  SELECT DISTINCT ON (suite_name) created_at AS time, p50_us / 1000000.0 AS value, split_part(split_part(suite_name, '(', 2), ')', 1) AS metric\n  FROM benchmark_results\nWHERE $__timeFilter(created_at)\n  AND source = 'ci'\n  AND case_name = 'function-deploy'\n  AND suite_name LIKE 'Function Deployment Benchmarks (%)'\n  AND split_part(split_part(suite_name, '(', 2), ')', 1) IN (${environment:sqlstring})\n  AND n > 0\n  AND EXISTS (\n    SELECT 1 FROM benchmark_results AS status\n    WHERE status.batch_id = benchmark_results.batch_id\n      AND status.suite_name = benchmark_results.suite_name\n      AND status.case_name = benchmark_results.case_name\n      AND status.run_name = 'benchmark-status'\n      AND status.metrics->>'benchmark_error_count' = '0'\n  )\n  AND run_name = 'cold-deploy-to-response'\n  ORDER BY suite_name, created_at DESC, id DESC\n) latest\nORDER BY time",
+          "refId": "A"
+        }
+      ],
+      "title": "Cold time to first response · p50",
+      "type": "stat",
+      "description": "Median in the latest successful job per environment in the selected range."
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "benchmark-pg"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "noValue": "No recent run",
+          "unit": "percentunit",
+          "decimals": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "x": 18,
+        "y": 0,
+        "w": 6,
+        "h": 5
+      },
+      "id": 4,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "orientation": "horizontal",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showPercentChange": false,
+        "text": {
+          "titleSize": 12,
+          "valueSize": 40
+        },
+        "textMode": "value_and_name",
+        "wideLayout": false
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "benchmark-pg"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT max(created_at) AS time, avg(1 - (metrics->>'benchmark_error_count')::int) AS value, split_part(split_part(suite_name, '(', 2), ')', 1) AS metric\nFROM benchmark_results\nWHERE $__timeFilter(created_at)\n  AND source = 'ci'\n  AND case_name = 'function-deploy'\n  AND suite_name LIKE 'Function Deployment Benchmarks (%)'\n  AND split_part(split_part(suite_name, '(', 2), ')', 1) IN (${environment:sqlstring})\n  AND run_name = 'benchmark-status'\nGROUP BY suite_name\nORDER BY time",
+          "refId": "A"
+        }
+      ],
+      "title": "Successful jobs",
+      "type": "stat",
+      "description": "Share of uploaded jobs that completed all trial pairs in the selected range. Jobs that never uploaded a status are absent."
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "benchmark-pg"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "showPoints": "always",
+            "pointSize": 6,
+            "lineWidth": 2,
+            "fillOpacity": 6,
+            "spanNulls": false
+          },
+          "unit": "s",
+          "min": 0,
+          "decimals": 2
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/.* \\/ cold$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "orange"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/.* \\/ warm$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "blue"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 5,
+        "w": 12,
+        "h": 9
+      },
+      "id": 5,
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        },
+        "showPoints": "always"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "benchmark-pg"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT created_at AS time, p50_us / 1000000.0 AS value,\n       split_part(split_part(suite_name, '(', 2), ')', 1) || ' / ' || split_part(run_name, '-', 1) AS metric\nFROM benchmark_results\nWHERE $__timeFilter(created_at)\n  AND source = 'ci'\n  AND case_name = 'function-deploy'\n  AND suite_name LIKE 'Function Deployment Benchmarks (%)'\n  AND split_part(split_part(suite_name, '(', 2), ')', 1) IN (${environment:sqlstring})\n  AND n > 0\n  AND EXISTS (\n    SELECT 1 FROM benchmark_results AS status\n    WHERE status.batch_id = benchmark_results.batch_id\n      AND status.suite_name = benchmark_results.suite_name\n      AND status.case_name = benchmark_results.case_name\n      AND status.run_name = 'benchmark-status'\n      AND status.metrics->>'benchmark_error_count' = '0'\n  )\n  AND run_name IN ('cold-deploy', 'warm-deploy')\nORDER BY time, metric",
+          "refId": "A"
+        }
+      ],
+      "title": "Deployment to readiness · p50",
+      "type": "timeseries",
+      "description": "Median wall time for deploy(), including image resolution or build, registration and replica readiness."
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "benchmark-pg"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "showPoints": "always",
+            "pointSize": 6,
+            "lineWidth": 2,
+            "fillOpacity": 6,
+            "spanNulls": false
+          },
+          "unit": "s",
+          "min": 0,
+          "decimals": 2
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/.* \\/ cold$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "orange"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/.* \\/ warm$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "blue"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 5,
+        "w": 12,
+        "h": 9
+      },
+      "id": 6,
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        },
+        "showPoints": "always"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "benchmark-pg"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT created_at AS time, p95_us / 1000000.0 AS value,\n       split_part(split_part(suite_name, '(', 2), ')', 1) || ' / ' || split_part(run_name, '-', 1) AS metric\nFROM benchmark_results\nWHERE $__timeFilter(created_at)\n  AND source = 'ci'\n  AND case_name = 'function-deploy'\n  AND suite_name LIKE 'Function Deployment Benchmarks (%)'\n  AND split_part(split_part(suite_name, '(', 2), ')', 1) IN (${environment:sqlstring})\n  AND n > 0\n  AND EXISTS (\n    SELECT 1 FROM benchmark_results AS status\n    WHERE status.batch_id = benchmark_results.batch_id\n      AND status.suite_name = benchmark_results.suite_name\n      AND status.case_name = benchmark_results.case_name\n      AND status.run_name = 'benchmark-status'\n      AND status.metrics->>'benchmark_error_count' = '0'\n  )\n  AND run_name IN ('cold-deploy', 'warm-deploy')\nORDER BY time, metric",
+          "refId": "A"
+        }
+      ],
+      "title": "Deployment to readiness · p95",
+      "type": "timeseries",
+      "description": "Within-job p95. With three trials this is sensitive to a single slow deployment."
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "benchmark-pg"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "showPoints": "always",
+            "pointSize": 6,
+            "lineWidth": 2,
+            "fillOpacity": 6,
+            "spanNulls": false
+          },
+          "unit": "s",
+          "min": 0,
+          "decimals": 2
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/.* \\/ cold$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "orange"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/.* \\/ warm$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "blue"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 14,
+        "w": 12,
+        "h": 9
+      },
+      "id": 7,
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        },
+        "showPoints": "always"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "benchmark-pg"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT created_at AS time, p50_us / 1000000.0 AS value,\n       split_part(split_part(suite_name, '(', 2), ')', 1) || ' / ' || split_part(run_name, '-', 1) AS metric\nFROM benchmark_results\nWHERE $__timeFilter(created_at)\n  AND source = 'ci'\n  AND case_name = 'function-deploy'\n  AND suite_name LIKE 'Function Deployment Benchmarks (%)'\n  AND split_part(split_part(suite_name, '(', 2), ')', 1) IN (${environment:sqlstring})\n  AND n > 0\n  AND EXISTS (\n    SELECT 1 FROM benchmark_results AS status\n    WHERE status.batch_id = benchmark_results.batch_id\n      AND status.suite_name = benchmark_results.suite_name\n      AND status.case_name = benchmark_results.case_name\n      AND status.run_name = 'benchmark-status'\n      AND status.metrics->>'benchmark_error_count' = '0'\n  )\n  AND run_name IN ('cold-deploy-to-response', 'warm-deploy-to-response')\nORDER BY time, metric",
+          "refId": "A"
+        }
+      ],
+      "title": "Deployment to first response · p50",
+      "type": "timeseries",
+      "description": "Median elapsed time from deploy() to the verified response, measured for each trial."
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "benchmark-pg"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "showPoints": "always",
+            "pointSize": 6,
+            "lineWidth": 2,
+            "fillOpacity": 6,
+            "spanNulls": false
+          },
+          "unit": "s",
+          "min": 0,
+          "decimals": 2
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/.* \\/ cold$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "orange"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/.* \\/ warm$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "blue"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 14,
+        "w": 12,
+        "h": 9
+      },
+      "id": 8,
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        },
+        "showPoints": "always"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "benchmark-pg"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT created_at AS time, p50_us / 1000000.0 AS value,\n       split_part(split_part(suite_name, '(', 2), ')', 1) || ' / ' || split_part(run_name, '-', 1) AS metric\nFROM benchmark_results\nWHERE $__timeFilter(created_at)\n  AND source = 'ci'\n  AND case_name = 'function-deploy'\n  AND suite_name LIKE 'Function Deployment Benchmarks (%)'\n  AND split_part(split_part(suite_name, '(', 2), ')', 1) IN (${environment:sqlstring})\n  AND n > 0\n  AND EXISTS (\n    SELECT 1 FROM benchmark_results AS status\n    WHERE status.batch_id = benchmark_results.batch_id\n      AND status.suite_name = benchmark_results.suite_name\n      AND status.case_name = benchmark_results.case_name\n      AND status.run_name = 'benchmark-status'\n      AND status.metrics->>'benchmark_error_count' = '0'\n  )\n  AND run_name IN ('cold-first-call', 'warm-first-call')\nORDER BY time, metric",
+          "refId": "A"
+        }
+      ],
+      "title": "First call after readiness · p50",
+      "type": "timeseries",
+      "description": "Median latency of the first remote call after deploy() returns."
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "benchmark-pg"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "–"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^(Cold|Warm) p50$/"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Buildkite"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Open build",
+                    "url": "${__value.raw}",
+                    "targetBlank": true
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 23,
+        "w": 24,
+        "h": 9
+      },
+      "id": 9,
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "benchmark-pg"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT max(created_at) AS \"Time\", split_part(split_part(suite_name, '(', 2), ')', 1) AS \"Environment\",\n       CASE WHEN max(metrics->>'benchmark_error_count') FILTER (WHERE run_name = 'benchmark-status') = '0'\n            THEN 'Passed' ELSE coalesce(max(metrics->>'error_type'), 'Missing status') END AS \"Outcome\",\n       coalesce(max(n) FILTER (WHERE run_name = 'warm-deploy'), 0) AS \"Pairs\",\n       max(p50_us) FILTER (WHERE run_name = 'cold-deploy') / 1000000.0 AS \"Cold p50\",\n       max(p50_us) FILTER (WHERE run_name = 'warm-deploy') / 1000000.0 AS \"Warm p50\",\n       left(max(code_commit_sha), 8) AS \"Commit\",\n       max(triggered_by) AS \"Buildkite\"\nFROM benchmark_results\nWHERE $__timeFilter(created_at)\n  AND source = 'ci'\n  AND case_name = 'function-deploy'\n  AND suite_name LIKE 'Function Deployment Benchmarks (%)'\n  AND split_part(split_part(suite_name, '(', 2), ')', 1) IN (${environment:sqlstring})\nGROUP BY batch_id, suite_name\nORDER BY \"Time\" DESC\nLIMIT 100",
+          "refId": "A"
+        }
+      ],
+      "title": "Recent benchmark jobs",
+      "type": "table",
+      "description": "Includes partial results from failed jobs. Pairs counts verified warm deployments. Open the Buildkite link for individual timings."
+    }
+  ],
+  "refresh": "",
+  "schemaVersion": 39,
+  "tags": [
+    "sandbox",
+    "function",
+    "benchmark"
+  ],
+  "templating": {
+    "list": [
+      {
+        "allValue": null,
+        "current": {
+          "selected": true,
+          "text": "All",
+          "value": "$__all"
+        },
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "benchmark-pg"
+        },
+        "definition": "SELECT DISTINCT split_part(split_part(suite_name, '(', 2), ')', 1) AS environment\nFROM benchmark_results\nWHERE source = 'ci'\n  AND case_name = 'function-deploy'\n  AND suite_name LIKE 'Function Deployment Benchmarks (%)'\nORDER BY 1",
+        "hide": 0,
+        "includeAll": true,
+        "label": "Environment",
+        "multi": true,
+        "name": "environment",
+        "options": [],
+        "query": "SELECT DISTINCT split_part(split_part(suite_name, '(', 2), ')', 1) AS environment\nFROM benchmark_results\nWHERE source = 'ci'\n  AND case_name = 'function-deploy'\n  AND suite_name LIKE 'Function Deployment Benchmarks (%)'\nORDER BY 1",
+        "refresh": 1,
+        "regex": "",
+        "skipUrlSync": false,
+        "sort": 1,
+        "type": "query"
+      }
+    ]
+  },
+  "time": {
+    "from": "now-30d",
+    "to": "now"
+  },
+  "timepicker": {},
+  "timezone": "browser",
+  "title": "Function Deployment Benchmarks",
+  "uid": "function-deploy-benchmarks",
+  "weekStart": "",
+  "description": "Cold and warm image deployments of separate functions. Latency panels include successful jobs only. Each point summarizes one CI job."
+}

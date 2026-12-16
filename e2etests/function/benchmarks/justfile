@@ -1,0 +1,16 @@
+set working-directory := "../../.."
+
+default:
+    @just --justfile e2etests/function/benchmarks/justfile --list
+
+deploy environment:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    environment={{ quote(environment) }}
+    source .buildkite/select-env-file.sh "$environment"
+    source .buildkite/setup-benchmark-env.sh
+    .buildkite/run-benchmark.sh \
+      --suite "Function Deployment Benchmarks ($environment)" \
+      --case function-deploy \
+      --tags "sandbox,compute,function,deploy,$environment" \
+      -- uv run python -m e2etests.function.benchmarks.deploy --trials 3
