@@ -14,11 +14,57 @@ from chalkcompute._function import (
     _LOCAL_WHEEL_ENV_VAR,
     _make_base_image,
     _local_install_entrypoint,
+    _remote_call_container_env,
 )
 from chalkcompute._local_dev import (
     build_function_runtime_image,
     function_runtime_image_or_none,
 )
+
+
+def test_host_drain_requires_the_pinned_runtime_marker(monkeypatch):
+    from importlib.metadata import PackageNotFoundError
+
+    import chalk_remote_call
+
+    flag = "CHALK_FNQ_HOST_DRAIN_SUPPORTED"
+    user_env = {flag: "true"}
+    monkeypatch.delenv(_LOCAL_REMOTE_CALL_WHEEL_ENV_VAR, raising=False)
+    monkeypatch.delattr(chalk_remote_call, "SUPPORTS_FNQ_HOST_DRAIN", raising=False)
+    assert flag not in _remote_call_container_env(user_env)
+    assert user_env[flag] == "true"
+
+    monkeypatch.setattr(
+        chalk_remote_call, "SUPPORTS_FNQ_HOST_DRAIN", True, raising=False
+    )
+    assert _remote_call_container_env({})[flag] == "true"
+    with patch("importlib.metadata.distribution", side_effect=PackageNotFoundError):
+        assert flag not in _remote_call_container_env(user_env)
+    with patch.object(
+        chalk_remote_call.__spec__, "origin", "/app/chalk_remote_call.py"
+    ):
+        assert flag not in _remote_call_container_env(user_env)
+    with patch.object(chalk_remote_call, "__version__", "other"):
+        assert flag not in _remote_call_container_env(user_env)
+
+
+def test_host_drain_skips_runtime_overrides(monkeypatch):
+    import chalk_remote_call
+
+    from chalkcompute import Image
+
+    flag = "CHALK_FNQ_HOST_DRAIN_SUPPORTED"
+    monkeypatch.setattr(
+        chalk_remote_call, "SUPPORTS_FNQ_HOST_DRAIN", True, raising=False
+    )
+    monkeypatch.delenv(_LOCAL_REMOTE_CALL_WHEEL_ENV_VAR, raising=False)
+    built = Image._from_built("registry/image:built", ())
+    assert flag not in _remote_call_container_env({flag: "true"}, image=built)
+    assert flag not in _remote_call_container_env({"PYTHONPATH": "/custom"})
+    image = Image.debian_slim().env({"PATH": "/custom"})
+    assert flag not in _remote_call_container_env({}, image=image)
+    monkeypatch.setenv(_LOCAL_REMOTE_CALL_WHEEL_ENV_VAR, "/tmp/override.whl")
+    assert flag not in _remote_call_container_env({})
 
 
 def test_local_sdk_copy_extracts_archive_to_local_tmp() -> None:
@@ -302,7 +348,6 @@ def test_materialized_entrypoint_preserves_pythonpath_and_adds_handler_directory
     tmp_path, override
 ):
     from chalkcompute import Image
-    from chalkcompute._function import _remote_call_container_env
 
     source = tmp_path / "function source"
     source.mkdir()

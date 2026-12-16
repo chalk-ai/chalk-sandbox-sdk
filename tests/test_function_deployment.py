@@ -530,8 +530,15 @@ def test_source_tree_identity_does_not_reopen_prepared_files(tmp_path):
 def test_deploy_preserves_materialized_image_or_names_final_runtime(
     kind, materialized, monkeypatch, tmp_path
 ):
+    import chalk_remote_call
+
     from chalkcompute._cls import RemoteClass, method
     from chalkcompute._function import _make_base_image
+
+    monkeypatch.delenv("CHALK_FUNCTION_REMOTE_CALL_WHEEL", raising=False)
+    monkeypatch.setattr(
+        chalk_remote_call, "SUPPORTS_FNQ_HOST_DRAIN", True, raising=False
+    )
 
     def add(x: int) -> int:
         return x + 1
@@ -575,20 +582,18 @@ def test_deploy_preserves_materialized_image_or_names_final_runtime(
     deployable._client = client
     deployable.deploy()
     request = client.requests[0]
+    env = request.spec.version_spec.spec.container_spec.env_vars
     if materialized:
         assert _make_base_image(image) is image
         assert request.spec.image == Image.base("registry/input:built").to_proto()
-        assert (
-            "PYTHONPATH" not in request.spec.version_spec.spec.container_spec.env_vars
-        )
+        assert "PYTHONPATH" not in env
+        assert "CHALK_FNQ_HOST_DRAIN_SUPPORTED" not in env
     else:
         assert request.spec.image.steps
         assert request.spec.image.env["CHALK_REMOTE_FUNCTION"] == "1"
+        assert env["CHALK_FNQ_HOST_DRAIN_SUPPORTED"] == "true"
     assert request.spec.sources
-    assert (
-        request.spec.version_spec.spec.container_spec.env_vars["CHALK_REMOTE_FUNCTION"]
-        == "1"
-    )
+    assert env["CHALK_REMOTE_FUNCTION"] == "1"
     assert client.publication.names == ["function:latest"]
     assert (
         client.publication.image.value

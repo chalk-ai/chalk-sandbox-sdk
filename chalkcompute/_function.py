@@ -170,6 +170,7 @@ _FUNCTION_STARTUP_SNAPSHOT_REQUEST_TAG = (
 )
 _FNQ_STREAMS_SUPPORTED_ENV_VAR = "CHALK_FNQ_STREAMS_SUPPORTED"
 _FNQ_CANCELLATION_SUPPORTED_ENV_VAR = "CHALK_FNQ_CANCELLATION_SUPPORTED"
+_FNQ_HOST_DRAIN_SUPPORTED_ENV_VAR = "CHALK_FNQ_HOST_DRAIN_SUPPORTED"
 _REQUEST_TIMESTAMP_HEADER = "x-chalk-request-timestamp"
 _DEFAULT_CALL_TIMEOUT: float | None = 60.0
 # A poll that starts at or after a result deadline still gets this long, so
@@ -206,11 +207,15 @@ def _remote_call_container_env(
         _FNQ_CANCELLATION_SUPPORTED_ENV_VAR: "true",
         **user_env,
     }
+    # Only a known runtime may opt in to SIGTERM before ingress has drained.
+    env.pop(_FNQ_HOST_DRAIN_SUPPORTED_ENV_VAR, None)
     if image is not None and image._materialized:
         # The entrypoint prepends handler paths to the image's inherited value.
         if "PYTHONPATH" not in user_env:
             del env["PYTHONPATH"]
         return env
+    if _runtime_supports_host_drain(user_env, image):
+        env[_FNQ_HOST_DRAIN_SUPPORTED_ENV_VAR] = "true"
     # Preserve legacy overrides unless relocated handlers need another path.
     if pythonpath != "/app":
         env["PYTHONPATH"] = ":".join(
@@ -1831,6 +1836,38 @@ def _local_install_entrypoint(
 
 
 _REMOTE_CALL_RUNTIME_PACKAGE = "chalk-remote-call-python"
+
+
+def _runtime_supports_host_drain(
+    user_env: dict[str, str], image: _Image | None
+) -> bool:
+    from importlib.metadata import distribution
+    from importlib.util import find_spec
+
+    # These can replace the executable or module installed by the image recipe.
+    paths = {"PATH", "PYTHONHOME", "PYTHONPATH"}
+    if (
+        os.environ.get(_LOCAL_REMOTE_CALL_WHEEL_ENV_VAR)
+        or not paths.isdisjoint(user_env)
+        or (image is not None and not paths.isdisjoint(image._env))
+    ):
+        return False
+    try:
+        runtime = distribution(_REMOTE_CALL_RUNTIME_PACKAGE)
+        # The recipe pins the installed distribution. Don't import a shadowing
+        # local module or treat it as evidence about that wheel.
+        spec = find_spec("chalk_remote_call")
+        if spec is None or spec.origin != str(
+            runtime.locate_file("chalk_remote_call/__init__.py")
+        ):
+            return False
+        import chalk_remote_call
+    except (ImportError, ValueError):
+        return False
+    return (
+        getattr(chalk_remote_call, "SUPPORTS_FNQ_HOST_DRAIN", False) is True
+        and chalk_remote_call.__version__ == runtime.version
+    )
 
 
 def _remote_call_runtime_package_with_extras(extras: list[str]) -> str:
