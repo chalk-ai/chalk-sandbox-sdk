@@ -930,7 +930,7 @@ class ScalingGroup:
             except (TimeoutError, *HTTP_TRANSPORT_ERRORS):
                 # An inconclusive application response must not hold up deployment.
                 return True, status
-            # Envoy can return an empty 503 while the route's cluster is loading.
+            # An empty 503 can indicate that the route isn't ready yet during deploy; retry
             return bool(prefix), status
 
     def revisions(
