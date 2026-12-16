@@ -98,7 +98,7 @@ def test_deploy_retries_gateway_errors_then_allows_first_call(
     http_client: MagicMock,
     authenticated: bool,
 ) -> None:
-    unavailable = StreamResponse(503, [b"upstream connect error"])
+    unavailable = StreamResponse(503, [])
     ready = StreamResponse(200, [b"root body need not be read"])
     route_client.stream.side_effect = [TimeoutError("offline"), unavailable, ready]
     group = ScalingGroup(image="nginx:alpine", authenticated=authenticated)
@@ -192,7 +192,6 @@ def test_gateway_marker_split_across_chunks_is_retried(
 @pytest.mark.parametrize(
     "chunks",
     [
-        [],
         [b"maintenance"],
         [b"x" * 512, b"upstream connect error"],
         [b"x" * 512 + b"upstream connect error", b"do not read"],
@@ -209,7 +208,7 @@ def test_unrecognized_503_reads_only_a_bounded_prefix_then_returns(
     group.deploy()
 
     assert route_client.stream.call_count == 1
-    assert response.chunks_read == min(1, len(chunks))
+    assert response.chunks_read == 1
     assert response.closed
     assert clock.now == 0
     assert clock.delays == []
