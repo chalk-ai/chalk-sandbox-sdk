@@ -4,44 +4,42 @@ from __future__ import annotations
 
 from typing import Any, cast
 
-from protobuf import Oneof
 from protobuf.wkt import Timestamp
 
-from chalkcompute._gen.chalk.evaluation.v1 import service_pb as pb
+from chalkcompute._gen.chalk.server.v1 import trace_pb as pb
 from chalkcompute.imports._recorded import (
+    ContentBlock,
+    MISSING,
+    RecordedMessage,
     chat_output_messages,
     iso_timestamp,
-    json_object,
     nested_objects,
     number,
     object_field,
     parse_message,
+    recorded_span,
+    set_model_attributes,
+    set_tool_attributes,
     string,
     text_or_json,
-    value,
 )
 
 
-def _token(count: int | float | None) -> int | None:
-    return int(count) if count is not None else None
-
-
-def _model_call(
+def _set_model(
+    span: pb.ChalkSpan,
     run: dict[str, Any],
     inputs: dict[str, Any],
     outputs: dict[str, Any],
     extra: dict[str, Any],
     metadata: dict[str, Any],
-) -> pb.RecordedModelCall:
+) -> None:
     if "messages" in inputs:
         prompt = [parse_message(item) for item in nested_objects(inputs["messages"])]
     elif isinstance(prompts := inputs.get("prompts"), list):
         prompt = [
-            pb.RecordedMessage(
+            RecordedMessage(
                 role="user",
-                blocks=[
-                    pb.RecordedContentBlock(content=Oneof("text", text_or_json(item)))
-                ],
+                blocks=[ContentBlock("text", text_or_json(item))],
             )
             for item in prompts
         ]
@@ -62,25 +60,24 @@ def _model_call(
         ("total_tokens", "total_tokens"),
     ):
         count = number(run, source_key)
-        counts[field] = _token(count if count is not None else number(usage, field))
-    return pb.RecordedModelCall(
+        counts[field] = count if count is not None else number(usage, field)
+    set_model_attributes(
+        span,
         provider=string(metadata, "ls_provider"),
         model=string(metadata, "ls_model_name", "model_name")
         or string(params, "model"),
         input_messages=prompt,
         output_messages=completion,
         finish_reason=finish_reason,
-        invocation_parameters=json_object(params),
-        usage=pb.RecordedTokenUsage(
-            input_tokens=counts["input_tokens"],
-            output_tokens=counts["output_tokens"],
-            total_tokens=counts["total_tokens"],
-            cache_read_input_tokens=_token(number(input_details, "cache_read")),
-            cache_write_input_tokens=_token(number(input_details, "cache_write")),
-            reasoning_output_tokens=_token(number(output_details, "reasoning")),
-        ),
-        input_cost=number(run, "prompt_cost"),
-        output_cost=number(run, "completion_cost"),
+        parameters=extra.get("invocation_params", MISSING),
+        prompt_tokens=counts["input_tokens"],
+        completion_tokens=counts["output_tokens"],
+        total_tokens=counts["total_tokens"],
+        cache_read_tokens=number(input_details, "cache_read"),
+        cache_write_tokens=number(input_details, "cache_write"),
+        reasoning_tokens=number(output_details, "reasoning"),
+        prompt_cost=number(run, "prompt_cost"),
+        completion_cost=number(run, "completion_cost"),
         total_cost=number(run, "total_cost"),
     )
 
@@ -132,7 +129,7 @@ def _validate_run_fields(run: dict[str, Any]) -> None:
         raise ValueError("LangSmith tags must be a list of strings or nulls")
 
 
-def _normalize_run(run: dict[str, Any]) -> pb.RecordedSpan:
+def _normalize_run(run: dict[str, Any]) -> pb.ChalkSpan:
     _validate_run_fields(run)
     span_id = string(run, "id")
     parent_id = string(run, "parent_run_id")
@@ -144,7 +141,7 @@ def _normalize_run(run: dict[str, Any]) -> pb.RecordedSpan:
     extra = object_field(run.get("extra"))
     metadata = object_field(extra.get("metadata"))
     raw_error = run.get("error")
-    error_message = text_or_json(raw_error)
+    error_message = "" if raw_error is None else text_or_json(raw_error)
     if not error_message and string(run, "status").lower() == "error":
         error_message = "run status is error"
 
@@ -157,63 +154,54 @@ def _normalize_run(run: dict[str, Any]) -> pb.RecordedSpan:
             f"LangSmith run {span_id!r} has an invalid timestamp"
         ) from error
 
-    if kind == "llm":
-        details = Oneof(
-            "model_call", _model_call(run, inputs, outputs, extra, metadata)
-        )
-        span_input, span_output = value(inputs or None), value(outputs or None)
-    elif kind == "tool":
+    span_input = run.get("inputs", MISSING)
+    span_output = run.get("outputs", MISSING)
+    if kind == "tool":
         if "args" in inputs:
-            arguments = inputs["args"]
+            span_input = inputs["args"]
         elif len(inputs) == 1 and "input" in inputs:
-            arguments = inputs["input"]
-        else:
-            arguments = inputs or None
-        result = next(iter(outputs.values())) if len(outputs) == 1 else outputs or None
-        span_input, span_output = value(arguments), value(result)
-        details = Oneof(
-            "tool_call",
-            pb.RecordedToolCall(
-                name=string(metadata, "toolName") or string(inputs, "toolName") or name,
-                call_id=string(metadata, "toolCallId")
-                or string(inputs, "toolCallId", "tool_call_id"),
-                arguments=span_input,
-                result=span_output,
-            ),
-        )
-    else:
-        if kind == "retriever":
-            operation_kind = pb.RecordedOperationKind.RETRIEVER
-        elif kind == "embedding":
-            operation_kind = pb.RecordedOperationKind.EMBEDDING
-        else:
-            operation_kind = (
-                pb.RecordedOperationKind.CHAIN
-                if parent_id
-                else pb.RecordedOperationKind.AGENT
-            )
-        details = Oneof("operation", pb.RecordedOperation(kind=operation_kind))
-        span_input, span_output = value(inputs or None), value(outputs or None)
+            span_input = inputs["input"]
+        if len(outputs) == 1:
+            span_output = next(iter(outputs.values()))
+    inference_kind = {
+        "llm": "LLM",
+        "tool": "TOOL",
+        "retriever": "RETRIEVER",
+        "embedding": "EMBEDDING",
+    }.get(kind, "CHAIN" if parent_id else "AGENT")
 
-    tags = run.get("tags")
-    return pb.RecordedSpan(
+    tags = run.get("tags", MISSING)
+    span = recorded_span(
+        source="langsmith",
         trace_id=string(run, "trace_id"),
         span_id=span_id,
-        parent_span_id=parent_id or None,
+        parent_id=parent_id,
         name=name,
         start_time=start,
         end_time=end,
-        error_message=error_message or None,
-        details=details,
-        input=span_input,
-        output=span_output,
-        metadata=json_object(metadata),
-        tags=[tag or "" for tag in tags] if isinstance(tags, list) else [],
+        error=error_message,
+        input_data=span_input,
+        output_data=span_output,
+        metadata=extra.get("metadata", MISSING),
+        tags=[tag or "" for tag in tags] if isinstance(tags, list) else tags,
         source_kind=run_type,
+        kind=inference_kind,
     )
+    if kind == "llm":
+        _set_model(span, run, inputs, outputs, extra, metadata)
+    elif kind == "tool":
+        set_tool_attributes(
+            span.attributes,
+            name=string(metadata, "toolName") or string(inputs, "toolName") or name,
+            call_id=string(metadata, "toolCallId")
+            or string(inputs, "toolCallId", "tool_call_id"),
+            arguments=span_input,
+            result=span_output,
+        )
+    return span
 
 
-def normalize_langsmith(records: list[dict[str, Any]]) -> list[pb.RecordedSpan]:
+def normalize_langsmith(records: list[dict[str, Any]]) -> list[pb.ChalkSpan]:
     spans = [(_normalize_run(run), string(run, "dotted_order")) for run in records]
     # _normalize_run requires a start time for every span.
     spans.sort(

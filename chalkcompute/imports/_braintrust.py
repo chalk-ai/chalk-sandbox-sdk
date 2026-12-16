@@ -2,29 +2,31 @@
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
-from protobuf import Oneof
-
-from chalkcompute._gen.chalk.evaluation.v1 import service_pb as pb
+from chalkcompute._gen.chalk.server.v1 import trace_pb as pb
 from chalkcompute.imports._recorded import (
-    backfill_tool_results,
+    MISSING,
+    TimedSpan,
+    ToolResults,
     canonical_call_id,
     input_messages,
-    json_object,
     number,
     object_field,
     output_messages,
+    recorded_span,
+    set_model_attributes,
+    set_tool_attributes,
+    sort_and_backfill,
     string,
+    text_or_json,
     unix_timestamp,
-    value,
 )
 
 
-def normalize_braintrust(records: list[dict[str, Any]]) -> list[pb.RecordedSpan]:
+def normalize_braintrust(records: list[dict[str, Any]]) -> list[pb.ChalkSpan]:
     """Map Braintrust project log or experiment rows to chronological replay spans."""
-    timed_spans: list[tuple[tuple[int, int], pb.RecordedSpan]] = []
+    timed_spans: list[TimedSpan] = []
     for row in records:
         attributes = object_field(row.get("span_attributes"))
         span_type = string(attributes, "type")
@@ -62,76 +64,61 @@ def normalize_braintrust(records: list[dict[str, Any]]) -> list[pb.RecordedSpan]
 
         metadata = object_field(row.get("metadata"))
         name = string(attributes, "name")
-        input_data, output_data = row.get("input"), row.get("output")
-        input_value, output_value = value(input_data), value(output_data)
+        input_data = row.get("input", MISSING)
+        output_data = row.get("output", MISSING)
         if span_type == "llm":
-            details = Oneof(
-                "model_call", _model_call(metadata, metrics, input_data, output_data)
-            )
+            kind = "LLM"
         elif span_type == "tool" or string(metadata, "tool.name"):
-            details = Oneof(
-                "tool_call",
-                pb.RecordedToolCall(
-                    name=string(metadata, "tool.name", "tool_name") or name,
-                    call_id=string(
-                        metadata, "tool.call_id", "gen_ai.tool.call.id", "tool_call_id"
-                    )
-                    or canonical_call_id(metadata),
-                    arguments=input_value,
-                    result=output_value,
-                ),
-            )
+            kind = "TOOL"
         else:
-            kind = (
-                pb.RecordedOperationKind.CHAIN
-                if parent_id
-                else pb.RecordedOperationKind.AGENT
-            )
-            details = Oneof("operation", pb.RecordedOperation(kind=kind))
+            kind = "CHAIN" if parent_id else "AGENT"
 
         error = row.get("error")
-        if error is not None and not isinstance(error, str):
-            error = json.dumps(
-                error, ensure_ascii=False, separators=(",", ":"), sort_keys=True
-            )
-        tags = row.get("tags")
-        span = pb.RecordedSpan(
+        span = recorded_span(
+            source="braintrust",
             trace_id=trace_id,
             span_id=span_id,
-            parent_span_id=parent_id,
+            parent_id=parent_id,
             name=name,
             start_time=start_time,
             end_time=end_time,
-            error_message=error or None,
-            details=details,
-            input=input_value,
-            output=output_value,
-            metadata=json_object(metadata),
-            tags=tags if isinstance(tags, list) else None,
+            error="" if error is None else text_or_json(error),
+            input_data=input_data,
+            output_data=output_data,
+            metadata=row.get("metadata", MISSING),
+            tags=row.get("tags", MISSING),
             source_kind=span_type,
+            kind=kind,
         )
-        timed_spans.append(((start_time.seconds, start_time.nanos), span))
+        tool_results: ToolResults = {}
+        if kind == "LLM":
+            _set_model(span, metadata, metrics, input_data, output_data, tool_results)
+        elif kind == "TOOL":
+            set_tool_attributes(
+                span.attributes,
+                name=string(metadata, "tool.name", "tool_name") or name,
+                call_id=string(
+                    metadata, "tool.call_id", "gen_ai.tool.call.id", "tool_call_id"
+                )
+                or canonical_call_id(metadata),
+                arguments=input_data,
+                result=output_data,
+            )
+        timed_spans.append(((start_time.seconds, start_time.nanos), span, tool_results))
 
     if not timed_spans:
         raise ValueError("Braintrust trajectory has no spans")
-    spans = [span for _, span in sorted(timed_spans, key=lambda item: item[0])]
-    backfill_tool_results(
-        [
-            span
-            for span in spans
-            if span.source_kind == "llm"
-            or (span.details is not None and span.details.field == "tool_call")
-        ]
-    )
-    return spans
+    return sort_and_backfill(timed_spans)
 
 
-def _model_call(
+def _set_model(
+    span: pb.ChalkSpan,
     metadata: dict[str, Any],
     metrics: dict[str, Any],
     input_data: Any,
     output_data: Any,
-) -> pb.RecordedModelCall:
+    tool_results: ToolResults,
+) -> None:
     # Braintrust's counts take precedence over Responses API usage and Harbor metadata.
     legacy = object_field(metadata.get("metrics"))
     usage = object_field(metadata.get("usage"))
@@ -141,7 +128,8 @@ def _model_call(
     def first_count(*values: int | float | None) -> int | None:
         return next((int(count) for count in values if count is not None), None)
 
-    return pb.RecordedModelCall(
+    set_model_attributes(
+        span,
         provider=string(metadata, "provider", "gen_ai.provider.name"),
         model=string(
             metadata,
@@ -150,39 +138,35 @@ def _model_call(
             "model",
             "model_name",
         ),
-        invocation_parameters=json_object(
-            object_field(metadata.get("openai_params"))
-            or object_field(metadata.get("params"))
-        ),
+        parameters=metadata.get("openai_params")
+        or metadata.get("params", metadata.get("openai_params", MISSING)),
         input_messages=input_messages(input_data),
         output_messages=output_messages(output_data),
-        usage=pb.RecordedTokenUsage(
-            input_tokens=first_count(
-                number(metrics, "prompt_tokens"),
-                number(usage, "input_tokens"),
-                number(legacy, "prompt_tokens"),
-            ),
-            output_tokens=first_count(
-                number(metrics, "completion_tokens"),
-                number(usage, "output_tokens"),
-                number(legacy, "completion_tokens"),
-            ),
-            total_tokens=first_count(
-                number(metrics, "tokens"), number(usage, "total_tokens")
-            ),
-            cache_read_input_tokens=first_count(
-                number(metrics, "prompt_cached_tokens"),
-                number(input_details, "cached_tokens"),
-                number(legacy, "cached_tokens"),
-            ),
-            cache_write_input_tokens=first_count(
-                number(metrics, "prompt_cache_creation_tokens"),
-                number(input_details, "cache_write_tokens"),
-            ),
-            reasoning_output_tokens=first_count(
-                number(metrics, "completion_reasoning_tokens"),
-                number(output_details, "reasoning_tokens"),
-            ),
+        prompt_tokens=first_count(
+            number(metrics, "prompt_tokens"),
+            number(usage, "input_tokens"),
+            number(legacy, "prompt_tokens"),
+        ),
+        completion_tokens=first_count(
+            number(metrics, "completion_tokens"),
+            number(usage, "output_tokens"),
+            number(legacy, "completion_tokens"),
+        ),
+        total_tokens=first_count(
+            number(metrics, "tokens"), number(usage, "total_tokens")
+        ),
+        cache_read_tokens=first_count(
+            number(metrics, "prompt_cached_tokens"),
+            number(input_details, "cached_tokens"),
+            number(legacy, "cached_tokens"),
+        ),
+        cache_write_tokens=first_count(
+            number(metrics, "prompt_cache_creation_tokens"),
+            number(input_details, "cache_write_tokens"),
+        ),
+        reasoning_tokens=first_count(
+            number(metrics, "completion_reasoning_tokens"),
+            number(output_details, "reasoning_tokens"),
         ),
         total_cost=next(
             (
@@ -196,4 +180,5 @@ def _model_call(
             ),
             None,
         ),
+        tool_results=tool_results,
     )

@@ -332,13 +332,15 @@ def _text(value: Any) -> str:
     return "" if value is None else str(value)
 
 
-def _records(data: Any) -> list[dict[str, Any]]:
+def _records(
+    data: Any, *, decoder: json.JSONDecoder | None = None
+) -> list[dict[str, Any]]:
     if data is None:
         return []
     if isinstance(data, (bytes, bytearray)):
         data = bytes(data).decode("utf-8")
     if isinstance(data, str):
-        data = _parse_json_text(data)
+        data = _parse_json_text(data, decoder=decoder)
     if isinstance(data, Mapping):
         data = _unwrap_envelope(data)
     elif not isinstance(data, list):
@@ -355,9 +357,10 @@ def _records(data: Any) -> list[dict[str, Any]]:
     return records
 
 
-def _parse_json_text(text: str) -> Any:
+def _parse_json_text(text: str, *, decoder: json.JSONDecoder | None = None) -> Any:
     """A JSON array, or one or more JSON values in sequence (JSONL or pretty-printed)."""
-    decoder = json.JSONDecoder()
+    if decoder is None:
+        decoder = json.JSONDecoder()
     values: list[Any] = []
     index = 0
     while True:

@@ -24,6 +24,7 @@ from chalkcompute._tracing import _instrumented
 from chalkcompute.imports import _json
 from chalkcompute.imports._loaders import _records
 from chalkcompute.imports._langsmith import normalize_langsmith
+from chalkcompute.imports._recorded import recorded_json_decoder
 
 TrajectoryFormat = Literal["langsmith", "braintrust", "langfuse"]
 _FORMATS = ("langsmith", "braintrust", "langfuse")
@@ -39,13 +40,16 @@ class TrajectoryImportError(Exception):
 
 @dataclass(frozen=True)
 class InsertTrajectoryTraceResult:
-    """What the server wrote for one inserted trajectory."""
+    """Collector acknowledgment and submitted trace IDs for one trajectory."""
 
-    span_count: int
-    """Number of spans inserted."""
+    span_count: int | None
+    """Number of spans accepted by the collector, or None if unknown."""
 
     trace_ids: tuple[str, ...]
-    """Trace ids (lowercase hex) of the inserted spans, one per recorded trace."""
+    """Submitted trace IDs (lowercase hex), one per recorded trace."""
+
+    rejected_span_count: int | None = None
+    """Number of spans rejected by the collector, or None if unknown."""
 
 
 @_instrumented("chalkcompute.imports.insert_trajectory_trace")
@@ -63,9 +67,12 @@ def insert_trajectory_trace(
     a list of dictionaries. ``format`` selects the vendor's adapter.
     ``start_time`` shifts the earliest span to that instant, preserving durations.
     Naive timestamps use UTC. If it is unset, the server uses the request time.
+    The caller must have offline query permission in the environment of the
+    unfinished, unarchived evaluation run. Use that run's ID followed by a
+    colon and a nonempty session suffix. The replay flag must be enabled.
 
-    The call is **not retried**. Whether a failed attempt wrote any spans is not
-    known to the caller, so a retry could duplicate them; retry only deliberately.
+    The SDK makes one attempt. A failed or unacknowledged attempt may have
+    written spans, and another attempt could duplicate them.
     """
     if not isinstance(session_id, str) or not session_id.strip():
         raise ValueError("session_id is required")
@@ -85,7 +92,13 @@ def insert_trajectory_trace(
             f"insert_trajectory_trace failed: {exc}", status_code=status
         ) from exc
     return InsertTrajectoryTraceResult(
-        span_count=response.span_count, trace_ids=tuple(response.trace_ids)
+        span_count=response.span_count if response.has_field("span_count") else None,
+        trace_ids=tuple(response.trace_ids),
+        rejected_span_count=(
+            response.rejected_span_count
+            if response.has_field("rejected_span_count")
+            else None
+        ),
     )
 
 
@@ -94,9 +107,9 @@ def replay(trajectory: str, trajectory_format: str, recorded_output: str) -> str
 
     Evaluates an imported run as if the agent had just run: the spans land in the
     row's session, so ``trace`` scorers and the run's metric summary read them, and
-    the recorded output is the task's output. Must run inside a function call whose
-    caller supplied a session (the evaluation runner does); anywhere else it raises
-    :class:`TrajectoryImportError`.
+    the recorded output is the task's output. The evaluation supplies the row's
+    session and the task uses its configured credentials. A partial or unknown collector
+    acknowledgment raises :class:`TrajectoryImportError` before returning output.
 
     Deploy it in one line from your own module with
     :func:`chalkcompute.imports.replay_function`::
@@ -110,15 +123,21 @@ def replay(trajectory: str, trajectory_format: str, recorded_output: str) -> str
     ) or _session_id_from_headers(get_call_context())
     if session_id is None:
         raise TrajectoryImportError(
-            "replay needs a session id: call it from an evaluation (or a call that "
-            "sets the x-chalk-session-id header or __chalk__session_id__ row metadata)"
+            "replay needs a session id from an active evaluation run"
         )
-    insert_trajectory_trace(
+    result = insert_trajectory_trace(
         session_id,
         trajectory,
         format=cast(TrajectoryFormat, trajectory_format),  # validated by the insert
         start_time=datetime.now(timezone.utc),
     )
+    if result.span_count is None or result.rejected_span_count is None:
+        raise TrajectoryImportError("The trace collector acknowledgment is unknown")
+    if result.rejected_span_count:
+        raise TrajectoryImportError(
+            f"The trace collector accepted {result.span_count} spans and "
+            f"rejected {result.rejected_span_count} spans"
+        )
     return recorded_output
 
 
@@ -164,30 +183,26 @@ def _normalize_trajectory(
         raise ValueError(f"format must be one of {', '.join(_FORMATS)}; got {format!r}")
     if isinstance(trajectory, list):
         # The public API accepts values such as datetimes and UUIDs from vendor SDKs.
-        records = _records(_json.dumps(trajectory))
-    elif isinstance(trajectory, (bytes, bytearray, str)):
-        records = _records(trajectory)
-    else:
+        trajectory = _json.dumps(trajectory)
+    elif not isinstance(trajectory, (bytes, bytearray, str)):
         raise TypeError("trajectory must be bytes, str or a list of dicts")
+    records = _records(trajectory, decoder=recorded_json_decoder())
     if not records:
         raise ValueError("trajectory is empty")
 
     if format == "langsmith":
-        source = evaluation_pb.RecordedTraceSource.LANGSMITH
         spans = normalize_langsmith(records)
     elif format == "braintrust":
         from chalkcompute.imports._braintrust import normalize_braintrust
 
-        source = evaluation_pb.RecordedTraceSource.BRAINTRUST
         spans = normalize_braintrust(records)
     else:
         from chalkcompute.imports._langfuse import normalize_langfuse
 
-        source = evaluation_pb.RecordedTraceSource.LANGFUSE
         spans = normalize_langfuse(records)
     if not spans:
         raise ValueError("trajectory has no replayable spans")
-    return evaluation_pb.RecordedTrajectory(source=source, spans=spans)
+    return evaluation_pb.RecordedTrajectory(spans=spans)
 
 
 def _timestamp(value: datetime) -> Timestamp:

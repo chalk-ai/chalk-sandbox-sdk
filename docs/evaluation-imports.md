@@ -6,8 +6,10 @@ compare both with the same scorers, including `trace` scorers.
 
 Each dataset row holds one recorded trace. A deployed **replay task** inserts the
 row's recorded spans into the session the evaluation called it under
-(`InsertTrajectoryTrace`, with `start_time` set to now) and returns the recorded
-output. Scorers see the spans and the output as if the agent had just run.
+and returns the recorded output after the collector acknowledges every span.
+The replay task anchors the earliest span to the current time and preserves
+relative start times and durations. Trace scorers and the evaluation summary
+can read spans across the recording's timeline.
 
 ## 1. Load and upload rows
 
@@ -53,8 +55,11 @@ In your own module, once:
 replay_task = cc.imports.replay_function()
 ```
 
-The task must run under an evaluation, which supplies the session. Called anywhere
-else it raises `TrajectoryImportError`.
+Enable `evaluation_trace_replay_enabled` for the environment before running the
+evaluation. The flag is off by default. The task uses its configured credentials
+and the session the evaluation supplies for its row. A partial or unknown
+collector acknowledgment raises `TrajectoryImportError` and fails the row before
+it returns the recorded output.
 
 ## 3. Evaluate the recordings
 
@@ -82,5 +87,15 @@ agent with mocked tools, and the same scorers. Its task takes the `input` column
 Compare the two evaluations' scores.
 
 `insert_trajectory_trace(session_id, trajectory, format=...)` is the underlying call.
-The SDK normalizes vendor records into typed spans before sending them to Chalk.
-The SDK makes one attempt because a failed attempt may already have written spans.
+The caller needs offline query permission in the run's environment. The
+destination session has the form `<evaluation run id>:<nonempty suffix>`. An
+authorized caller can select any suffix of an unfinished, unarchived run. The SDK
+normalizes vendor records into Chalk spans. A request can include up to 4,096
+spans and 8 MiB of serialized data, and each recording can cover up to 24 hours.
+If supplied, `start_time` must fall between five minutes before the run was created
+and five minutes after the request time. It defaults to the request time.
+
+The result exposes the collector's accepted `span_count` and
+`rejected_span_count`. Both are `None` when the acknowledgment is unknown.
+`trace_ids` lists submitted trace IDs. The SDK makes one attempt because a failed
+or unacknowledged attempt may already have written spans.
