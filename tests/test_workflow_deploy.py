@@ -301,6 +301,34 @@ def test_script_importing_tasks_needs_them_in_the_image(
     assert mount.mount_path == f"/app/{package}"
 
 
+@pytest.mark.parametrize("module", ["wfscripts_nightly", "wfflows.nightly"])
+def test_tasks_from_another_package_need_to_be_in_the_image(
+    server, tmp_path, monkeypatch, module
+):
+    common = f"common_{module.split('.')[0]}"
+    source, scripts = tmp_path / "src", tmp_path / "scripts"
+    for path, text in [
+        (source / common / "__init__.py", ""),
+        (
+            source / common / "tasks.py",
+            "import chalkcompute as cc\n@cc.task\ndef fetch() -> None: ...\n",
+        ),
+        (scripts / "wfflows" / "__init__.py", ""),
+        (
+            scripts / f"{module.replace('.', '/')}.py",
+            f"from {common}.tasks import fetch\n{_WORKFLOW_SOURCE}",
+        ),
+    ]:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    monkeypatch.syspath_prepend(str(source))
+    monkeypatch.syspath_prepend(str(scripts))
+
+    with pytest.raises(cc.WorkflowError, match="add_local_python_source"):
+        importlib.import_module(module).nightly.deploy()
+    assert server.ensures == []
+
+
 def test_trailing_slash_mount_still_moves_the_script(server, tmp_path, monkeypatch):
     (tmp_path / "files").mkdir()
     (tmp_path / "files" / "data.txt").write_text("hello")

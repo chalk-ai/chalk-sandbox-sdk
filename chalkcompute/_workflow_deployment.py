@@ -122,8 +122,8 @@ class Resources:
                 )
             if image._publish_names:
                 raise ValueError(
-                    "Workflow deploys don't publish image names. Call .build() on the "
-                    + "image to publish them, and pass the image it returns."
+                    "Workflow deploys don't publish image names. Remove .with_name() "
+                    + "here, and publish the image from a separate script if needed."
                 )
         return cls(
             image=image,
@@ -172,19 +172,19 @@ def _may_install_modules(image: Image) -> bool:
     )
 
 
-def _check_script_imports(
+def _check_task_imports(
     fn: Callable[..., Any],
     name: str,
     tasks: Sequence[TaskDefinition[Any, Any]],
     images: Sequence[Image],
 ) -> None:
-    """Raise when a loose script imports a task from a file that won't ship.
+    """Raise when the workflow's module imports a task from a file that won't ship.
 
-    Only the script itself ships, so every worker would fail on the import.
-    Warn instead when the image might have the module installed.
+    Only its package, or the script itself, ships, so every worker would fail on
+    the import. Warn instead when the image might have the module installed.
     """
     script = os.path.abspath(inspect.getfile(inspect.unwrap(fn)))
-    directory = os.path.dirname(script)
+    shipped = _package_dir(fn) or script
     imported = {id(value) for value in inspect.unwrap(fn).__globals__.values()}
     for task in tasks:
         module_name = task.fn.__module__
@@ -193,8 +193,8 @@ def _check_script_imports(
         modules = [sys.modules.get(".".join(parts[: i + 1])) for i in range(len(parts))]
         path = os.path.abspath(task.filename)
         if (
-            path == script
-            or not path.startswith(directory + os.sep)
+            path == shipped
+            or path.startswith(os.path.join(shipped, ""))
             or "site-packages" in path.split(os.sep)
             or not {id(value) for value in (task, *modules) if value} & imported
         ):
@@ -204,8 +204,8 @@ def _check_script_imports(
             continue
         message = (
             f"Workflow {name!r} uses task {task.name!r} from {path}, but only "
-            + f"{script} is deployed, so workers can't import it unless their image "
-            + "has it installed. Move both into a package, or add "
+            + f"{shipped} is deployed, so workers can't import it unless their image "
+            + "has it installed. Move both into one package, or add "
             + f".add_local_python_source({parts[0]!r}) to the image= of the workflow "
             + "and of every task that sets one."
         )
@@ -257,14 +257,13 @@ def prepare_workflow_deployment(
 ) -> WorkflowDeployment:
     """Build the request that deploys ``definition`` with ``tasks``."""
     resources = resources.inherit(Resources(image=Image.debian_slim()))
-    if _package_dir(definition.fn) is None:
-        specs = [resources] + [spec.inherit(resources) for _, spec in tasks]
-        _check_script_imports(
-            definition.fn,
-            definition.name,
-            [task for task, _ in tasks],
-            [spec.image for spec in specs if spec.image is not None],
-        )
+    specs = [resources] + [spec.inherit(resources) for _, spec in tasks]
+    _check_task_imports(
+        definition.fn,
+        definition.name,
+        [task for task, _ in tasks],
+        [spec.image for spec in specs if spec.image is not None],
+    )
     prepared_by_digest: dict[str, PreparedFiles] = {}
     # Tasks usually share Image objects; hash each one's local files once.
     image_sources: dict[int, list[function_pb.FunctionSourceMount]] = {}
