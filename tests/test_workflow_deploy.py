@@ -151,6 +151,7 @@ def test_tasks_are_grouped_by_spec(server):
         ({"memory": "512m"}, ValueError),
         ({"gpu": 1}, TypeError),
         ({"image": "python:3.11"}, TypeError),
+        ({"image": cc.Image.debian_slim().with_name("trainer")}, ValueError),
     ],
 )
 def test_invalid_options_fail_at_the_decorator(server, options, error):
@@ -261,34 +262,43 @@ def test_workflow_in_a_package_init_ships_the_package(server, tmp_path, monkeypa
     }
 
 
-@pytest.mark.parametrize("import_line", ["import {0}", "from {0} import fetch"])
+@pytest.mark.parametrize(
+    "import_line",
+    ["import {0}.tasks", "from {0} import tasks", "from {0}.tasks import fetch"],
+)
 def test_script_importing_tasks_needs_them_in_the_image(
     server, tmp_path, monkeypatch, import_line
 ):
-    sibling = f"sibling_tasks_{len(import_line)}"
-    (tmp_path / f"{sibling}.py").write_text(
+    package = f"taskpkg{len(import_line)}"
+    (tmp_path / package).mkdir()
+    (tmp_path / package / "__init__.py").write_text("")
+    (tmp_path / package / "tasks.py").write_text(
         "import chalkcompute as cc\n@cc.task\ndef fetch() -> None: ...\n"
     )
     for name, image in [
         ("bare", "cc.Image.debian_slim()"),
-        ("ships", f"cc.Image.debian_slim().add_local_python_source({sibling!r})"),
+        ("ships", f"cc.Image.debian_slim().add_local_python_source({package!r})"),
+        ("installs", f"cc.Image.debian_slim().pip_install([{package!r}])"),
     ]:
-        (tmp_path / f"{name}_{sibling}.py").write_text(
-            f"{import_line.format(sibling)}\n"
+        (tmp_path / f"{name}_{package}.py").write_text(
+            f"{import_line.format(package)}\n"
             + _WORKFLOW_SOURCE.replace("@cc.workflow", f"@cc.workflow(image={image})")
         )
     monkeypatch.syspath_prepend(str(tmp_path))
 
     with pytest.raises(cc.WorkflowError, match="add_local_python_source"):
-        importlib.import_module(f"bare_{sibling}").nightly.deploy()
+        importlib.import_module(f"bare_{package}").nightly.deploy()
     assert server.ensures == []
 
     WORKFLOW_REGISTRY.clear()
-    importlib.import_module(f"ships_{sibling}").nightly.deploy()
-    request = server.ensures[0]
-    # The image's files take /app, so the script moves aside.
-    assert [mount.mount_path for mount in request.groups[0].sources] == ["/app"]
-    assert [mount.mount_path for mount in request.sources] == ["/__chalk_source"]
+    with pytest.warns(UserWarning, match="add_local_python_source"):
+        importlib.import_module(f"installs_{package}").nightly.deploy()
+    assert len(server.ensures) == 1
+
+    WORKFLOW_REGISTRY.clear()
+    importlib.import_module(f"ships_{package}").nightly.deploy()
+    (mount,) = server.ensures[1].groups[0].sources
+    assert mount.mount_path == f"/app/{package}"
 
 
 def test_trailing_slash_mount_still_moves_the_script(server, tmp_path, monkeypatch):

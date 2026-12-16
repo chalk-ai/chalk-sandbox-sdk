@@ -9,6 +9,7 @@ import re
 import sys
 import time
 import uuid
+import warnings
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from decimal import ROUND_CEILING, Decimal
@@ -119,6 +120,11 @@ class Resources:
                     "Image.notebook() recipes cannot be used to deploy workflows. "
                     + "Use Image.debian_slim() or another concrete base image instead."
                 )
+            if image._publish_names:
+                raise ValueError(
+                    "Workflow deploys don't publish image names. Call .build() on the "
+                    + "image to publish them, and pass the image it returns."
+                )
         return cls(
             image=image,
             cpu=None if cpu is None else normalize_cpu(cpu),
@@ -157,6 +163,15 @@ def _package_dir(fn: Callable[..., Any]) -> str | None:
     return _package_dir_for_module(module_name)
 
 
+def _may_install_modules(image: Image) -> bool:
+    """Whether ``image`` could hold modules other than the local files added to it."""
+    return (
+        not image._base_image.startswith("python:")
+        or bool(image._env)
+        or any(step.step and step.step.field != "add_file" for step in image._steps)
+    )
+
+
 def _check_script_imports(
     fn: Callable[..., Any],
     name: str,
@@ -166,29 +181,37 @@ def _check_script_imports(
     """Raise when a loose script imports a task from a file that won't ship.
 
     Only the script itself ships, so every worker would fail on the import.
+    Warn instead when the image might have the module installed.
     """
     script = os.path.abspath(inspect.getfile(inspect.unwrap(fn)))
     directory = os.path.dirname(script)
     imported = {id(value) for value in inspect.unwrap(fn).__globals__.values()}
     for task in tasks:
         module_name = task.fn.__module__
+        parts = module_name.split(".")
+        # "import pkg.tasks" puts only pkg in the script's globals.
+        modules = [sys.modules.get(".".join(parts[: i + 1])) for i in range(len(parts))]
         path = os.path.abspath(task.filename)
         if (
             path == script
             or not path.startswith(directory + os.sep)
             or "site-packages" in path.split(os.sep)
-            or not {id(task), id(sys.modules.get(module_name))} & imported
+            or not {id(value) for value in (task, *modules) if value} & imported
         ):
             continue
-        top_level = module_name.split(".")[0]
-        if all(top_level in image._app_module_names() for image in images):
+        without = [i for i in images if parts[0] not in i._app_module_names()]
+        if not without:
             continue
-        raise WorkflowError(
+        message = (
             f"Workflow {name!r} uses task {task.name!r} from {path}, but only "
-            + f"{script} is deployed, so workers couldn't import it. Move both into "
-            + f"a package, or add .add_local_python_source({top_level!r}) to the "
-            + "image= of the workflow and of every task that sets one."
+            + f"{script} is deployed, so workers can't import it unless their image "
+            + "has it installed. Move both into a package, or add "
+            + f".add_local_python_source({parts[0]!r}) to the image= of the workflow "
+            + "and of every task that sets one."
         )
+        if not all(_may_install_modules(image) for image in without):
+            raise WorkflowError(message)
+        warnings.warn(message, stacklevel=2)
 
 
 def _workflow_source(
