@@ -930,7 +930,8 @@ class ScalingGroup:
             except (TimeoutError, *HTTP_TRANSPORT_ERRORS):
                 # An inconclusive application response must not hold up deployment.
                 return True, status
-            return True, status
+            # An empty 503 can indicate that the route isn't ready yet during deploy; retry
+            return bool(prefix), status
 
     def revisions(
         self,
