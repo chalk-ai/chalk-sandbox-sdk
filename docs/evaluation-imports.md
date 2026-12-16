@@ -89,8 +89,8 @@ Compare the two evaluations' scores.
 `insert_trajectory_trace(session_id, trajectory, format=...)` is the underlying call.
 The caller needs offline query permission in the run's environment. The
 destination session has the form `<evaluation run id>:<nonempty suffix>`. An
-authorized caller can select any suffix of an unfinished, unarchived run. The SDK
-normalizes vendor records into Chalk spans. A request can include up to 4,096
+authorized caller can select any suffix of an unarchived run before finalization
+begins. The SDK normalizes vendor records into Chalk spans. A request can include up to 4,096
 spans and 8 MiB of serialized data, and each recording can cover up to 24 hours.
 If supplied, `start_time` must fall between five minutes before the run was created
 and five minutes after the request time. It defaults to the request time.

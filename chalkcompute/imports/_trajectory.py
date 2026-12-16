@@ -67,9 +67,9 @@ def insert_trajectory_trace(
     a list of dictionaries. ``format`` selects the vendor's adapter.
     ``start_time`` shifts the earliest span to that instant, preserving durations.
     Naive timestamps use UTC. If it is unset, the server uses the request time.
-    The caller must have offline query permission in the environment of the
-    unfinished, unarchived evaluation run. Use that run's ID followed by a
-    colon and a nonempty session suffix. The replay flag must be enabled.
+    The caller must have offline query permission in the run's environment.
+    Use the run ID followed by a colon and a nonempty session suffix. The run
+    must be unarchived and still accepting tasks, and the replay flag must be enabled.
 
     The SDK makes one attempt. A failed or unacknowledged attempt may have
     written spans, and another attempt could duplicate them.

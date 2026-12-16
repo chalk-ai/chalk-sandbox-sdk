@@ -2690,7 +2690,7 @@ class InsertTrajectoryTraceRequest(Message[_InsertTrajectoryTraceRequestFields])
         session_id:
             Destination session in the caller's environment, in the form
             <evaluation run id>:<nonempty suffix>. Authorization is at the run level:
-            an authorized caller can select any suffix of an unfinished, unarchived run.
+            an authorized caller can select any suffix before the run starts finalizing.
 
             ```proto
             string session_id = 1;

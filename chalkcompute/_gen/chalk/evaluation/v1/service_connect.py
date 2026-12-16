@@ -447,8 +447,8 @@ class EvaluationServiceClientSync(ConnectClientSync):
         """
         Insert a pre-recorded trajectory as trace spans in a session, typically from an
         evaluation task that replays a recorded agent run for scoring.
-        Only sessions of an unfinished, unarchived evaluation run in the caller's environment
-        are accepted (see `InsertTrajectoryTraceRequest.session_id`).
+        Only sessions of an active, unarchived run in the caller's environment are
+        accepted, until finalization starts (see `InsertTrajectoryTraceRequest.session_id`).
         Not idempotent: retrying a call that may have succeeded can duplicate its spans.
         """
         return self.execute_unary(
