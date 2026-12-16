@@ -66,7 +66,7 @@ from chalkcompute._http import (
 )
 from chalkcompute._naming import sanitize_dns_label
 from chalkcompute._quota_error import QuotaExceededError, _translate_quota_error
-from chalkcompute._image_build import normalize_image_volumes
+from chalkcompute._image_build import normalize_image_volumes, selected_image_name
 from chalkcompute._secret import SecretScope, resolve_lazy_secrets
 from chalkcompute._remote_function_tracing import (
     TracingPolicyConfig,
@@ -753,6 +753,7 @@ class ScalingGroup:
         container_spec = ContainerSpec(
             name=sg_name,
             image=self._built_image_uri,
+            image_name=selected_image_name(self._image),
             entrypoint=self._entrypoint,
             cpu=self._cpu,
             compute_class=self._compute_class,
@@ -929,7 +930,8 @@ class ScalingGroup:
             except (TimeoutError, *HTTP_TRANSPORT_ERRORS):
                 # An inconclusive application response must not hold up deployment.
                 return True, status
-            return True, status
+            # An empty 503 can indicate that the route isn't ready yet during deploy; retry
+            return bool(prefix), status
 
     def revisions(
         self,
