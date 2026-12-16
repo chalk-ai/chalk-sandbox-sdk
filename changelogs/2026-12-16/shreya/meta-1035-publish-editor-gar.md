@@ -1,0 +1,1 @@
+- Publish the function editor image to Google Artifact Registry after each successful chalkcompute release.

@@ -31,7 +31,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: python -m unittest discover -s tests -p test_verify_release_wheel.py
+      - run: python -m unittest discover -s tests -p 'test_*release*.py'
 
   build-linux:
     name: "Build ${{ matrix.platform.name }} wheel (py${{ matrix.python_version }})"
@@ -381,6 +381,69 @@ jobs:
         with:
           packages-dir: dist/
           skip-existing: true
+
+  publish-editor-image:
+    name: "Publish function editor image (${{ matrix.ref }})"
+    needs: [publish]
+    if: github.event_name == 'release'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - ref: dev
+            registry: us-central1-docker.pkg.dev
+            project: chalk-develop
+          - ref: main
+            registry: us-east4-docker.pkg.dev
+            project: chalk-prod
+    environment: function-editor-${{ matrix.ref }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: dist-manylinux-x86_64-py3.14
+          path: ${{ runner.temp }}/editor
+
+      - name: Read the matching function editor driver
+        env:
+          GH_TOKEN: ${{ secrets.CHALK_PRIVATE_READ_TOKEN }}
+        run: |
+          gh api -H 'Accept: application/vnd.github.raw+json' \
+            'repos/chalk-ai/chalk-private/contents/frontend/components/external-functions/function-editor/use-editor-sandbox.ts?ref=${{ matrix.ref }}' \
+            > "$RUNNER_TEMP/editor.ts"
+
+      - name: Build and smoke test the verified release wheel
+        id: build
+        run: |
+          tag=$(python3 -m scripts.prepare_editor_image "$RUNNER_TEMP/editor.ts" "$RUNNER_TEMP/editor")
+          image="${{ matrix.registry }}/${{ matrix.project }}/base-images/chalk_function_editor:$tag"
+          docker build --platform linux/amd64 -f scripts/function-editor.Dockerfile -t "$image" "$RUNNER_TEMP/editor"
+          echo 'import chalkcompute' | docker run --rm -i --network none "$image" python /opt/chalk/deploy_driver.py -
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+
+      - name: Authenticate to GAR
+        id: auth
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ vars.CHALK_EDITOR_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.CHALK_EDITOR_SERVICE_ACCOUNT }}
+          token_format: access_token
+          create_credentials_file: false
+
+      - name: Push the versioned editor image
+        env:
+          ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
+          IMAGE: ${{ steps.build.outputs.image }}
+        run: |
+          echo "$ACCESS_TOKEN" | docker login -u oauth2accesstoken --password-stdin "${{ matrix.registry }}"
+          docker push "$IMAGE"
 
   notify-docs:
     name: "Regenerate ChalkCompute reference"
