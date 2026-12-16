@@ -219,10 +219,11 @@ dependencies = [
 [[package]]
 name = "chalk-protos"
 version = "0.0.0"
-source = "git+https://github.com/chalk-ai/chalk-private.git?rev=e7aee7b50d0332a576f9cb2f3bdf052ea2555fee#e7aee7b50d0332a576f9cb2f3bdf052ea2555fee"
+source = "git+https://github.com/chalk-ai/chalk-private.git?rev=d62291edce65cc908e73b663fb34978f9347cba3#d62291edce65cc908e73b663fb34978f9347cba3"
 dependencies = [
- "chalk_arrow_protos 0.0.0 (git+https://github.com/chalk-ai/chalk-private.git?rev=e7aee7b50d0332a576f9cb2f3bdf052ea2555fee)",
- "chalk_metrics_protos 0.0.0 (git+https://github.com/chalk-ai/chalk-private.git?rev=e7aee7b50d0332a576f9cb2f3bdf052ea2555fee)",
+ "chalk_arrow_protos 0.0.0 (git+https://github.com/chalk-ai/chalk-private.git?rev=d62291edce65cc908e73b663fb34978f9347cba3)",
+ "chalk_core_protos",
+ "chalk_metrics_protos 0.0.0 (git+https://github.com/chalk-ai/chalk-private.git?rev=d62291edce65cc908e73b663fb34978f9347cba3)",
  "prost",
  "prost-build",
  "prost-types",
@@ -243,10 +244,24 @@ dependencies = [
 [[package]]
 name = "chalk_arrow_protos"
 version = "0.0.0"
-source = "git+https://github.com/chalk-ai/chalk-private.git?rev=e7aee7b50d0332a576f9cb2f3bdf052ea2555fee#e7aee7b50d0332a576f9cb2f3bdf052ea2555fee"
+source = "git+https://github.com/chalk-ai/chalk-private.git?rev=d62291edce65cc908e73b663fb34978f9347cba3#d62291edce65cc908e73b663fb34978f9347cba3"
 dependencies = [
  "prost",
  "prost-build",
+]
+
+[[package]]
+name = "chalk_core_protos"
+version = "0.0.0"
+source = "git+https://github.com/chalk-ai/chalk-private.git?rev=d62291edce65cc908e73b663fb34978f9347cba3#d62291edce65cc908e73b663fb34978f9347cba3"
+dependencies = [
+ "chalk_arrow_protos 0.0.0 (git+https://github.com/chalk-ai/chalk-private.git?rev=d62291edce65cc908e73b663fb34978f9347cba3)",
+ "chalk_metrics_protos 0.0.0 (git+https://github.com/chalk-ai/chalk-private.git?rev=d62291edce65cc908e73b663fb34978f9347cba3)",
+ "prost",
+ "prost-build",
+ "prost-types",
+ "tonic",
+ "tonic-build",
 ]
 
 [[package]]
@@ -262,7 +277,7 @@ dependencies = [
 [[package]]
 name = "chalk_metrics_protos"
 version = "0.0.0"
-source = "git+https://github.com/chalk-ai/chalk-private.git?rev=e7aee7b50d0332a576f9cb2f3bdf052ea2555fee#e7aee7b50d0332a576f9cb2f3bdf052ea2555fee"
+source = "git+https://github.com/chalk-ai/chalk-private.git?rev=d62291edce65cc908e73b663fb34978f9347cba3#d62291edce65cc908e73b663fb34978f9347cba3"
 dependencies = [
  "prost",
  "prost-build",
@@ -283,10 +298,10 @@ dependencies = [
 [[package]]
 name = "chalk_remote_call_client"
 version = "0.0.0"
-source = "git+https://github.com/chalk-ai/chalk-private.git?rev=e7aee7b50d0332a576f9cb2f3bdf052ea2555fee#e7aee7b50d0332a576f9cb2f3bdf052ea2555fee"
+source = "git+https://github.com/chalk-ai/chalk-private.git?rev=d62291edce65cc908e73b663fb34978f9347cba3#d62291edce65cc908e73b663fb34978f9347cba3"
 dependencies = [
  "bytes",
- "chalk-protos 0.0.0 (git+https://github.com/chalk-ai/chalk-private.git?rev=e7aee7b50d0332a576f9cb2f3bdf052ea2555fee)",
+ "chalk-protos 0.0.0 (git+https://github.com/chalk-ai/chalk-private.git?rev=d62291edce65cc908e73b663fb34978f9347cba3)",
  "chalk_service_auth",
  "fastrand",
  "prost",
@@ -298,15 +313,16 @@ dependencies = [
  "tokio-stream",
  "tokio-util",
  "tonic",
+ "tower 0.4.13",
 ]
 
 [[package]]
 name = "chalk_service_auth"
 version = "0.0.0"
-source = "git+https://github.com/chalk-ai/chalk-private.git?rev=e7aee7b50d0332a576f9cb2f3bdf052ea2555fee#e7aee7b50d0332a576f9cb2f3bdf052ea2555fee"
+source = "git+https://github.com/chalk-ai/chalk-private.git?rev=d62291edce65cc908e73b663fb34978f9347cba3#d62291edce65cc908e73b663fb34978f9347cba3"
 dependencies = [
  "anyhow",
- "chalk-protos 0.0.0 (git+https://github.com/chalk-ai/chalk-private.git?rev=e7aee7b50d0332a576f9cb2f3bdf052ea2555fee)",
+ "chalk-protos 0.0.0 (git+https://github.com/chalk-ai/chalk-private.git?rev=d62291edce65cc908e73b663fb34978f9347cba3)",
  "prost-types",
  "secrecy",
  "tokio",
@@ -2426,6 +2442,7 @@ version = "0.1.44"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "63e71662fa4b2a2c3a26f570f037eb95bb1f85397f3cd8076caed2f026a6d100"
 dependencies = [
+ "log",
  "pin-project-lite",
  "tracing-attributes",
  "tracing-core",
