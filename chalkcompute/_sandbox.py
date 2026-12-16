@@ -72,7 +72,7 @@ from chalkcompute._gen.chalk.sandbox.v1 import (
     runtime_service_connect as runtime_connect,
 )
 from chalkcompute._gen.chalk.sandbox.v2 import process_service_pb as process_pb
-from chalkcompute._image_build import normalize_image_volumes
+from chalkcompute._image_build import normalize_image_volumes, selected_image_name
 from chalkcompute._gen.chalk.sandbox.v2 import service_pb as pb
 from chalkcompute._gen.chalk.sandbox.v2 import service_connect as pb_connect
 from chalkcompute._gen.chalk.sandbox.v2 import snapshot_service_pb as snapshot_pb
@@ -2552,6 +2552,7 @@ class SandboxClient:
     ) -> None:
         spec = ContainerSpec(
             image=image,
+            image_name=selected_image_name(sandbox._image),
             name=sandbox._name,
             entrypoint=(
                 sandbox._entrypoint

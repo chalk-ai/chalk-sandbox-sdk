@@ -292,6 +292,53 @@ def test_redeploy_preserves_callable_and_desired_spec(
     assert fn._bind_call_arguments((), {}) == (41,)
 
 
+def test_function_startup_snapshot_requires_explicit_opt_in(monkeypatch):
+    def add(x: int) -> int:
+        return x
+
+    client = Client([complete() for _ in range(4)])
+    client._env_id = None
+    monkeypatch.setattr(function_module, "ConnectClient", lambda **kwargs: client)
+    monkeypatch.setattr(RemoteFunction, "_start_background_deploy", lambda _: None)
+    monkeypatch.setattr(
+        RemoteFunction, "_build_deploy_image", lambda _: Image("python:3.11")
+    )
+
+    tags = {"team": "inference"}
+    function_module.function(add, tags=tags).deploy()
+    function_module.function(add, tags=tags, enable_snapshots=False).deploy()
+    opted_in = function_module.function(tags=tags, enable_snapshots=True)(add)
+    opted_in.deploy()
+    opted_in.with_options().deploy()
+
+    default, disabled, enabled, redeployed = (
+        request.spec.version_spec for request in client.requests
+    )
+    assert default == disabled
+    assert enabled == redeployed
+    assert dict(default.spec.container_spec.tags) == {"team": "inference"}
+    assert dict(enabled.spec.container_spec.tags) == {
+        "team": "inference",
+        "chalk.ai/tag-function-startup-snapshot-request": "true",
+    }
+    assert tags == {"team": "inference"}
+    del enabled.spec.container_spec.tags[
+        "chalk.ai/tag-function-startup-snapshot-request"
+    ]
+    assert enabled == default
+
+
+def test_function_rejects_snapshot_intent_in_user_tags():
+    def add(x: int) -> int:
+        return x
+
+    with pytest.raises(ValueError, match="Use enable_snapshots=True"):
+        function_module.function(
+            add,
+            tags={"chalk.ai/tag-function-startup-snapshot-request": "true"},
+        )
+
+
 @pytest.mark.parametrize(
     "target", [None, ExecutionBackend.ENVIRONMENT, ExecutionBackend.SERVERLESS]
 )
@@ -476,3 +523,108 @@ def test_source_tree_identity_does_not_reopen_prepared_files(tmp_path):
     digest = mounts[0].tree_digest
     path.unlink()
     assert prepared[digest].commit_id == digest
+
+
+@pytest.mark.parametrize("kind", ["function", "class"])
+@pytest.mark.parametrize("materialized", [False, True])
+def test_deploy_preserves_materialized_image_or_names_final_runtime(
+    kind, materialized, monkeypatch, tmp_path
+):
+    from chalkcompute._cls import RemoteClass, method
+    from chalkcompute._function import _make_base_image
+
+    def add(x: int) -> int:
+        return x + 1
+
+    class Adder:
+        @method
+        def add(self, x: int) -> int:
+            return x + 1
+
+    original = (
+        Image._from_built("registry/input:built", [VolumeMount("assets", "/assets", 7)])
+        if materialized
+        else Image.debian_slim()
+    )
+    if materialized:
+        source = tmp_path / "config.py"
+        source.write_text("value = 1\n")
+        original = original.add_local_file(str(source), "/config/config.py")
+    image = original.with_name("function")
+    deployable = (
+        RemoteFunction(add, image=image)
+        if kind == "function"
+        else RemoteClass(Adder, image=image)
+    )
+    response = complete()
+    response.result.value.scaling_group.spec = sg.ScalingGroupSpec(
+        container_spec=container_pb.ChalkContainerSpec(
+            image="registry/input:built" if materialized else "registry/runtime:built"
+        )
+    )
+
+    class PublishClient(Client):
+        def call(self, rpc, request, **kwargs):
+            if rpc.name == "publish_image_tags":
+                self.publication = request
+                return sandbox.PublishImageTagsResponse()
+            return super().call(rpc, request, **kwargs)
+
+    client = PublishClient([response])
+    client._env_id = None
+    deployable._client = client
+    deployable.deploy()
+    request = client.requests[0]
+    if materialized:
+        assert _make_base_image(image) is image
+        assert request.spec.image == Image.base("registry/input:built").to_proto()
+        assert (
+            "PYTHONPATH" not in request.spec.version_spec.spec.container_spec.env_vars
+        )
+    else:
+        assert request.spec.image.steps
+        assert request.spec.image.env["CHALK_REMOTE_FUNCTION"] == "1"
+    assert request.spec.sources
+    assert (
+        request.spec.version_spec.spec.container_spec.env_vars["CHALK_REMOTE_FUNCTION"]
+        == "1"
+    )
+    assert client.publication.names == ["function:latest"]
+    assert (
+        client.publication.image.value
+        == response.result.value.scaling_group.spec.container_spec.image
+    )
+    assert not original._publish_names
+
+
+def test_name_publish_failure_reports_registered_function_and_can_retry():
+    response = complete()
+    response.result.value.scaling_group.spec = sg.ScalingGroupSpec(
+        container_spec=container_pb.ChalkContainerSpec(image="registry/runtime:built")
+    )
+    error = RpcError(Code.PERMISSION_DENIED, "image publishing denied")
+
+    class PublishClient(Client):
+        publications = 0
+
+        def call(self, rpc, request, **kwargs):
+            if rpc.name == "publish_image_tags":
+                self.publications += 1
+                if self.publications == 1:
+                    raise error
+                return sandbox.PublishImageTagsResponse()
+            return super().call(rpc, request, **kwargs)
+
+    client = PublishClient([response, response])
+    image = Image("python").with_name("function")
+    with pytest.raises(
+        deployment.ConnectError, match="Function 'test' was registered"
+    ) as raised:
+        run(client, image)
+    assert raised.value.__cause__ is error
+    message = str(raised.value)
+    assert "not rolled back" in message and "Retry deployment" in message
+    assert "function:latest" in message and "registry/runtime:built" in message
+    assert len(client.requests) == 1
+    assert run(client, image).reused_version
+    assert len(client.requests) == client.publications == 2

@@ -19,6 +19,7 @@ from urllib.parse import urlparse
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError as ConnectRpcError
 from connectrpc.protocol import ProtocolType
+from protobuf import Oneof
 
 from chalkcompute._auth_config import (
     ArgumentSource,
@@ -139,6 +140,11 @@ def service_auth_context_from_env() -> ServiceAuthContext | None:
         return None
 
 
+def function_snapshot_activation_id() -> str | None:
+    """Return the host-published generation of this function's ambient auth."""
+    return os.environ.get("CHALK_FUNCTION_SNAPSHOT_ACTIVATION_ID") or None
+
+
 def chalk_client_from_env(
     *,
     api_server: str | None = None,
@@ -212,8 +218,25 @@ class ConnectClient:
         self._web_identity_token_file: str | None = None
         self._web_identity_cached_at: float | None = None
         self._web_identity_cache_ttl_seconds = _WEB_IDENTITY_MAX_CACHE_TTL_SECONDS
+        self._auth_activation_id = function_snapshot_activation_id()
 
     def _ensure_auth(self) -> None:
+        activation_id = function_snapshot_activation_id()
+        if self._chalk_client is None and self._auth_activation_id != activation_id:
+            self.close()
+            self._api_server = None
+            self._access_token = None
+            self._env_id = None
+            self._headers = None
+            self._grpc_engines = {}
+            self._environment_id_to_name = {}
+            self._environment_id_to_authority = {}
+            self._service_prefixes = {}
+            self._primary_environment = None
+            self._web_identity_token_file = None
+            self._web_identity_cached_at = None
+            self._auth_activation_id = activation_id
+
         identity_token_file = web_identity_token_file_from_env()
         if identity_token_file is not None:
             if (
@@ -718,8 +741,12 @@ def build_image(
         If the build fails or an explicitly configured timeout expires.
     """
     image_spec = image.to_proto()
-    image_uri = image.as_image_uri_if_possible()
+    image_uri = (
+        image._base_image if image._materialized else image.as_image_uri_if_possible()
+    )
+    materialize = materialize or bool(image._publish_names and not image._materialized)
     if image_uri is not None and not materialize:
+        publish_image_names(client, image_uri, image._publish_names)
         return image_uri
 
     stub = client.stub(image_connect.CustomImageServiceClientSync)
@@ -731,17 +758,33 @@ def build_image(
     )
     status = response.status
     if status in ("exists", "succeeded"):
+        publish_image_names(client, response.image, image._publish_names)
         return response.image
     if status == "failed":
         raise ConnectError(f"Image build failed: {response.error or 'unknown'}")
 
-    return wait_for_image_build(
+    image_uri = wait_for_image_build(
         client,
         response.build_id,
         poll_interval=poll_interval,
         timeout=timeout,
         progress_parent=progress_parent,
     )
+    publish_image_names(client, image_uri, image._publish_names)
+    return image_uri
+
+
+def publish_image_names(
+    client: ConnectClient, image_ref: str, names: tuple[str, ...]
+) -> None:
+    """Publish pending recipe names using the caller's authenticated connection."""
+    if names:
+        client.call(
+            client.stub(image_connect.CustomImageServiceClientSync).publish_image_tags,
+            image_pb.PublishImageTagsRequest(
+                image=Oneof("image_ref", image_ref), names=list(names)
+            ),
+        )
 
 
 def wait_for_image_build(

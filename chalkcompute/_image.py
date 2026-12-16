@@ -114,6 +114,27 @@ class Image:
         self._volume_mounts: tuple[VolumeMount, ...] = ()
         self._built = False
         self._materialized = False
+        self._image_name: str | None = None
+        self._publish_names: tuple[str, ...] = ()
+
+    def with_name(self, name: str, *additional_names: str) -> Image:
+        """Name the image produced by the next build or Function/Class deployment.
+
+        Names are published atomically only after the final image is ready.
+        A bare name defaults to :latest. This method performs no network
+        calls and leaves the original image unchanged. Calling it again replaces
+        the pending names. To name an existing artifact immediately, use publish().
+        """
+        image = self._copy()
+        image._built = self._built
+        image._materialized = self._materialized
+        image._image_name = self._image_name
+        image._publish_names = tuple(
+            dict.fromkeys(
+                normalize_image_name(value) for value in (name, *additional_names)
+            )
+        )
+        return image
 
     def publish(
         self,
@@ -156,19 +177,11 @@ class Image:
                 "Publishing an image with pinned volume mounts would lose its files. "
                 'Use strategy="copy" for local files and pass volumes to the workload instead.'
             )
-        from chalkcompute._connect import ConnectClient
-        from chalkcompute._gen.chalk.sandbox.v1 import service_connect
+        from chalkcompute._connect import ConnectClient, publish_image_names
 
         client = ConnectClient(chalk_client=chalk_client)
         try:
-            stub = client.stub(service_connect.CustomImageServiceClientSync)
-            client.call(
-                stub.publish_image_tags,
-                pb.PublishImageTagsRequest(
-                    image=Oneof("image_ref", self._base_image),
-                    names=names,
-                ),
-            )
+            publish_image_names(client, self._base_image, tuple(names))
         finally:
             client.close()
 
@@ -183,7 +196,8 @@ class Image:
 
         Accepts ``analytics`` or ``analytics:v1``. An omitted tag defaults
         to latest. The returned image pins the resolved artifact and
-        works with every ``image=`` parameter.
+        works with every ``image=`` parameter. The selected name is retained
+        for display; workloads continue to use the pinned artifact.
         """
         name = normalize_image_name(name)
         from chalkcompute._connect import ConnectClient, ConnectError
@@ -200,7 +214,7 @@ class Image:
             client.close()
         if response.build is None or not response.build.image_ref:
             raise ConnectError("Named image response has no built image reference")
-        return cls._from_built(response.build.image_ref, ())
+        return cls._from_built(response.build.image_ref, (), image_name=name)
 
     @staticmethod
     def remove_tags(
@@ -365,7 +379,14 @@ class Image:
             raise TypeError(
                 'publish_as must be a sequence of names, e.g. ["analytics:v1"]'
             )
-        publish_names = [normalize_image_name(value) for value in publish_as or ()]
+        publish_names = list(
+            dict.fromkeys(
+                (
+                    *self._publish_names,
+                    *(normalize_image_name(value) for value in publish_as or ()),
+                )
+            )
+        )
         materialize = materialize or bool(publish_names)
         if publish_names:
             volumes = list(volumes) if volumes is not None else []
@@ -385,12 +406,19 @@ class Image:
                     self._base_image,
                     self._volume_mounts,
                     materialized=self._materialized,
+                    image_name=self._image_name,
                 )
                 if publish_names:
                     image.publish(*publish_names, chalk_client=chalk_client)
                 return image
+        recipe = self
+        if self._publish_names:
+            recipe = self._copy()
+            recipe._built = self._built
+            recipe._materialized = self._materialized
+            recipe._publish_names = ()
         image = build_image_snapshot(
-            self,
+            recipe,
             volumes=volumes,
             name=name,
             materialize=materialize,
@@ -404,7 +432,12 @@ class Image:
 
     @classmethod
     def _from_built(
-        cls, uri: str, volumes: Iterable[VolumeMount], *, materialized: bool = True
+        cls,
+        uri: str,
+        volumes: Iterable[VolumeMount],
+        *,
+        materialized: bool = True,
+        image_name: str | None = None,
     ) -> Image:
         """Create a built image from an image URI and pinned volumes.
 
@@ -418,6 +451,8 @@ class Image:
         materialized
             Whether the URI is registered as a Chalk image artifact.
             False indicates a plain registry URI returned by the build shortcut.
+        image_name
+            Selected published name, retained only as display provenance.
 
         Returns
         -------
@@ -428,6 +463,7 @@ class Image:
         image._volume_mounts = tuple(volumes)
         image._built = True
         image._materialized = materialized
+        image._image_name = image_name
         return image
 
     def to_json(self) -> str:
@@ -436,7 +472,7 @@ class Image:
         Returns
         -------
         str
-            JSON containing the image URI and pinned volumes.
+            JSON containing the image URI, pinned volumes, and pending names.
 
         Raises
         ------
@@ -462,8 +498,12 @@ class Image:
             "image_uri": self._base_image,
             "volumes": volumes,
         }
+        if self._image_name is not None:
+            data["image_name"] = self._image_name
         if not self._materialized:
             data["materialized"] = False
+        if self._publish_names:
+            data["publish_names"] = list(self._publish_names)
         return json.dumps(data, sort_keys=True)
 
     @classmethod
@@ -496,11 +536,21 @@ class Image:
                 raise ValueError("Unsupported built image schema version")
             if not isinstance(data["image_uri"], str):
                 raise ValueError("image_uri must be a string")
+            image_name = data.get("image_name")
+            if image_name is not None:
+                if not isinstance(image_name, str):
+                    raise ValueError("image_name must be a string")
+                image_name = normalize_image_name(image_name)
             if not isinstance(data["volumes"], list):
                 raise ValueError("volumes must be a list")
             materialized = data.get("materialized", True)
             if type(materialized) is not bool:
                 raise ValueError("materialized must be a boolean")
+            publish_names = data.get("publish_names", [])
+            if not isinstance(publish_names, list) or any(
+                not isinstance(name, str) for name in publish_names
+            ):
+                raise ValueError("publish_names must be a list of image names")
             mounts = []
             for volume in data["volumes"]:
                 if not isinstance(volume, dict):
@@ -529,9 +579,13 @@ class Image:
                 ):
                     raise ValueError("Invalid pinned image mount")
                 mounts.append(mount)
-            return cls._from_built(
-                data["image_uri"], merge_mounts(mounts), materialized=materialized
+            image = cls._from_built(
+                data["image_uri"],
+                merge_mounts(mounts),
+                materialized=materialized,
+                image_name=image_name,
             )
+            return image.with_name(*publish_names) if publish_names else image
         except (TypeError, KeyError) as exc:
             raise ValueError("Invalid built image spec") from exc
 
@@ -670,6 +724,7 @@ class Image:
         new._env = dict(self._env)
         new._lazy_local_files = set(self._lazy_local_files)
         new._volume_mounts = self._volume_mounts
+        new._publish_names = self._publish_names
         return new
 
     def run_commands(self, *commands: str) -> Image:
@@ -1187,6 +1242,7 @@ class Image:
             )
         new = self._copy()
         if strategy == "volume":
+            new._materialized = self._materialized
             _validate_lazy_local_file_destination(dest)
             src_path = Path(src).resolve()
             if not src_path.exists():
@@ -1283,6 +1339,8 @@ class Image:
         )
 
         new = self._copy()
+        if strategy == "volume":
+            new._materialized = self._materialized
         src_path = Path(src)
         ignore_patterns = collect_ignore_patterns(src_path)
         _extra_exclude = exclude or []
