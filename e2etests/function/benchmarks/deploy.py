@@ -14,12 +14,8 @@ from typing import Any
 import uuid
 
 from chalkcompute import Image, RemoteFunction
+from e2etests.benchmarks.harness import BenchmarkFailure, positive_int, run_benchmark
 from e2etests.function.benchmarks.probe import read_image_marker
-from e2etests.volume.benchmarks.harness import (
-    BenchmarkFailure,
-    positive_int,
-    run_benchmark,
-)
 
 CASE = "function-deploy"
 
@@ -110,7 +106,7 @@ def cli(argv: list[str] | None = None) -> None:
     if output is None and not os.environ.get("CHALK_BENCHMARK_PYPERF_OUTPUT"):
         timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
         output = Path("benchmark-results") / f"{CASE}-{timestamp}.json"
-    run_benchmark(CASE, lambda: benchmark(args.trials), output=output, archive=False)
+    run_benchmark(CASE, lambda: benchmark(args.trials), output=output)
     if output is not None:
         print(f"Results: {output}")
 

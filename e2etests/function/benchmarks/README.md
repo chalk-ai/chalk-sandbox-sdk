@@ -32,15 +32,14 @@ top-level `e2etests` directory with the probe.
 The CLI prints medians and writes each sample in seconds to a timestamped
 pyperf JSON file under `benchmark-results/`. Use `--output path.json` to select
 a file. Buildkite sets `CHALK_BENCHMARK_PYPERF_OUTPUT` for the shared uploader.
-The volume harness adds a status record and retains completed samples if a
+The shared harness adds a status record and retains completed samples if a
 later deployment fails. Function results skip the volume-specific archive.
 
 ## Buildkite and Grafana
 
 The daily sandbox benchmark pipeline runs three pairs each on `staging/ftqa`
-and `meta-ci` at 6 am Pacific on `main`. The [justfile](justfile) selects the
-environment and passes the pyperf file to the shared benchmark runner.
-The runner uploads the suite
+and `meta-ci` at 6 am Pacific on `main`. The [shared CI runner](../../benchmarks/README.md)
+uses the [function recipe](ci.just) and uploads the suite
 `Function Deployment Benchmarks (<environment>)` and case `function-deploy`
 to the benchmark results server, including a status row on failure.
 
@@ -53,4 +52,4 @@ The latency tiles show the latest successful job in the selected range.
 Each chart point summarizes one successful job. With three pairs, the p95
 is sensitive to a single slow deployment. The success rate includes all jobs
 that uploaded a status. The recent jobs table includes partial results and
-links to Buildkite for individual trial timings and build logs.
+links to Buildkite for job status and error logs.

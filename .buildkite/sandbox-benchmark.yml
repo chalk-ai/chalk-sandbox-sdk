@@ -13,68 +13,39 @@ env:
   MUTE_VOLUME_BENCHMARK_ALERTS: "1"
 
 steps:
-  # To add a new benchmark:
-  #   1. Write a module that emits pyperf JSON to $CHALK_BENCHMARK_PYPERF_OUTPUT
-  #   2. Add a step that sources setup-benchmark-env.sh then calls run-benchmark.sh
-
-  - label: ":bar_chart: Sandbox TTI ({{matrix}})"
+  # Recipes and workload arguments live in e2etests/benchmarks/justfile.
+  - label: ":bar_chart: {{matrix.benchmark}} ({{matrix.environment}})"
+    command: &run-benchmark >-
+      just --justfile e2etests/benchmarks/justfile
+      "{{matrix.benchmark}}" "{{matrix.environment}}"
     matrix:
-      - "staging/ftqa"
-      - "meta-ci"
-    command: |
-      source .buildkite/select-env-file.sh "{{matrix}}"
-      source .buildkite/setup-benchmark-env.sh
-      .buildkite/run-benchmark.sh \
-        --suite "Sandbox TTI Benchmarks ({{matrix}})" \
-        --case  "sandbox-tti" \
-        --tags  "sandbox,compute,tti,{{matrix}}" \
-        -- uv run python -m sandbox_benchmark.pyperf_adapter \
-          --mode all \
-          --iterations 5 \
-          --cpu 250m \
-          --memory 512Mi \
-          --min-success-rate 1.0 \
-          --max-p95-ms 60000
-    agents:
+      setup:
+        environment: &environments
+          - "staging/ftqa"
+          - "meta-ci"
+        benchmark:
+          - "sandbox-tti"
+          - "function-deploy"
+    agents: &benchmark-agents
       queue: compile-runner-s
     timeout_in_minutes: 60
-    retry:
-      automatic:
-        - exit_status: -1
-          limit: 2
-
-  - label: ":bar_chart: Function deployment ({{matrix}})"
-    command: >-
-      just --justfile e2etests/function/benchmarks/justfile deploy "{{matrix}}"
-    matrix:
-      - "staging/ftqa"
-      - "meta-ci"
-    agents:
-      queue: compile-runner-s
-    timeout_in_minutes: 60
-    retry:
+    retry: &benchmark-retry
       automatic:
         - exit_status: -1
           limit: 2
 
   - label: ":bar_chart: Volume {{matrix.benchmark}} ({{matrix.environment}})"
-    command: >-
-      just --justfile e2etests/volume/benchmarks/justfile
-      "{{matrix.benchmark}}"
-      "{{matrix.environment}}"
+    command: *run-benchmark
     matrix:
       setup:
-        environment:
-          - "staging/ftqa"
-          - "meta-ci"
+        environment: *environments
         benchmark:
           - "fio"
           - "model-load"
           - "model-download"
           - "git-repo"
           - "api-throughput"
-    agents:
-      queue: compile-runner-s
+    agents: *benchmark-agents
     timeout_in_minutes: 90
     notify:
       - slack:
@@ -85,7 +56,4 @@ steps:
           build.branch == "main" &&
           step.outcome == "hard_failed" &&
           build.env("MUTE_VOLUME_BENCHMARK_ALERTS") != "1"
-    retry:
-      automatic:
-        - exit_status: -1
-          limit: 2
+    retry: *benchmark-retry

@@ -745,7 +745,7 @@
       ],
       "title": "Recent benchmark jobs",
       "type": "table",
-      "description": "Includes partial results from failed jobs. Pairs counts verified warm deployments. Open the Buildkite link for individual timings."
+      "description": "Includes partial results from failed jobs. The Pairs column counts verified warm deployments. Open Buildkite for job status and error logs."
     }
   ],
   "refresh": "",

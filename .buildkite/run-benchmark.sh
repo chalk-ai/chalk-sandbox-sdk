@@ -4,7 +4,7 @@
 #
 # Usage:
 #   .buildkite/run-benchmark.sh \
-#     --suite "Sandbox TTI Benchmarks" \
+#     --environment meta-ci --suite "Sandbox TTI Benchmarks" \
 #     --case  "sandbox-tti" \
 #     -- python -m sandbox_benchmark.pyperf_adapter --mode all --iterations 20
 #
@@ -13,6 +13,7 @@
 #
 set -euo pipefail
 
+ENVIRONMENT=""
 SUITE_NAME=""
 CASE_NAME=""
 TAGS=""
@@ -20,6 +21,7 @@ BENCHMARK_CMD=()
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --environment) ENVIRONMENT="$2"; shift 2 ;;
     --suite) SUITE_NAME="$2"; shift 2 ;;
     --case)  CASE_NAME="$2";  shift 2 ;;
     --tags)  TAGS="$2";       shift 2 ;;
@@ -29,8 +31,15 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ -z "$SUITE_NAME" || -z "$CASE_NAME" || ${#BENCHMARK_CMD[@]} -eq 0 ]]; then
-  echo "Usage: $0 --suite <name> --case <name> [--tags <t1,t2>] -- <command...>" >&2
+  echo "Usage: $0 [--environment <env>] --suite <name> --case <name> [--tags <t1,t2>] -- <command...>" >&2
   exit 1
+fi
+
+if [[ -n "$ENVIRONMENT" ]]; then
+  source .buildkite/select-env-file.sh "$ENVIRONMENT"
+  source .buildkite/setup-benchmark-env.sh
+  SUITE_NAME="$SUITE_NAME ($ENVIRONMENT)"
+  TAGS="${TAGS:+$TAGS,}$ENVIRONMENT"
 fi
 
 : "${BENCHMARK_RESULTS_URL:?must be set}"
@@ -53,7 +62,12 @@ export CHALK_BENCHMARK_PYPERF_OUTPUT="$PYPERF_OUTPUT"
 
 echo "--- :bar_chart: Run benchmark: ${CASE_NAME}"
 BENCHMARK_EXIT=0
-"${BENCHMARK_CMD[@]}" || BENCHMARK_EXIT=$?
+# Keep timing tables and SDK progress out of CI logs. Preserve stderr for failures.
+if [[ "${BUILDKITE:-}" == "true" ]]; then
+  "${BENCHMARK_CMD[@]}" >/dev/null || BENCHMARK_EXIT=$?
+else
+  "${BENCHMARK_CMD[@]}" || BENCHMARK_EXIT=$?
+fi
 
 if [[ ! -s "$PYPERF_OUTPUT" ]]; then
   echo "Benchmark produced no output at $PYPERF_OUTPUT" >&2

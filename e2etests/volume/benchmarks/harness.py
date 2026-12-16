@@ -1,15 +1,13 @@
 from __future__ import annotations
 
-import argparse
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 import json
-import os
 from pathlib import Path
 import sys
 import time
-from typing import Any, Callable, Generic, Iterator, Mapping, TypeVar
+from typing import Any, Callable, Generator, Generic, Mapping, TypeVar
 import uuid
 
 from chalkcompute import (
@@ -18,6 +16,13 @@ from chalkcompute import (
     SandboxNotFoundError,
     Volume,
     VolumeError,
+)
+from e2etests.benchmarks.harness import (
+    BenchmarkFailure as BenchmarkFailure,
+    KnownError,
+    append_status as append_status,
+    positive_int as positive_int,
+    run_benchmark as run_pyperf,
 )
 
 HOST_CAPACITY_ERROR = "all registered host-pool capacity is allocated"
@@ -45,32 +50,12 @@ class SandboxHostUnavailableError(RuntimeError):
     pass
 
 
-class BenchmarkFailure(RuntimeError):
-    def __init__(self, message: str, results: dict[str, Any]) -> None:
-        super().__init__(message)
-        self.results = results
-
-
 @dataclass(frozen=True)
 class CommittedVolumeResult(Generic[T]):
     version_id: int
     value: T
     ready_seconds: float
     read_attempts: int
-
-
-@dataclass(frozen=True)
-class KnownError:
-    error_type: str
-    exception_type: type[Exception]
-    message_contains: tuple[str, ...] = ()
-    reraise: bool = False
-
-    def matches(self, error: Exception) -> bool:
-        return isinstance(error, self.exception_type) and (
-            not self.message_contains
-            or any(message in str(error) for message in self.message_contains)
-        )
 
 
 KNOWN_ERRORS = (
@@ -95,17 +80,6 @@ KNOWN_ERRORS = (
 )
 
 
-def find_known_error(error: Exception) -> KnownError | None:
-    return next((known for known in KNOWN_ERRORS if known.matches(error)), None)
-
-
-def positive_int(value: str) -> int:
-    parsed = int(value)
-    if parsed < 1:
-        raise argparse.ArgumentTypeError("must be a positive integer")
-    return parsed
-
-
 def terminate_sandbox(sandbox: Sandbox) -> None:
     try:
         sandbox.terminate()
@@ -126,7 +100,7 @@ def temporary_volume(
     *,
     name: str | None = None,
     keep: bool = False,
-) -> Iterator[Volume]:
+) -> Generator[Volume, None, None]:
     generated = name is None
     volume = Volume(name or f"{prefix}-{uuid.uuid4().hex[:12]}")
     try:
@@ -288,46 +262,6 @@ def run_sandbox_workload(
             terminate_sandbox(sandbox)
 
 
-def build_status_benchmark(
-    *,
-    request_type: str,
-    error_count: int,
-    error_type: str | None = None,
-    exception_class: str | None = None,
-) -> dict[str, Any]:
-    metadata: dict[str, Any] = {
-        "name": "benchmark-status",
-        "benchmark_error_count": error_count,
-        "request_type": request_type,
-    }
-    if error_type is not None:
-        metadata["error_type"] = error_type
-    if exception_class is not None:
-        metadata["exception_class"] = exception_class
-    return {"metadata": metadata, "runs": [{"values": []}]}
-
-
-def append_status(
-    results: dict[str, Any],
-    *,
-    request_type: str,
-    error_count: int,
-    error_type: str | None = None,
-    exception_class: str | None = None,
-) -> None:
-    benchmarks = results.get("benchmarks")
-    if not isinstance(benchmarks, list):
-        raise ValueError("Benchmark results have no benchmarks list")
-    benchmarks.append(
-        build_status_benchmark(
-            request_type=request_type,
-            error_count=error_count,
-            error_type=error_type,
-            exception_class=exception_class,
-        )
-    )
-
-
 def archive_benchmark_results(output: Path, request_type: str) -> str:
     timestamp = datetime.now(UTC)
     date_prefix = timestamp.strftime("%Y/%m/%d")
@@ -341,29 +275,6 @@ def archive_benchmark_results(output: Path, request_type: str) -> str:
     return path
 
 
-def publish_benchmark_results(
-    output: Path,
-    request_type: str,
-    results: dict[str, Any],
-    *,
-    error_count: int | None = None,
-    error_type: str | None = None,
-    exception_class: str | None = None,
-    archive: bool = True,
-) -> None:
-    if error_count is not None:
-        append_status(
-            results,
-            request_type=request_type,
-            error_count=error_count,
-            error_type=error_type,
-            exception_class=exception_class,
-        )
-    output.write_text(json.dumps(results, sort_keys=True))
-    if archive:
-        archive_benchmark_results(output, request_type)
-
-
 def run_benchmark(
     request_type: str,
     benchmark: Callable[[], dict[str, Any]],
@@ -371,55 +282,10 @@ def run_benchmark(
     output: Path | None = None,
     archive: bool = True,
 ) -> None:
-    output_value = output or os.environ.get("CHALK_BENCHMARK_PYPERF_OUTPUT")
-    if not output_value:
-        raise RuntimeError("CHALK_BENCHMARK_PYPERF_OUTPUT must be set")
-    output_path = Path(output_value)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        results = benchmark()
-    except BenchmarkFailure as error:
-        publish_benchmark_results(
-            output_path,
-            request_type,
-            error.results,
-            error_count=1,
-            error_type="benchmark-failure",
-            exception_class=type(error).__name__,
-            archive=archive,
-        )
-        raise
-    except Exception as error:
-        known_error = find_known_error(error)
-        if known_error is None:
-            publish_benchmark_results(
-                output_path,
-                request_type,
-                {"version": "1.0", "benchmarks": []},
-                error_count=1,
-                error_type="unclassified",
-                exception_class=type(error).__name__,
-                archive=archive,
-            )
-            raise
-        if not known_error.reraise:
-            print(error, file=sys.stderr)
-        publish_benchmark_results(
-            output_path,
-            request_type,
-            {"version": "1.0", "benchmarks": []},
-            error_count=1,
-            error_type=known_error.error_type,
-            exception_class=type(error).__name__,
-            archive=archive,
-        )
-        if known_error.reraise:
-            raise
-    else:
-        publish_benchmark_results(
-            output_path,
-            request_type,
-            results,
-            error_count=0,
-            archive=archive,
-        )
+    run_pyperf(
+        request_type,
+        benchmark,
+        output=output,
+        archive=archive_benchmark_results if archive else None,
+        known_errors=KNOWN_ERRORS,
+    )

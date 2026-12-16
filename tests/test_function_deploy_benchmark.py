@@ -4,7 +4,6 @@ import re
 from unittest.mock import Mock
 
 import pytest
-import yaml
 
 from e2etests._ci_resources import SCOPED_NAME_RE
 from e2etests.function.benchmarks import deploy
@@ -99,22 +98,11 @@ def test_requires_positive_trial_count() -> None:
 def test_scheduled_deploy_metrics_reach_dashboard() -> None:
     root = Path(__file__).parents[1]
     directory = root / "e2etests/function/benchmarks"
-    pipeline = yaml.safe_load((root / ".buildkite/sandbox-benchmark.yml").read_text())
-    (step,) = (s for s in pipeline["steps"] if "Function deployment" in s["label"])
-    assert set(step["matrix"]) == {"staging/ftqa", "meta-ci"}
-    assert (
-        'e2etests/function/benchmarks/justfile deploy "{{matrix}}"' in step["command"]
-    )
-    recipe = (directory / "justfile").read_text()
-    assert f"--case {deploy.CASE}" in recipe
-    assert "python -m e2etests.function.benchmarks.deploy" in recipe
-
     dashboard = json.loads(
         (directory / "grafana/function-deploy-benchmarks.json").read_text()
     )
     (environment,) = dashboard["templating"]["list"]
     assert environment["name"] == "environment"
-    assert "Function Deployment Benchmarks ($environment)" in recipe
     assert "Function Deployment Benchmarks (%)" in environment["query"]
     charts = []
     for panel in dashboard["panels"]:

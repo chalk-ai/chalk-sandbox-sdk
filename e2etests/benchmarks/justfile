@@ -1,0 +1,15 @@
+set working-directory := "../.."
+
+import "../function/benchmarks/ci.just"
+import "../volume/benchmarks/ci.just"
+
+default:
+    @just --justfile e2etests/benchmarks/justfile --list
+
+sandbox-tti environment:
+    .buildkite/run-benchmark.sh --environment {{quote(environment)}} \
+      --suite "Sandbox TTI Benchmarks" --case sandbox-tti \
+      --tags sandbox,compute,tti \
+      -- uv run python -m sandbox_benchmark.pyperf_adapter \
+        --mode all --iterations 5 --cpu 250m --memory 512Mi \
+        --min-success-rate 1.0 --max-p95-ms 60000

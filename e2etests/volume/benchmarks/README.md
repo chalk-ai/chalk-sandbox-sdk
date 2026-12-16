@@ -9,10 +9,10 @@ Buildkite sends a notification only when a benchmark job itself fails.
 ## Layout
 
 The `cases/*.py` controllers own each workload and return pyperf documents to
-`harness.py`. The harness owns the Buildkite output-file contract, sandbox
-lifecycle helpers, and pyperf status reporting. The matching `payloads/`
-programs are copied into and run inside sandboxes. Buildkite arguments and suite
-names live in the local `justfile` so the pipeline YAML only describes
+`harness.py`. The [shared harness](../../benchmarks/README.md) writes pyperf results
+and status. The volume harness manages sandbox lifecycles and archives.
+Sandbox workloads live in `payloads/`. Buildkite arguments and suite names
+live in [ci.just](ci.just) so the pipeline YAML only describes
 scheduling, the environment/benchmark matrix, and shared policy.
 
 The harness also archives every completed pyperf document to the
@@ -87,7 +87,7 @@ exit. Pass `keep=True` to retain a generated volume for debugging. Pass
 deleted. Use `contextlib.ExitStack` when a case needs a dynamic set of volumes.
 
 To register the case, add its payload under `payloads/<name>/`, its controller
-under `cases/<name>.py`, one recipe to the benchmark `justfile`, and its recipe
+under `cases/<name>.py`, one recipe to `ci.just`, and its recipe
 name to the Buildkite matrix. The two CI entries stay explicit so Buildkite can
 show the complete scheduled matrix before jobs run.
 
@@ -363,11 +363,9 @@ CHALK_BENCHMARK_PYPERF_OUTPUT=/tmp/api-throughput.json \
     --volumes 10000 --files 5000 --file-bytes 1 --concurrency 32
 ```
 
-Buildkite expands one two-dimensional matrix step into every case for
-`staging/ftqa` and `meta-ci`. The local `justfile` maps each matrix workload to
-its module, arguments, suite, case, and tags. The pipeline
-runs hourly on `main` and can also be launched manually. Any hard failure on
-`main` notifies `#proj-compute-volumes`.
+The daily [benchmark pipeline](../../benchmarks/README.md) runs every
+volume case in `staging/ftqa` and `meta-ci`. The volume matrix has its own
+timeout and notification policy.
 
 ## Provider baselines
 
