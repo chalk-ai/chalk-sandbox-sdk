@@ -182,6 +182,27 @@ class RemoteWorkflow:
             run with ``workflow_id`` has already closed. ``"allow"`` starts a
             new run under the id.
         """
+        request = self._start_request(
+            input,
+            workflow_id=workflow_id,
+            if_running=if_running,
+            if_closed=if_closed,
+            task_queue=_task_queue,
+        )
+        if _has_running_event_loop():
+            return _run_in_worker_thread(self._start, request)
+        return self._start(request)
+
+    def _start_request(
+        self,
+        input: Mapping[str, Any],
+        *,
+        workflow_id: str | None,
+        if_running: str,
+        if_closed: str,
+        task_queue: str | None = None,
+    ) -> wf_pb.StartWorkflowRunRequest:
+        """Validate the arguments of a start and build its request."""
         if if_running not in _IF_RUNNING:
             raise ValueError(
                 f"if_running must be 'fail' or 'return_existing', not {if_running!r}."
@@ -190,7 +211,7 @@ class RemoteWorkflow:
             raise ValueError(
                 f"if_closed must be 'allow' or 'reject', not {if_closed!r}."
             )
-        request = wf_pb.StartWorkflowRunRequest(
+        return wf_pb.StartWorkflowRunRequest(
             workflow_name=self.name,
             input=Struct.from_python(_json_input(input)),
             workflow_id=workflow_id or "",
@@ -198,11 +219,8 @@ class RemoteWorkflow:
             id_reuse_policy=_IF_CLOSED[if_closed],
             # Generated once, so a retried start returns the first attempt's run.
             request_id=str(uuid.uuid4()),
-            task_queue=_task_queue or "",
+            task_queue=task_queue or "",
         )
-        if _has_running_event_loop():
-            return _run_in_worker_thread(self._start, request)
-        return self._start(request)
 
     def _start(self, request: wf_pb.StartWorkflowRunRequest) -> WorkflowRunHandle:
         stub = self._client.stub(wf_connect.WorkflowOrchestratorServiceClientSync)

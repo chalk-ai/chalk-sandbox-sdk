@@ -1,0 +1,333 @@
+"""Group a workflow's tasks by hardware and deploy it through EnsureWorkflow."""
+
+from __future__ import annotations
+
+import inspect
+import os
+import posixpath
+import re
+import time
+import uuid
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from decimal import ROUND_CEILING, Decimal
+from typing import TYPE_CHECKING, Any
+
+from protobuf.wkt import Duration
+
+from chalkcompute._connect import ConnectClient, ConnectError
+from chalkcompute._containerspec import ContainerSpec
+from chalkcompute._deployment_proto import scaling_spec
+from chalkcompute._function import (
+    _check_direct_run_from_package,
+    _deploy_module_name,
+    _package_dir_for_module,
+)
+from chalkcompute._function_deployment import (
+    _retrying_volume_errors,
+    _source_trees,
+    _unoccupied_source_root,
+    _upload_source_trees,
+    _wait_for_pending_build,
+)
+from chalkcompute._gen.chalk.externalfunctioncatalog.v1 import service_pb as function_pb
+from chalkcompute._gen.chalk.scalinggroup.v1 import service_pb as sg_pb
+from chalkcompute._gen.chalk.workflowcatalog.v1 import service_connect, service_pb
+from chalkcompute._image import Image
+from chalkcompute._quota_error import QuotaExceededError, _translate_quota_error
+from chalkcompute._remote_workflow import _is_transient
+from chalkcompute._volume import VolumeClient
+from chalkcompute._workflow import WorkflowError
+
+if TYPE_CHECKING:
+    from datetime import timedelta
+
+    from chalk.workflows import TaskDefinition, WorkflowDefinition
+
+    from chalkcompute._native import PreparedFiles
+
+_QUANTITY_RE = re.compile(r"(\d+(?:\.\d*)?|\.\d+)(m|[kMGTPE]|[KMGTPE]i)?")
+_SUFFIXES = {
+    **{f"{unit}i": 1024**power for power, unit in enumerate("KMGTPE", start=1)},
+    **{unit: 1000**power for power, unit in enumerate("kMGTPE", start=1)},
+}
+
+
+def _parse_quantity(name: str, value: object) -> Decimal:
+    match = None
+    if isinstance(value, (str, int, float)) and not isinstance(value, bool):
+        match = _QUANTITY_RE.fullmatch(str(value).strip())
+    if match is None:
+        example = "'2' or '500m'" if name == "cpu" else "'2Gi' or '512Mi'"
+        raise ValueError(f"{name} must be a quantity such as {example}, got {value!r}")
+    number, suffix = match.groups()
+    scale = Decimal("0.001") if suffix == "m" else _SUFFIXES.get(suffix, 1)
+    quantity = Decimal(number) * scale
+    if quantity <= 0:
+        raise ValueError(f"{name} must be greater than 0, got {value!r}")
+    return quantity
+
+
+def normalize_cpu(value: str | int | float) -> str:
+    """Spell equal CPU amounts the same: ``1``, ``"1"`` and ``"1000m"`` are ``"1"``."""
+    millis = int(
+        (_parse_quantity("cpu", value) * 1000).to_integral_value(ROUND_CEILING)
+    )
+    return str(millis // 1000) if millis % 1000 == 0 else f"{millis}m"
+
+
+def normalize_memory(value: str) -> str:
+    """Spell equal memory amounts the same: ``"1024Mi"`` and ``"1Gi"`` are ``"1Gi"``."""
+    if not isinstance(value, str):
+        # A bare number is a count of bytes, which is never what was meant.
+        raise TypeError(f"memory must be a string such as '2Gi', got {value!r}")
+    size = int(_parse_quantity("memory", value).to_integral_value(ROUND_CEILING))
+    spellings = [str(size)] + [
+        f"{size // scale}{suffix}"
+        for suffix, scale in _SUFFIXES.items()
+        if size % scale == 0
+    ]
+    return min(spellings, key=len)
+
+
+@dataclass(frozen=True)
+class Resources:
+    """The hardware and image a decorator asked for. None means not set."""
+
+    image: Image | None = None
+    cpu: str | None = None
+    memory: str | None = None
+    gpu: str | None = None
+
+    @classmethod
+    def create(
+        cls,
+        *,
+        image: Image | None,
+        cpu: str | int | float | None,
+        memory: str | None,
+        gpu: str | None,
+    ) -> Resources:
+        ContainerSpec.validate_fields(gpu=gpu)
+        if image is not None:
+            if not isinstance(image, Image):
+                raise TypeError(f"image must be an Image, got {image!r}")
+            if image._base_image_source is not None:
+                raise ValueError(
+                    "Image.notebook() recipes cannot be used to deploy workflows. "
+                    + "Use Image.debian_slim() or another concrete base image instead."
+                )
+        return cls(
+            image=image,
+            cpu=None if cpu is None else normalize_cpu(cpu),
+            memory=None if memory is None else normalize_memory(memory),
+            gpu=gpu,
+        )
+
+    def inherit(self, parent: Resources) -> Resources:
+        """Fill the options left unset from the workflow's own."""
+        return Resources(
+            image=self.image if self.image is not None else parent.image,
+            cpu=self.cpu if self.cpu is not None else parent.cpu,
+            memory=self.memory if self.memory is not None else parent.memory,
+            gpu=self.gpu if self.gpu is not None else parent.gpu,
+        )
+
+
+@dataclass
+class WorkflowDeployment:
+    """One EnsureWorkflow request and the local files it refers to."""
+
+    request: service_pb.EnsureWorkflowRequest
+    prepared_by_digest: dict[str, PreparedFiles]
+
+
+def _duration(value: timedelta | None) -> Duration | None:
+    return None if value is None else Duration.from_timedelta(value)
+
+
+def _workflow_source(
+    fn: Callable[..., Any], name: str, occupied: Sequence[str]
+) -> Image:
+    """Collect the files the workflow's module needs, as functions do.
+
+    A workflow in a package ships its whole top-level package, so imports of
+    sibling modules work. A loose script ships as a single file.
+    """
+    module_name = _deploy_module_name(fn)
+    package_dir = _package_dir_for_module(module_name)
+    source_file = inspect.getfile(inspect.unwrap(fn))
+    if not os.path.isfile(source_file):
+        raise WorkflowError(
+            f"Workflow {name!r} has no source file to deploy: {source_file!r} isn't a "
+            + "file. Define workflows in a .py file, not in a notebook or a REPL."
+        )
+    package = "" if package_dir is None else module_name.split(".")[0]
+    root = "/app"
+    if posixpath.join(root, package).rstrip("/") in occupied:
+        # An image already puts files there, and one path can't hold two mounts.
+        root = _unoccupied_source_root(occupied)
+    # Only a holder for the files: each group sends its own image.
+    files = Image("scratch")
+    if package_dir is not None:
+        return files.add_local_dir(
+            package_dir,
+            posixpath.join(root, package),
+            exclude=["**/__pycache__/**", "**/*.pyc"],
+        )
+    _check_direct_run_from_package(fn, name, kind="Workflow")
+    return files.add_local_file(
+        os.path.abspath(source_file),
+        posixpath.join(root, os.path.basename(source_file)),
+    )
+
+
+def prepare_workflow_deployment(
+    definition: WorkflowDefinition[Any, Any],
+    resources: Resources,
+    tasks: Sequence[tuple[TaskDefinition[Any, Any], Resources]],
+) -> WorkflowDeployment:
+    """Build the request that deploys ``definition`` with ``tasks``."""
+    resources = resources.inherit(Resources(image=Image.debian_slim()))
+    prepared_by_digest: dict[str, PreparedFiles] = {}
+    # Tasks usually share Image objects; hash each one's local files once.
+    image_sources: dict[int, list[function_pb.FunctionSourceMount]] = {}
+
+    def desired_group(
+        kind: service_pb.WorkflowGroupKind, spec: Resources
+    ) -> service_pb.DesiredWorkflowGroup:
+        image = spec.image
+        assert image is not None
+        if id(image) not in image_sources:
+            image_sources[id(image)], prepared = _source_trees(image)
+            prepared_by_digest.update(prepared)
+        return service_pb.DesiredWorkflowGroup(
+            kind=kind,
+            image=image.to_proto(),
+            sources=image_sources[id(image)],
+            spec=sg_pb.ScalingGroupSpec(
+                container_spec=ContainerSpec(
+                    image="", cpu=spec.cpu, memory=spec.memory, gpu=spec.gpu
+                ).to_proto(),
+                # Workers start when a run is open on their queue.
+                scaling_spec=scaling_spec(
+                    min_replicas=0,
+                    max_replicas=1,
+                    shutdown_delay_seconds=None,
+                    window_seconds=None,
+                    target_cpu_utilization_percentage=None,
+                    target_gpu_utilization_percentage=None,
+                ),
+            ),
+        )
+
+    kinds = service_pb.WorkflowGroupKind
+    groups = [desired_group(kinds.WORKFLOW, resources)]
+    # Sorted, so the order tasks were imported in doesn't change the request.
+    tasks = sorted(tasks, key=lambda task: task[0].name)
+    for task, task_resources in tasks:
+        wanted = desired_group(kinds.TASK, task_resources.inherit(resources))
+        for group in groups:
+            if (group.image, group.sources, group.spec) == (
+                wanted.image,
+                wanted.sources,
+                wanted.spec,
+            ):
+                break
+        else:
+            group = wanted
+            groups.append(group)
+        # The workflow's group runs every task no other group lists.
+        if group.kind == kinds.TASK:
+            group.task_names.append(task.name)
+
+    occupied = [mount.mount_path for group in groups for mount in group.sources]
+    sources, prepared = _source_trees(
+        _workflow_source(definition.fn, definition.name, occupied)
+    )
+    prepared_by_digest.update(prepared)
+    return WorkflowDeployment(
+        request=service_pb.EnsureWorkflowRequest(
+            request_id=str(uuid.uuid4()),
+            workflow_name=definition.name,
+            config=service_pb.WorkflowConfig(
+                description=definition.description, owner=definition.owner
+            ),
+            tasks=[
+                service_pb.WorkflowTaskConfig(
+                    name=task.name,
+                    description=task.description,
+                    timeout=_duration(task.timeout),
+                    max_retries=task.retries,
+                    retry_delay=_duration(task.retry_delay),
+                )
+                for task, _ in tasks
+            ],
+            groups=groups,
+            sources=sources,
+        ),
+        prepared_by_digest=prepared_by_digest,
+    )
+
+
+def ensure_workflow(
+    client: ConnectClient,
+    deployment: WorkflowDeployment,
+    *,
+    poll_interval: float,
+    timeout: float,
+) -> service_pb.EnsuredWorkflow:
+    """Repeat one EnsureWorkflow request until the server reports it complete."""
+    stub = client.stub(service_connect.WorkflowCatalogServiceClientSync)
+    deadline = time.monotonic() + timeout
+    last_error: Exception | None = None
+    while time.monotonic() < deadline:
+        try:
+            with _translate_quota_error(QuotaExceededError):
+                response = client.call(
+                    stub.ensure_workflow,
+                    deployment.request,
+                    # A call can verify a large upload; a short fixed timeout
+                    # would repeatedly discard that work.
+                    timeout=max(0.1, deadline - time.monotonic()),
+                )
+        except Exception as exc:
+            if not _is_transient(exc):
+                raise
+            last_error = exc
+            time.sleep(poll_interval)
+            continue
+        result = response.result
+        if result is None:
+            raise ConnectError("EnsureWorkflow response omitted its result")
+        if result.field == "complete":
+            return result.value
+        if result.field == "missing_inputs":
+            missing = result.value
+            unknown = set(missing.tree_digests) - set(deployment.prepared_by_digest)
+            if unknown or not missing.tree_digests:
+                raise ConnectError(
+                    "EnsureWorkflow asked for source files this deploy doesn't have: "
+                    + (", ".join(sorted(unknown)) or "it named no source tree")
+                )
+            with _retrying_volume_errors(poll_interval):
+                _upload_source_trees(
+                    VolumeClient.from_connect(client),
+                    missing,
+                    deployment.prepared_by_digest,
+                    deadline=deadline,
+                    poll_interval=poll_interval,
+                )
+        else:
+            for pending in result.value.builds:
+                if pending.build is None:
+                    raise ConnectError("EnsureWorkflow listed a build without its id")
+                _wait_for_pending_build(
+                    client,
+                    pending.build.build_id,
+                    deadline=deadline,
+                    poll_interval=poll_interval,
+                )
+    raise ConnectError(
+        f"Workflow deployment timed out after {timeout}s"
+    ) from last_error

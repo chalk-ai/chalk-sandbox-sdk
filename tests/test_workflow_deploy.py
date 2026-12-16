@@ -1,0 +1,518 @@
+from __future__ import annotations
+
+import asyncio
+import importlib
+import os
+import subprocess
+import sys
+import textwrap
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+import pytest
+from chalk.workflows import TASK_REGISTRY, WORKFLOW_REGISTRY
+from connectrpc.code import Code
+from connectrpc.errors import ConnectError as RpcError
+from protobuf import Oneof
+
+import chalkcompute as cc
+import chalkcompute._function_deployment as function_deployment
+import chalkcompute._workflow_definition as wd
+from chalkcompute._gen.chalk.externalfunctioncatalog.v1 import service_pb as function_pb
+from chalkcompute._gen.chalk.sandbox.v1 import service_pb as sandbox_pb
+from chalkcompute._gen.chalk.server.v1 import workflow_orchestrator_pb as wf_pb
+from chalkcompute._gen.chalk.volume.v2 import volume_pb
+from chalkcompute._gen.chalk.workflowcatalog.v1 import service_pb as pb
+from tests._fakes import FakeConnectClient
+
+_KIND = pb.WorkflowGroupKind
+
+
+def _complete(**fields: Any) -> pb.EnsureWorkflowResponse:
+    version = pb.WorkflowVersion(id="version-1", workflow_name="nightly", version=3)
+    return pb.EnsureWorkflowResponse(
+        result=Oneof("complete", pb.EnsuredWorkflow(version=version, **fields))
+    )
+
+
+class _Server:
+    """Answers EnsureWorkflow from a script, then ``complete``, and starts runs."""
+
+    def __init__(self) -> None:
+        self.replies: list[Any] = []
+        self.ensures: list[pb.EnsureWorkflowRequest] = []
+        self.starts: list[wf_pb.StartWorkflowRunRequest] = []
+        self.ensure_seconds = 0.0
+        self.client = FakeConnectClient(handler=self.handle)
+
+    def handle(self, method: str, request: Any) -> Any:
+        if method == "ensure_workflow":
+            # Copied, because the SDK resends the same message object.
+            self.ensures.append(type(request).from_binary(request.to_binary()))
+            time.sleep(self.ensure_seconds)
+            reply = self.replies.pop(0) if self.replies else _complete()
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+        if method == "start_workflow_run":
+            self.starts.append(request)
+            return wf_pb.StartWorkflowRunResponse(workflow_id="wf-1", run_id="run-1")
+        assert method == "get_workflow_run_result"
+        return wf_pb.GetWorkflowRunResultResponse(
+            run_id="run-1", status=wf_pb.WorkflowOrchestratorExecutionStatus.COMPLETED
+        )
+
+
+@pytest.fixture
+def server(monkeypatch: pytest.MonkeyPatch):
+    server = _Server()
+    monkeypatch.setattr(wd, "ConnectClient", lambda: server.client)
+    monkeypatch.delenv("CHALK_WORKFLOW_WORKER", raising=False)
+    monkeypatch.delenv("CHALK_REMOTE_FUNCTION", raising=False)
+    # Don't deploy this file's workflows when pytest exits.
+    monkeypatch.setattr(wd, "_exit_workflows", {})
+    saved = dict(TASK_REGISTRY), dict(WORKFLOW_REGISTRY)
+    TASK_REGISTRY.clear()
+    WORKFLOW_REGISTRY.clear()
+    yield server
+    for registry, entries in zip((TASK_REGISTRY, WORKFLOW_REGISTRY), saved):
+        registry.clear()
+        registry.update(entries)
+
+
+def _define(**options: Any) -> Any:
+    @cc.workflow(**options)
+    async def nightly(day: str = "") -> str:
+        return day
+
+    return nightly
+
+
+def _groups(request: pb.EnsureWorkflowRequest) -> list[tuple[Any, list[str]]]:
+    return [(group.kind, list(group.task_names)) for group in request.groups]
+
+
+def test_tasks_are_grouped_by_spec(server):
+    gpu = cc.Image.debian_slim().pip_install(["torch"])
+
+    @cc.task(retries=2, timeout="5m")
+    def fetch() -> None: ...
+
+    @cc.task(cpu="1", memory="2048Mi")
+    def same_as_workflow() -> None: ...
+
+    @cc.task(cpu="4", gpu="nvidia-l4", image=gpu)
+    def train() -> None: ...
+
+    # An equal image built separately, and an equal CPU spelled differently.
+    @cc.task(
+        cpu="4000m",
+        gpu="nvidia-l4",
+        image=cc.Image.debian_slim().pip_install(["torch"]),
+    )
+    def evaluate() -> None: ...
+
+    @cc.task(cpu=2)
+    def big() -> None: ...
+
+    _define(cpu="1000m", memory="2Gi").deploy()
+
+    request = server.ensures[0]
+    assert _groups(request) == [
+        (_KIND.WORKFLOW, []),
+        (_KIND.TASK, ["big"]),
+        (_KIND.TASK, ["evaluate", "train"]),
+    ]
+    specs = [group.spec.container_spec for group in request.groups]
+    assert [(s.resources.cpu, s.resources.memory, s.resources.gpu) for s in specs] == [
+        ("1", "2Gi", ""),
+        ("2", "2Gi", ""),
+        ("4", "2Gi", "nvidia-l4"),
+    ]
+    for group, spec in zip(request.groups, specs):
+        # The server fills these and rejects a request that sets them.
+        assert (spec.image, spec.entrypoint, spec.volumes) == ("", [], [])
+        assert (spec.env_vars, spec.name) == ({}, "")
+        assert group.spec.scaling_spec.task_queue_trigger is None
+    config = {task.name: task for task in request.tasks}["fetch"]
+    assert config.max_retries == 2
+    assert config.timeout.to_timedelta().total_seconds() == 300
+
+
+@pytest.mark.parametrize(
+    ("options", "error"),
+    [
+        ({"cpu": "lots"}, ValueError),
+        ({"cpu": "0"}, ValueError),
+        ({"cpu": True}, ValueError),
+        ({"memory": 2}, TypeError),
+        ({"gpu": 1}, TypeError),
+        ({"image": "python:3.11"}, TypeError),
+    ],
+)
+def test_invalid_options_fail_at_the_decorator(server, options, error):
+    with pytest.raises(error):
+        cc.task(**options)
+    with pytest.raises(error):
+        cc.workflow(**options)
+
+
+@pytest.mark.parametrize(
+    ("value", "normalized"),
+    [("1024Mi", "1Gi"), ("1.5Gi", "1536Mi"), ("16G", "16G"), ("1000M", "1G")],
+)
+def test_equal_memory_amounts_are_spelled_the_same(value, normalized):
+    from chalkcompute._workflow_deployment import normalize_memory
+
+    assert normalize_memory(value) == normalized
+
+
+def test_custom_image_is_sent_unchanged_with_its_files(server, tmp_path):
+    (tmp_path / "data.txt").write_text("hello")
+    image = (
+        cc.Image.debian_slim("3.12")
+        .pip_install(["torch"])
+        .env({"A": "1"})
+        .add_local_file(str(tmp_path / "data.txt"), "/data/data.txt")
+    )
+    _define(image=image).deploy()
+
+    request = server.ensures[0]
+    (group,) = request.groups
+    assert group.image == image.to_proto()
+    assert [mount.mount_path for mount in group.sources] == ["/data"]
+    # This file is in the ``tests`` package.
+    assert [mount.mount_path for mount in request.sources] == ["/app/tests"]
+
+
+def _shipped_files(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, str]]:
+    """Record the local files behind each set of source trees."""
+    import chalkcompute._workflow_deployment as deployment
+
+    shipped = []
+    source_trees = deployment._source_trees
+
+    def record(image: Any) -> Any:
+        shipped.append({f.dest: f.src for f in image.lazy_local_files})
+        return source_trees(image)
+
+    monkeypatch.setattr(deployment, "_source_trees", record)
+    return shipped
+
+
+_WORKFLOW_SOURCE = """
+import chalkcompute as cc
+
+@cc.workflow
+async def nightly() -> None: ...
+"""
+
+
+def test_workflow_in_a_package_ships_the_package(server, tmp_path, monkeypatch):
+    package = tmp_path / "wfpkg"
+    (package / "flows").mkdir(parents=True)
+    for path in ("__init__.py", "helpers.py", "flows/__init__.py"):
+        (package / path).write_text("")
+    (package / "flows" / "nightly.py").write_text(
+        "from wfpkg import helpers\n" + _WORKFLOW_SOURCE
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    shipped = _shipped_files(monkeypatch)
+
+    importlib.import_module("wfpkg.flows.nightly").nightly.deploy()
+
+    assert set(shipped[-1]) == {
+        "/app/wfpkg/__init__.py",
+        "/app/wfpkg/helpers.py",
+        "/app/wfpkg/flows/__init__.py",
+        "/app/wfpkg/flows/nightly.py",
+    }
+    assert [m.mount_path for m in server.ensures[0].sources] == ["/app/wfpkg"]
+
+
+def test_loose_script_ships_the_file(server, tmp_path, monkeypatch):
+    script = tmp_path / "loose_nightly.py"
+    script.write_text(_WORKFLOW_SOURCE)
+    (tmp_path / "unrelated.py").write_text("")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    shipped = _shipped_files(monkeypatch)
+
+    importlib.import_module("loose_nightly").nightly.deploy()
+
+    assert shipped[-1] == {"/app/loose_nightly.py": str(script)}
+
+
+def test_script_moves_aside_for_image_files_in_app(server, tmp_path, monkeypatch):
+    (tmp_path / "helpers.py").write_text("")
+    (tmp_path / "script_with_helpers.py").write_text(
+        "import chalkcompute as cc\n"
+        "image = cc.Image.debian_slim().add_local_python_source('helpers')\n"
+        + _WORKFLOW_SOURCE.replace("@cc.workflow", "@cc.workflow(image=image)")
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    importlib.import_module("script_with_helpers").nightly.deploy()
+
+    request = server.ensures[0]
+    assert [mount.mount_path for mount in request.groups[0].sources] == ["/app"]
+    assert [mount.mount_path for mount in request.sources] == ["/__chalk_source"]
+
+
+def test_missing_inputs_uploads_the_listed_trees_and_repeats(
+    server, tmp_path, monkeypatch
+):
+    (tmp_path / "data.txt").write_text("hello")
+    image = cc.Image.debian_slim().add_local_file(
+        str(tmp_path / "data.txt"), "/data/data.txt"
+    )
+    uploads = []
+
+    class Volumes:
+        @classmethod
+        def from_connect(cls, client: Any) -> Volumes:
+            return cls()
+
+        def _resolve_prepared(self, name: str, prepared: Any, **_: Any) -> None:
+            uploads.append((name, prepared.commit_id))
+
+    import chalkcompute._workflow_deployment as deployment
+
+    monkeypatch.setattr(deployment, "VolumeClient", Volumes)
+    workflow = _define(image=image)
+    workflow.deploy()
+    first = server.ensures.pop()
+    (wanted,) = (mount.tree_digest for mount in first.sources)
+    (not_wanted,) = (mount.tree_digest for mount in first.groups[0].sources)
+    assert wanted != not_wanted
+
+    server.replies = [
+        pb.EnsureWorkflowResponse(
+            result=Oneof(
+                "missing_inputs",
+                function_pb.MissingFunctionDeploymentInputs(
+                    tree_digests=[wanted],
+                    upload_volume=volume_pb.VolumeRef(name="uploads", volume_id="v"),
+                ),
+            )
+        )
+    ]
+    workflow.deploy()
+
+    assert uploads == [("uploads", wanted)]
+    before, after = server.ensures
+    assert before == after
+    assert before.request_id != first.request_id
+
+
+def test_pending_image_builds_are_awaited_and_the_call_repeats(server, monkeypatch):
+    waited = []
+
+    def wait_for_image_build(client: Any, build_id: str, **_: Any) -> None:
+        waited.append(build_id)
+        if build_id == "expired":
+            raise RpcError(Code.NOT_FOUND, "build record expired")
+
+    monkeypatch.setattr(
+        function_deployment, "wait_for_image_build", wait_for_image_build
+    )
+    builds = [
+        pb.PendingWorkflowImageBuild(
+            spec_hash=build_id,
+            build=sandbox_pb.GetOrBuildCustomImageResponse(build_id=build_id),
+        )
+        for build_id in ("expired", "build-2")
+    ]
+    server.replies = [
+        pb.EnsureWorkflowResponse(
+            result=Oneof(
+                "pending_image_builds", pb.PendingWorkflowImageBuilds(builds=builds)
+            )
+        )
+    ]
+    _define().deploy()
+
+    assert waited == ["expired", "build-2"]
+    before, after = server.ensures
+    assert before == after
+
+
+def test_deploy_returns_the_version(server):
+    server.replies = [_complete(reused_version=True)]
+    assert _define().deploy() == cc.WorkflowVersionInfo(
+        id="version-1", workflow_name="nightly", version=3, reused_version=True
+    )
+
+
+def test_server_errors_are_raised_and_a_later_call_tries_again(server):
+    workflow = _define()
+    server.replies = [
+        RpcError(Code.UNAVAILABLE, "restarting"),
+        RpcError(Code.INVALID_ARGUMENT, "bad spec"),
+        RpcError(Code.INVALID_ARGUMENT, "still bad"),
+    ]
+    with pytest.raises(RpcError, match="bad spec"):
+        workflow.deploy(poll_interval=0)
+    # The transient failure was retried as the same request.
+    assert server.ensures[0] == server.ensures[1]
+    with pytest.raises(RpcError, match="still bad"):
+        workflow.defer()
+    assert server.starts == []
+
+    workflow.defer()
+    assert len(server.starts) == 1
+
+
+@pytest.mark.parametrize("deploy_first", [True, False])
+def test_runs_share_one_deploy(server, deploy_first):
+    workflow = _define()
+    if deploy_first:
+        workflow.deploy()
+    for _ in range(3):
+        workflow.run(day="today")
+
+    assert len(server.ensures) == 1
+    assert [s.workflow_version_id for s in server.starts] == ["version-1"] * 3
+    assert server.starts[0].input.to_python() == {"day": "today"}
+
+
+def test_run_inside_an_event_loop_is_awaitable(server):
+    workflow = _define()
+
+    async def main() -> None:
+        await asyncio.gather(workflow.run(), workflow.run())
+
+    asyncio.run(main())
+    assert len(server.ensures) == 1
+    assert len(server.starts) == 2
+
+
+def test_bad_input_fails_before_deploying(server):
+    with pytest.raises(TypeError, match="isn't a JSON value"):
+        _define().run(day=object())
+    assert server.ensures == []
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_concurrent_runs_share_one_deploy(server, fails):
+    workflow = _define()
+    server.ensure_seconds = 0.3
+    if fails:
+        server.replies = [RpcError(Code.INVALID_ARGUMENT, "bad spec")]
+    barrier = threading.Barrier(2)
+    errors = []
+
+    def run() -> None:
+        barrier.wait(timeout=5)
+        try:
+            workflow.run()
+        except RpcError as exc:
+            errors.append(exc.message)
+
+    threads = [threading.Thread(target=run) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=10)
+
+    assert len(server.ensures) == 1
+    if fails:
+        assert errors == ["bad spec", "bad spec"]
+        assert server.starts == []
+    else:
+        assert [s.workflow_version_id for s in server.starts] == ["version-1"] * 2
+
+
+@pytest.mark.parametrize("variable", ["CHALK_WORKFLOW_WORKER", "CHALK_REMOTE_FUNCTION"])
+def test_containers_never_deploy(server, monkeypatch, variable):
+    monkeypatch.setenv(variable, "1")
+    workflow = _define()
+
+    assert asyncio.run(workflow(day="today")) == "today"
+    assert workflow.deploy() is None
+    workflow.run()
+    wd._deploy_pending_workflows()
+
+    assert server.ensures == []
+    # Started by name, on whichever version is current.
+    assert server.starts[0].workflow_version_id == ""
+    # The worker finds the workflow in chalkpy's registry.
+    assert "nightly" in WORKFLOW_REGISTRY
+
+
+_SCRIPT = """
+import os
+import chalkcompute as cc
+from chalkcompute._connect import ConnectClient
+from chalkcompute._gen.chalk.workflowcatalog.v1 import service_pb as pb
+from connectrpc.code import Code
+from connectrpc.errors import ConnectError
+from protobuf import Oneof
+
+def call(self, method, request, **kwargs):
+    with open(os.environ["CALLS"], "a") as calls:
+        calls.write(request.workflow_name + "\\n")
+    if os.environ.get("FAIL"):
+        raise ConnectError(Code.INVALID_ARGUMENT, "bad spec")
+    version = pb.WorkflowVersion(id="version-1", workflow_name="nightly", version=1)
+    return pb.EnsureWorkflowResponse(
+        result=Oneof("complete", pb.EnsuredWorkflow(version=version))
+    )
+
+class Stub:
+    ensure_workflow = None
+
+ConnectClient.call = call
+ConnectClient.stub = lambda self, cls: Stub
+
+@cc.workflow
+async def nightly() -> None: ...
+"""
+
+
+@pytest.mark.parametrize(
+    ("ending", "env", "calls", "exit_code", "stderr"),
+    [
+        ("", {}, 1, 0, ""),
+        ("", {"FAIL": "1"}, 1, 1, "Deployment of workflow 'nightly' failed"),
+        ("nightly.deploy()", {}, 1, 0, ""),
+        ("", {"CHALK_WORKFLOW_WORKER": "1"}, 0, 0, ""),
+        # A crash can leave tasks undefined, so nothing is deployed.
+        ("raise RuntimeError('crashed')", {}, 0, 1, "crashed"),
+    ],
+    ids=["defines", "fails", "deployed", "worker", "crashes"],
+)
+def test_deploy_at_exit(tmp_path, ending, env, calls, exit_code, stderr):
+    script = tmp_path / "pipeline.py"
+    script.write_text(textwrap.dedent(_SCRIPT) + ending + "\n")
+    log = tmp_path / "calls"
+    log.touch()
+    repo_root = Path(__file__).parents[1]
+    environ = {
+        key: value
+        for key, value in os.environ.items()
+        if key not in ("CHALK_WORKFLOW_WORKER", "CHALK_REMOTE_FUNCTION")
+    }
+    environ["PYTHONPATH"] = os.pathsep.join(
+        [str(repo_root), environ.get("PYTHONPATH", "")]
+    )
+
+    completed = subprocess.run(
+        [sys.executable, str(script)],
+        cwd=repo_root,
+        env={**environ, "CALLS": str(log), **env},
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+
+    assert log.read_text().splitlines() == ["nightly"] * calls
+    assert completed.returncode == exit_code, completed.stderr
+    if stderr:
+        assert stderr in completed.stderr
+    else:
+        assert completed.stderr == ""
+    if "FAIL" in env:
+        assert "bad spec" in completed.stderr

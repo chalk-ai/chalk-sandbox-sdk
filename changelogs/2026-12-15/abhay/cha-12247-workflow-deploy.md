@@ -1,0 +1,1 @@
+- Add `@cc.workflow` and `@cc.task`, which take `image`, `cpu`, `memory` and `gpu`. `wf.deploy()`, the first `wf.run()` / `wf.defer()`, or the end of the script deploys the workflow with its whole package and one group of workers per distinct set of those options. Deploying needs server support that isn't available yet
