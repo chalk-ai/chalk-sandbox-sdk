@@ -135,6 +135,10 @@ class RetryInterceptor:
             and ctx.method.name == "GetSandboxSnapshot"
         ):
             return call_next(request, ctx)
+        # Workflow run calls retry in _remote_workflow, where the result loop
+        # counts retries toward its timeout and starts reuse their request_id.
+        if ctx.method.service_name == "chalk.server.v1.WorkflowOrchestratorService":
+            return call_next(request, ctx)
         # Suspend has no idempotency key. Replaying it after a lost response
         # could start another capture or turn a successful suspend into an error.
         if (

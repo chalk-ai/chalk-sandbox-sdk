@@ -303,6 +303,22 @@ _LAZY_MAP: dict[str, tuple[str, str]] = {
     "TrainingRunHandle": ("chalkcompute._training", "TrainingRunHandle"),
     "TrainingError": ("chalkcompute._training", "TrainingError"),
     "training": ("chalkcompute._training", "training"),
+    # _remote_workflow.py
+    "RemoteWorkflow": ("chalkcompute._remote_workflow", "RemoteWorkflow"),
+    "WorkflowRunHandle": ("chalkcompute._remote_workflow", "WorkflowRunHandle"),
+    "WorkflowRunStatus": ("chalkcompute._remote_workflow", "WorkflowRunStatus"),
+    "WorkflowRunError": ("chalkcompute._remote_workflow", "WorkflowRunError"),
+    "WorkflowFailedError": ("chalkcompute._remote_workflow", "WorkflowFailedError"),
+    "WorkflowCanceledError": ("chalkcompute._remote_workflow", "WorkflowCanceledError"),
+    "WorkflowTerminatedError": (
+        "chalkcompute._remote_workflow",
+        "WorkflowTerminatedError",
+    ),
+    "WorkflowTimeoutError": ("chalkcompute._remote_workflow", "WorkflowTimeoutError"),
+    "WorkflowAlreadyStartedError": (
+        "chalkcompute._remote_workflow",
+        "WorkflowAlreadyStartedError",
+    ),
     # _workflow.py
     "WorkflowError": ("chalkcompute._workflow", "WorkflowError"),
     "cancel_workflow": ("chalkcompute._workflow", "cancel_workflow"),
