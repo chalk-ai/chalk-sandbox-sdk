@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import importlib.machinery
+import importlib.util
 import json
 import os
 import subprocess
@@ -9,6 +11,7 @@ import sys
 import textwrap
 import threading
 import time
+import uuid
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -316,6 +319,21 @@ def test_loose_script_ships_the_file(server, tmp_path, monkeypatch):
 
     assert _manifest(shipped[-1]) == {"module": "loose_nightly", "path": "/app"}
     assert shipped[-1] == {"/app/loose_nightly.py": str(script)}
+
+
+@pytest.mark.parametrize("filename", ["queue.py", "nightly.pyw", "2nightly.py"])
+def test_scripts_workers_cant_import_by_name_fail_to_deploy(server, tmp_path, filename):
+    script = tmp_path / filename
+    script.write_text(_WORKFLOW_SOURCE)
+    loader = importlib.machinery.SourceFileLoader(f"wf_{uuid.uuid4().hex}", str(script))
+    module = importlib.util.module_from_spec(
+        importlib.util.spec_from_loader(loader.name, loader)
+    )
+    loader.exec_module(module)
+
+    with pytest.raises(cc.WorkflowError, match="workers can't import by name"):
+        module.nightly.deploy()
+    assert server.ensures == []
 
 
 def test_workflow_in_a_package_init_ships_the_package(server, tmp_path, monkeypatch):

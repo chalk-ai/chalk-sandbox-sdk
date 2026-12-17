@@ -93,7 +93,10 @@ def test_startup_imports_the_manifests_module_and_routes_tasks(
 ) -> None:
     manifest = _write_source(tmp_path)
 
-    served = _start(manifest, {"double": "body-q", "where": "task-q"}, monkeypatch)
+    # Deploys route every task the deploying process defined, including other
+    # workflows' tasks, which this worker never calls.
+    routes = {"double": "body-q", "where": "task-q", "elsewhere": "other-q"}
+    served = _start(manifest, routes, monkeypatch)
 
     assert served == ["double"]
     assert "nightly" in WORKFLOW_REGISTRY
@@ -107,7 +110,7 @@ def test_startup_imports_the_manifests_module_and_routes_tasks(
         ("no manifest", "workflow manifest is missing or invalid"),
         ("bad manifest", "workflow manifest is missing or invalid"),
         ("import fails", "Importing 'pipelines.nightly'"),
-        ("unknown task", "Tasks gone are deployed, but"),
+        ("unknown task", "Tasks gone are deployed to this worker, but"),
         ("bad routes", "CHALK_WORKFLOW_TASK_ROUTES must be a JSON object"),
     ],
 )
@@ -123,7 +126,7 @@ def test_startup_failures_exit_non_zero_with_the_reason(
     elif case == "import fails":
         (tmp_path / "app" / "pipelines" / "helpers.py").write_text("import nope\n")
     elif case == "unknown task":
-        routes["gone"] = "task-q"
+        routes["gone"] = "body-q"
     else:
         routes = ["double"]  # type: ignore[assignment]
 
