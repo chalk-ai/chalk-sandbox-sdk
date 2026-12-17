@@ -343,6 +343,94 @@ def _chalk_column_decoder(annotation):
     return lambda column: [decoder(value) for value in column]
 
 
+def _chalk_list_item(annotation):
+    """The item annotation of a ``list[X]`` annotation, or ``None`` for anything else."""
+    unwrapped = _chalk_unwrap(annotation)
+    if _chalk_typing.get_origin(unwrapped) is list:
+        args = _chalk_typing.get_args(unwrapped)
+        return args[0] if args else object
+    return None
+
+
+def _chalk_annotation_list_depth(annotation):
+    depth = 0
+    item = _chalk_list_item(annotation)
+    while item is not None:
+        depth += 1
+        item = _chalk_list_item(item)
+    return depth
+
+
+def _chalk_arrow_list_depth(arrow_type):
+    import pyarrow as pa
+
+    depth = 0
+    while (
+        pa.types.is_list(arrow_type)
+        or pa.types.is_large_list(arrow_type)
+        or pa.types.is_fixed_size_list(arrow_type)
+    ):
+        depth += 1
+        arrow_type = arrow_type.value_type
+    return depth
+
+
+def _chalk_is_batch_event(event, input_types, reserved):
+    """Whether a coalesced call's arguments are declared as batches of the column type.
+
+    A parameter annotated ``list[X]`` over a column of ``X`` (``text: list[str]`` over a
+    string column, ``vectors: list[list[float]]`` over a list<double> column) asks for the
+    whole batch at once. An annotation nested as deeply as its column (``x: float`` over a
+    double column, ``vector: list[float]`` over a list<double> column) is a per-row
+    parameter, which is how functions without a batch signature have always been called.
+    """
+    styles = set()
+    for name, column in event.items():
+        if name in reserved:
+            continue
+        styles.add(
+            _chalk_annotation_list_depth(input_types.get(name))
+            == _chalk_arrow_list_depth(column.type) + 1
+        )
+    if len(styles) > 1:
+        raise ValueError(
+            "A batched function must declare either every argument as a list of the "
+            "column type (a whole-batch handler) or none of them; got a mix for "
+            f"{sorted(name for name in event if name not in reserved)}"
+        )
+    return styles == {True}
+
+
+def _chalk_batch_values(result, expected):
+    """A whole-batch handler's return value as a list with one item per input row."""
+    if hasattr(result, "to_pylist"):
+        result = result.to_pylist()
+    elif hasattr(result, "tolist"):
+        result = result.tolist()
+    elif isinstance(result, (str, bytes, dict)) or not hasattr(result, "__len__"):
+        raise TypeError(
+            "A batched function that takes list arguments must return a list with one "
+            f"item per input row; got {type(result).__name__}"
+        )
+    else:
+        result = list(result)
+    if len(result) != expected:
+        raise ValueError(
+            "A batched function that takes list arguments must return one item per "
+            f"input row: got {len(result)} for {expected} rows"
+        )
+    return result
+
+
+def _chalk_batch_rows(values):
+    """Values encoded as Arrow scalars become one array; plain values pass through."""
+    import pyarrow as pa
+
+    if values and isinstance(values[0], pa.Scalar):
+        return pa.array([value.as_py() for value in values], type=values[0].type)
+    return values
+
+
 def _chalk_encoder(annotation, dtype=None, *, from_schema=False):
     if not from_schema and not _chalk_needs_codec(annotation):
         return None
