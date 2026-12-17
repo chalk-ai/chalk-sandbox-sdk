@@ -50,6 +50,7 @@ steps:
       uv run python -c "import chalk; print('chalkpy', chalk.__version__)"
 
       echo "--- :crystal_ball: Deploy & Test Model Scaling Groups (chalkpy {{matrix}})"
+      source .buildkite/staging-tailscale.sh "staging/ftqa"
       uv run python -m pytest e2etests/test_model_scaling_group.py -v -s --tb=short
     agents:
       queue: compile-runner-s
