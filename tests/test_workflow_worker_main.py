@@ -12,6 +12,7 @@ import os
 import subprocess
 import sys
 import textwrap
+import time
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
@@ -31,7 +32,11 @@ def double(x: int) -> int:
 
 @cc.task(cpu=2)
 async def where(x: int) -> str:
+    import asyncio, os, pathlib
     from temporalio import activity
+    if os.environ.get("STARTED"):
+        pathlib.Path(os.environ["STARTED"]).write_text("started")
+        await asyncio.sleep(2)
     return f"{x}@{activity.info().task_queue}"
 
 @cc.workflow
@@ -73,7 +78,7 @@ def isolated(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 
 def _start(
-    manifest: Path, routes: dict[str, str], monkeypatch: pytest.MonkeyPatch
+    manifest: Path, routes: dict[str, str] | None, monkeypatch: pytest.MonkeyPatch
 ) -> list[str]:
     """Run main() up to serving, and return the tasks it would serve."""
     served: list[str] = []
@@ -82,7 +87,10 @@ def _start(
         served.extend(task.name for task in tasks)
 
     monkeypatch.setattr(worker, "serve", fake_serve)
-    monkeypatch.setenv("CHALK_WORKFLOW_TASK_ROUTES", json.dumps(routes))
+    if routes is None:
+        monkeypatch.delenv("CHALK_WORKFLOW_TASK_ROUTES", raising=False)
+    else:
+        monkeypatch.setenv("CHALK_WORKFLOW_TASK_ROUTES", json.dumps(routes))
     monkeypatch.setenv("CHALK_WORKFLOW_ORCHESTRATOR_TASK_QUEUE", "body-q")
     worker.main(str(manifest))
     return served
@@ -112,6 +120,8 @@ def test_startup_imports_the_manifests_module_and_routes_tasks(
         ("import fails", "Importing 'pipelines.nightly'"),
         ("unknown task", "Tasks gone are deployed to this worker, but"),
         ("bad routes", "CHALK_WORKFLOW_TASK_ROUTES must be a JSON object"),
+        ("no routes", "CHALK_WORKFLOW_TASK_ROUTES isn't set"),
+        ("shadowed", "because another module has the same name"),
     ],
 )
 def test_startup_failures_exit_non_zero_with_the_reason(
@@ -127,29 +137,57 @@ def test_startup_failures_exit_non_zero_with_the_reason(
         (tmp_path / "app" / "pipelines" / "helpers.py").write_text("import nope\n")
     elif case == "unknown task":
         routes["gone"] = "body-q"
-    else:
+    elif case == "shadowed":
+        # A script named after a module the worker has already imported.
+        (tmp_path / "app" / "json.py").write_text(textwrap.dedent(_SOURCE))
+        manifest.write_text(
+            json.dumps({"module": "json", "path": str(tmp_path / "app")})
+        )
+    elif case == "bad routes":
         routes = ["double"]  # type: ignore[assignment]
 
     with pytest.raises(SystemExit) as exit_info:
-        _start(manifest, routes, monkeypatch)
+        _start(manifest, None if case == "no routes" else routes, monkeypatch)
 
     assert exit_info.value.code == 1
     assert message in capsys.readouterr().err
 
 
+def test_an_unreadable_token_file_exits_with_the_reason(
+    isolated, tmp_path, monkeypatch, capsys
+) -> None:
+    manifest = _write_source(tmp_path)
+    monkeypatch.setenv("CHALK_WORKFLOW_TASK_ROUTES", '{"double": "body-q"}')
+    monkeypatch.setenv("CHALK_WORKFLOW_ORCHESTRATOR_TASK_QUEUE", "body-q")
+    monkeypatch.setenv("CHALK_WORKFLOW_ORCHESTRATOR_ADDRESS", "127.0.0.1:1")
+    monkeypatch.setenv("CHALK_WORKFLOW_ORCHESTRATOR_TOKEN_FILE", str(tmp_path / "nope"))
+
+    with pytest.raises(SystemExit) as exit_info:
+        worker.main(str(manifest))
+
+    assert exit_info.value.code == 1
+    assert (
+        "Connecting to the orchestrator at 127.0.0.1:1 failed"
+        in capsys.readouterr().err
+    )
+
+
 def test_body_and_task_workers_serve_a_run(tmp_path) -> None:
-    """Two worker processes, as the server starts them, complete a run."""
+    """Two worker processes, as the server starts them, complete a run, even
+    when the task's worker gets SIGTERM while the task runs."""
     from temporalio.testing import WorkflowEnvironment
 
     manifest = _write_source(tmp_path)
     body_queue, task_queue = f"body-{uuid.uuid4()}", f"task-{uuid.uuid4()}"
     routes = json.dumps({"double": body_queue, "where": task_queue})
+    started = tmp_path / "started"
 
     async def run() -> object:
         async with await WorkflowEnvironment.start_local() as env:
             address = env.client.service_client.config.target_host
-            workers = [
-                subprocess.Popen(
+
+            def start_worker(queue: str) -> subprocess.Popen[bytes]:
+                return subprocess.Popen(
                     [sys.executable, "-c", _RUN_WORKER, str(manifest)],
                     env={
                         **os.environ,
@@ -159,15 +197,29 @@ def test_body_and_task_workers_serve_a_run(tmp_path) -> None:
                         "CHALK_WORKFLOW_ORCHESTRATOR_NAMESPACE": "default",
                         "CHALK_WORKFLOW_ORCHESTRATOR_INSECURE": "1",
                         "CHALK_WORKFLOW_ORCHESTRATOR_TASK_QUEUE": queue,
+                        "STARTED": str(started),
                     },
                 )
-                for queue in (body_queue, task_queue)
-            ]
+
+            workers = [start_worker(body_queue), start_worker(task_queue)]
             try:
                 handle = await env.client.start_workflow(
                     "nightly", {"x": 21}, id=str(uuid.uuid4()), task_queue=body_queue
                 )
-                return await asyncio.wait_for(handle.result(), 60)
+                deadline = time.monotonic() + 60
+                while not started.exists():
+                    assert time.monotonic() < deadline, "the task never started"
+                    await asyncio.sleep(0.05)
+                # Like a pod being drained: the running task still finishes,
+                # rather than fail with no retry left. The group's replacement
+                # pod then completes the task's child workflow.
+                drained = workers.pop()
+                drained.terminate()
+                started.unlink()
+                workers.append(start_worker(task_queue))
+                result = await asyncio.wait_for(handle.result(), 60)
+                assert drained.wait(timeout=30) == 0
+                return result
             finally:
                 for process in workers:
                     process.terminate()
