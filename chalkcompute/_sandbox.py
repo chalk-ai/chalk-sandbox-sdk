@@ -64,6 +64,7 @@ from chalkcompute._containerspec import (
     NetworkPolicy,
     ResourceDetector,
     normalize_managed_ssh,
+    port_authentication,
 )
 from chalkcompute._env import normalize_env
 from chalkcompute._gen.chalk.arrow.v1 import arrow_pb
@@ -876,6 +877,7 @@ class Sandbox:
         secrets: list[Secret] | None = None,
         volumes: _VolumeList | None = None,
         port: int | None = None,
+        authenticated: bool | None = None,
         entrypoint: list[str] | None = None,
         lifetime: str | None = None,
         security_policy: ContainerSecurityPolicy | None = None,
@@ -928,6 +930,9 @@ class Sandbox:
             Each volume must already exist; :meth:`run` fails if one is missing.
         port
             Optional published port.
+        authenticated
+            Require a Chalk JWT on the published port when True. False disables
+            gateway authentication. Omit to use the server default.
         entrypoint
             Optional command to run as the sandbox container's main process.
         lifetime
@@ -1091,6 +1096,7 @@ class Sandbox:
         self._volumes: list[VolumeMount] = []
         self._volume_client: VolumeClient | None = None
         self._port: int | None = None
+        self._authenticated = authenticated
         self._entrypoint: list[str] | None = None
         self._lifetime: str | None = None
         self._security_policy: ContainerSecurityPolicy | None = None
@@ -1122,6 +1128,7 @@ class Sandbox:
                 or secrets is not None
                 or volumes is not None
                 or port is not None
+                or authenticated is not None
                 or entrypoint is not None
                 or lifetime is not None
                 or security_policy is not None
@@ -2372,6 +2379,7 @@ class SandboxClient:
         secrets: _SecretList | None = None,
         volumes: _VolumeList | None = None,
         port: int | None = None,
+        authenticated: bool | None = None,
         entrypoint: _StrList | None = None,
         lifetime: str | None = None,
         security_policy: ContainerSecurityPolicy | None = None,
@@ -2418,6 +2426,11 @@ class SandboxClient:
             Optional ``Volume`` handles, ``VolumeMount`` specifications, or
             ``(name_or_volume, mount_path)`` pairs to mount into the sandbox.
             Volume handles preserve their selected ref or pinned version.
+        port
+            Optional published port.
+        authenticated
+            Require a Chalk JWT on the published port when True. False disables
+            gateway authentication. Omit to use the server default.
         entrypoint
             Optional command to run as the sandbox container's main process.
         network_policy
@@ -2482,6 +2495,7 @@ class SandboxClient:
                 secrets=secrets,
                 volumes=volumes,
                 port=port,
+                authenticated=authenticated,
                 entrypoint=entrypoint,
                 lifetime=lifetime,
                 security_policy=security_policy,
@@ -2566,6 +2580,7 @@ class SandboxClient:
             volumes=sandbox._volumes,
             secret_refs=secret_refs,
             port=sandbox._port,
+            authentication=port_authentication(sandbox._authenticated),
             lifetime=sandbox._lifetime,
             security_policy=sandbox._security_policy,
             network_policy=network_policy,

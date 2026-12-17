@@ -12,17 +12,21 @@ from tests._fakes import ScalingGroupClient
 
 
 @pytest.mark.parametrize(
-    ("authenticated", "expected"),
-    [(False, None), (True, "AUTHENTICATED")],
+    ("auth_kwargs", "expected"),
+    [
+        ({}, None),
+        ({"authenticated": False}, "UNAUTHENTICATED"),
+        ({"authenticated": True}, "AUTHENTICATED"),
+    ],
 )
 def test_scaling_group_deploy_serializes_authentication(
-    authenticated: bool, expected: str | None
+    auth_kwargs: dict[str, bool], expected: str | None
 ) -> None:
     client = ScalingGroupClient()
     sg = ScalingGroup(
         image="nginx:alpine",
         name="auth-test",
-        authenticated=authenticated,
+        **auth_kwargs,
     )
     sg._client = cast(Any, client)
 
