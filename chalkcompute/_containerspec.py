@@ -519,7 +519,7 @@ class NetworkPolicy:
             raise ValueError("allowed_hosts entries must not be empty")
 
 
-def port_authentication(authenticated: bool | None) -> str | None:
+def authentication_to_proto(authenticated: bool | None) -> str | None:
     """Keep an omitted route policy distinct from an explicit opt-out."""
     if authenticated is None:
         return None

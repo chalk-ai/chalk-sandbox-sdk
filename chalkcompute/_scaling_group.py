@@ -51,7 +51,7 @@ from chalkcompute._containerspec import (
     NetworkPolicy,
     ExecutionBackend,
     validate_replica_and_utilization,
-    port_authentication,
+    authentication_to_proto,
 )
 from chalkcompute._env import normalize_env
 from chalkcompute._deployment_proto import scaling_spec as build_scaling_spec
@@ -769,7 +769,7 @@ class ScalingGroup:
             secret_refs=resolved_secrets,
             port=self._port,
             protocol=self._protocol,
-            authentication=port_authentication(self._authenticated),
+            authentication=authentication_to_proto(self._authenticated),
             readiness_probe=(
                 self._readiness_probe.to_dict()
                 if self._readiness_probe is not None

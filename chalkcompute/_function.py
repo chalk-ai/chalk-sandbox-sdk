@@ -99,7 +99,7 @@ from chalkcompute._containerspec import (
     NetworkPolicy,
     ExecutionBackend,
     validate_replica_and_utilization,
-    port_authentication,
+    authentication_to_proto,
 )
 from chalkcompute._env import normalize_env
 from chalkcompute._deployment_proto import function_config, scaling_spec
@@ -3149,7 +3149,7 @@ class RemoteFunction:
                     if self._readiness_probe is not None
                     else None
                 ),
-                authentication=port_authentication(self._authenticated),
+                authentication=authentication_to_proto(self._authenticated),
                 tags=tags,
                 chalk_identity=self._chalk_identity,
             ).to_proto()

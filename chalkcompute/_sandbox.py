@@ -64,7 +64,7 @@ from chalkcompute._containerspec import (
     NetworkPolicy,
     ResourceDetector,
     normalize_managed_ssh,
-    port_authentication,
+    authentication_to_proto,
 )
 from chalkcompute._env import normalize_env
 from chalkcompute._gen.chalk.arrow.v1 import arrow_pb
@@ -2580,7 +2580,7 @@ class SandboxClient:
             volumes=sandbox._volumes,
             secret_refs=secret_refs,
             port=sandbox._port,
-            authentication=port_authentication(sandbox._authenticated),
+            authentication=authentication_to_proto(sandbox._authenticated),
             lifetime=sandbox._lifetime,
             security_policy=sandbox._security_policy,
             network_policy=network_policy,
