@@ -260,12 +260,15 @@ def _workflow_source(
         os.path.abspath(source_file),
         posixpath.join(root, os.path.basename(source_file)),
     )
-    stem = os.path.splitext(os.path.basename(source_file))[0]
-    if not stem.isidentifier():
+    stem, extension = os.path.splitext(os.path.basename(source_file))
+    if extension != ".py" or not stem.isidentifier() or stem in sys.stdlib_module_names:
+        # Workers import the script by its name, which must be a module name
+        # that the standard library doesn't already use.
         raise WorkflowError(
-            f"Workflow {name!r} is in {source_file}, which workers can't import "
-            + f"because {stem!r} isn't a valid module name. Rename the file to "
-            + "letters, digits and underscores, not starting with a digit."
+            f"Workflow {name!r} is in {source_file}, which workers can't import by "
+            + "name. Rename it to a .py file whose name uses letters, digits and "
+            + "underscores, doesn't start with a digit, and isn't the name of a "
+            + "standard library module."
         )
     return files, Manifest(module=stem, path=root)
 
@@ -297,16 +300,30 @@ def _wheel_requirements(wheel: str) -> list[str]:
 # A Python startup hook (a .pth file runs its `import` lines when the interpreter
 # starts) that puts a mounted dev wheel ahead of any installed chalkcompute. The
 # wheel is mounted only when the container starts, after the image is built, so
-# it can't be pip-installed. Unpacked, its compiled module can be imported.
-_DEV_WHEEL_HOOK = (
-    "import glob, sys, zipfile; "
-    + f"wheels = sorted(glob.glob({RUNTIME_DIR + '/*.whl'!r})); "
-    + "wheels and (zipfile.ZipFile(wheels[-1]).extractall('/tmp/chalkcompute-sdk'), "
-    + "sys.path.insert(0, '/tmp/chalkcompute-sdk'))\n"
-)
+# it can't be pip-installed. Unpacked, its compiled module can be imported. The
+# first process unpacks it, under a name of its own and renamed into place, so a
+# process starting later never rewrites files a running one has loaded.
+_DEV_WHEEL_HOOK = f"""\
+import glob, os, sys, tempfile, zipfile
+
+wheels = sorted(glob.glob({RUNTIME_DIR + "/*.whl"!r}))
+if wheels:
+    name = os.path.basename(wheels[-1])[: -len(".whl")]
+    target = os.path.join(tempfile.gettempdir(), "chalkcompute-sdk-" + name)
+    if not os.path.isdir(target):
+        unpacked = tempfile.mkdtemp()
+        zipfile.ZipFile(wheels[-1]).extractall(unpacked)
+        try:
+            os.rename(unpacked, target)
+        except OSError:
+            pass  # Another process unpacked it first.
+    sys.path.insert(0, target)
+"""
 _INSTALL_DEV_WHEEL_HOOK = "python -c " + shlex.quote(
-    "import pathlib, sysconfig; pathlib.Path(sysconfig.get_paths()['purelib'], "
-    + f"'_chalkcompute_dev_wheel.pth').write_text({_DEV_WHEEL_HOOK!r})"
+    "import pathlib, sysconfig; "
+    + "site = pathlib.Path(sysconfig.get_paths()['purelib']); "
+    + f"(site / '_chalkcompute_dev_wheel.py').write_text({_DEV_WHEEL_HOOK!r}); "
+    + "(site / '_chalkcompute_dev_wheel.pth').write_text('import _chalkcompute_dev_wheel\\n')"
 )
 
 

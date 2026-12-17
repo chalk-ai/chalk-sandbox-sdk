@@ -88,16 +88,27 @@ def task_routes() -> dict[str, str]:
 def route_tasks(
     routes: dict[str, str], own_queue: str
 ) -> list[TaskDefinition[Any, Any]]:
-    """Point each task at the queue serving it, and return those this worker serves."""
-    missing = sorted(set(routes) - set(TASK_REGISTRY))
+    """Point each task at the queue serving it, and return those this worker serves.
+
+    A task routed elsewhere that this code doesn't define is never called here:
+    the deploy routes every task its process defined, not only this workflow's.
+    """
+    missing = sorted(
+        name
+        for name, queue in routes.items()
+        if queue == own_queue and name not in TASK_REGISTRY
+    )
     if missing:
         raise WorkerStartupError(
-            f"Tasks {', '.join(missing)} are deployed, but the workflow's code doesn't "
-            + "define them. Deploy the workflow again from the code you want to run."
+            f"Tasks {', '.join(missing)} are deployed to this worker, but the workflow's "
+            + "code doesn't define them. Deploy the workflow again from the code you "
+            + "want to run."
         )
     served = []
     for name, queue in sorted(routes.items()):
-        task = TASK_REGISTRY[name]
+        task = TASK_REGISTRY.get(name)
+        if task is None:
+            continue
         if queue == own_queue:
             task.task_queue = None
             served.append(task)
