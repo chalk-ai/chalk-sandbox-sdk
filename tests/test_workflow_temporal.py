@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import time
 import uuid
+from datetime import timedelta
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -169,6 +170,33 @@ def test_body_and_task_workers_complete_a_run(temporal, monkeypatch) -> None:
             return await asyncio.wait_for(handle.result(), _RUN_TIMEOUT)
 
     assert runner.run(run()) == [body_queue, task_queue]
+
+
+def test_a_routed_task_fails_when_no_worker_serves_its_queue(
+    temporal, monkeypatch
+) -> None:
+    runner, client = temporal
+    body_queue = _queue()
+    monkeypatch.setattr(routed_where, "task_queue", _queue())
+    monkeypatch.setattr(
+        "chalkcompute.workflows._temporal._TASK_WORKER_STARTUP_ALLOWANCE",
+        timedelta(seconds=2),
+    )
+    monkeypatch.setattr(routed_where, "timeout", timedelta(seconds=1))
+
+    async def run() -> None:
+        body = create_worker(
+            client,
+            task_queue=body_queue,
+            workflows=[where_tasks_ran],
+            tasks=[local_where],
+        )
+        async with body:
+            handle = await _start(client, "_where_tasks_ran", body_queue)
+            await asyncio.wait_for(handle.result(), _RUN_TIMEOUT)
+
+    with pytest.raises(WorkflowFailureError):
+        runner.run(run())
 
 
 def test_task_retries_and_timeouts_apply(temporal) -> None:

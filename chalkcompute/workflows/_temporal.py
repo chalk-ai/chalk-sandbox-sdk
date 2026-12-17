@@ -51,8 +51,11 @@ def _retry_delay(task: TaskDefinition[Any, Any]) -> timedelta:
 
 
 def _task_retry_policy(task: TaskDefinition[Any, Any]) -> RetryPolicy:
+    # A constant delay, as in local runs, so _routed_task_schedule_to_close holds.
     return RetryPolicy(
-        maximum_attempts=task.retries + 1, initial_interval=_retry_delay(task)
+        maximum_attempts=task.retries + 1,
+        initial_interval=_retry_delay(task),
+        backoff_coefficient=1.0,
     )
 
 
@@ -103,6 +106,8 @@ class _TemporalOrchestrator:
                 task_queue=task.task_queue,
                 # The activity inside the child retries; the child doesn't.
                 retry_policy=_NO_WORKFLOW_RETRIES,
+                # Fails the call when no worker ever serves the queue.
+                execution_timeout=_routed_task_schedule_to_close(task),
             )
         )
 
@@ -263,6 +268,9 @@ def create_worker(
         ],
         activities=[build_activity(t) for t in tasks],
         activity_executor=ThreadPoolExecutor(max_workers=max_concurrent_tasks),
+        # Claim only tasks a thread can start now, so the rest stay free for
+        # other workers instead of timing out in this one's queue.
+        max_concurrent_activities=max_concurrent_tasks,
         # Applies to tasks without a heartbeat_timeout; see _MAX_HEARTBEAT_INTERVAL.
         default_heartbeat_throttle_interval=_MAX_HEARTBEAT_INTERVAL,
         **shutdown_options,
