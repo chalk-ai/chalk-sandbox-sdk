@@ -24,62 +24,27 @@ from chalkcompute._connect import ConnectClient, ConnectError
 from chalkcompute._function import _REMOTE_ENV_VAR, _failed_exit_workflow_deployments
 from chalkcompute._image import Image
 from chalkcompute._remote_workflow import RemoteWorkflow, WorkflowRunHandle
-from chalkcompute._workflow import WorkflowError
 from chalkcompute._workflow_deployment import (
     Resources,
     get_or_create_workflow,
     prepare_workflow_deployment,
 )
+from chalkcompute.workflows._definitions import (
+    TASK_REGISTRY,
+    TaskDefinition,
+    WorkflowDefinition,
+    define_task,
+    define_workflow,
+)
 
 if TYPE_CHECKING:
     from datetime import timedelta
-
-    from chalk.workflows import TaskDefinition, WorkflowDefinition
 
 P = ParamSpec("P")
 R = TypeVar("R")
 
 # The server sets this in every workflow worker container.
 _WORKER_ENV_VAR = "CHALK_WORKFLOW_WORKER"
-
-
-def _chalk_workflows() -> Any:
-    try:
-        import chalk.workflows
-    except ImportError as exc:
-        if os.environ.get(_REMOTE_ENV_VAR):
-            return _NoChalkpy
-        raise WorkflowError(
-            "@workflow and @task require chalkpy; install 'chalkcompute[workflows]'"
-        ) from exc
-    return chalk.workflows
-
-
-class _NoChalkpy:
-    """Stands in for ``chalk.workflows`` in function containers without chalkpy.
-
-    A file can define functions next to workflows. The function's container
-    must still import it, and can start the workflow with ``.defer()``.
-    """
-
-    class _Definition:
-        def __init__(self, fn: Any) -> None:
-            self.fn = fn
-            self.name = fn.__name__
-
-        def __call__(self, *args: Any, **kwargs: Any) -> Any:
-            raise WorkflowError(
-                f"Calling {self.name!r} here requires chalkpy; add "
-                + "'chalkcompute[workflows]' to the function's image"
-            )
-
-    @staticmethod
-    def workflow(fn: Callable[..., Any]) -> Any:
-        return _NoChalkpy._Definition(fn)
-
-    @staticmethod
-    def task(**_: Any) -> Any:
-        return _NoChalkpy._Definition
 
 
 @dataclass(frozen=True)
@@ -228,7 +193,7 @@ class Workflow(Generic[P, R]):
         # A worker registers every task its imports define, so deploy them all.
         # Working out which ones the body calls could miss one, and a missed
         # task would run on the workflow's hardware instead of its own.
-        tasks = list(_chalk_workflows().TASK_REGISTRY.values())
+        tasks = list(TASK_REGISTRY.values())
         ensured = get_or_create_workflow(
             self._client,
             prepare_workflow_deployment(
@@ -402,7 +367,7 @@ def workflow(
     resources = Resources.create(image=image, cpu=cpu, memory=memory, gpu=gpu)
 
     def decorator(f: Callable[..., Coroutine[Any, Any, Any]]) -> Workflow[Any, Any]:
-        result = Workflow(_chalk_workflows().workflow(f), resources)
+        result = Workflow(define_workflow(f), resources)
         if not result._in_container:
             _exit_workflows[result.name] = result
         return result
@@ -467,7 +432,7 @@ def task(
     resources = Resources.create(image=image, cpu=cpu, memory=memory, gpu=gpu)
 
     def decorator(f: Callable[..., Any]) -> TaskDefinition[Any, Any]:
-        definition = _chalk_workflows().task(retries=retries, timeout=timeout)(f)
+        definition = define_task(f, retries=retries, timeout=timeout)
         _task_resources[definition] = resources
         return definition
 

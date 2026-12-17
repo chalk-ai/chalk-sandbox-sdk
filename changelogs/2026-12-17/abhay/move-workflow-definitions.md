@@ -1,0 +1,1 @@
+- `@cc.workflow` and `@cc.task` no longer need chalkpy: defining a workflow, and awaiting it to run it locally, use chalkcompute alone

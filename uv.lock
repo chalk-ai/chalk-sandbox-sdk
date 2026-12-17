@@ -449,6 +449,7 @@ dev = [
     { name = "pytest" },
     { name = "python-dotenv" },
     { name = "rapidfuzz" },
+    { name = "temporalio" },
 ]
 serving = [
     { name = "aiohttp" },
@@ -498,6 +499,7 @@ requires-dist = [
     { name = "rapidfuzz", marker = "extra == 'dev'", specifier = ">=3.0.0" },
     { name = "safetensors", marker = "extra == 'serving'", specifier = ">=0.5" },
     { name = "safetensors", marker = "extra == 'weights'", specifier = ">=0.5" },
+    { name = "temporalio", marker = "extra == 'dev'", specifier = ">=1.7,<2" },
     { name = "torch", marker = "extra == 'serving'", specifier = ">=2.7" },
     { name = "torch", marker = "extra == 'weights'", specifier = ">=2.5" },
     { name = "xxhash", marker = "extra == 'serving'", specifier = ">=3.5" },

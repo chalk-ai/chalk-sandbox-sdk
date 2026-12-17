@@ -44,9 +44,8 @@ from chalkcompute._workflow import WorkflowError
 if TYPE_CHECKING:
     from datetime import timedelta
 
-    from chalk.workflows import TaskDefinition, WorkflowDefinition
-
     from chalkcompute._native import PreparedFiles
+    from chalkcompute.workflows._definitions import TaskDefinition, WorkflowDefinition
 
 _QUANTITY_RE = re.compile(r"(\d+(?:\.\d*)?|\.\d+)(m|[kMGTPE]|[KMGTPE]i)?")
 _SUFFIXES = {
@@ -329,9 +328,7 @@ def prepare_workflow_deployment(
         request=service_pb.GetOrCreateWorkflowRequest(
             request_id=str(uuid.uuid4()),
             workflow_name=definition.name,
-            config=service_pb.WorkflowConfig(
-                description=definition.description, owner=definition.owner
-            ),
+            config=service_pb.WorkflowConfig(description=definition.description),
             tasks=[
                 service_pb.WorkflowTaskConfig(
                     name=task.name,

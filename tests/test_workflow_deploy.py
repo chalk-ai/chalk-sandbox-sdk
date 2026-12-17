@@ -12,7 +12,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from chalk.workflows import TASK_REGISTRY, WORKFLOW_REGISTRY
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError as RpcError
 from protobuf import Oneof
@@ -25,6 +24,7 @@ from chalkcompute._gen.chalk.sandbox.v1 import service_pb as sandbox_pb
 from chalkcompute._gen.chalk.server.v1 import workflow_orchestrator_pb as wf_pb
 from chalkcompute._gen.chalk.volume.v2 import volume_pb
 from chalkcompute._gen.chalk.workflowcatalog.v1 import service_pb as pb
+from chalkcompute.workflows._definitions import TASK_REGISTRY, WORKFLOW_REGISTRY
 from tests._fakes import FakeConnectClient
 
 _KIND = pb.WorkflowGroupKind
@@ -532,22 +532,8 @@ def test_containers_never_deploy(server, monkeypatch, variable):
     assert server.ensures == []
     # Started by name, on whichever version is current.
     assert server.starts[0].workflow_version_id == ""
-    # The worker finds the workflow in chalkpy's registry.
+    # The worker finds the workflow in the registry.
     assert "nightly" in WORKFLOW_REGISTRY
-
-
-def test_function_container_without_chalkpy_can_start_workflows(server, monkeypatch):
-    monkeypatch.setenv("CHALK_REMOTE_FUNCTION", "1")
-    monkeypatch.setitem(sys.modules, "chalk.workflows", None)
-
-    @cc.task(retries=1)
-    def fetch() -> None: ...
-
-    workflow = _define()
-    workflow.defer()
-    assert server.starts[0].workflow_name == "nightly"
-    with pytest.raises(cc.WorkflowError, match="requires chalkpy"):
-        workflow()
 
 
 def test_old_run_workflow_points_to_run(server):
