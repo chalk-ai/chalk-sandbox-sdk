@@ -42,6 +42,7 @@ serving = ["aiohttp>=3.12.14,<4", "torch>=2.7", "numpy>=1.26", "safetensors>=0.5
 weights = ["torch>=2.5", "numpy>=1.26", "safetensors>=0.5", "zstandard>=0.23", "xxhash>=3.5", "huggingface-hub>=0.28"]
 sql = ["pyarrow>=14.0.0"]
 workflows = ["chalkpy[workflows]>=2.154.27"]
+temporal_worker = ["temporalio>=1.7,<2"]
 dev = [
     "attrs>=23.0.0",
     "chalkdf>=3.31.87",

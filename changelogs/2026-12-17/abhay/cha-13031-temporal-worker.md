@@ -1,0 +1,1 @@
+- Workflow workers now run `python -m chalkcompute.workflows.worker`, from the new `chalkcompute[temporal_worker]` extra. Deploys install it in every group at the client's version, or, with `CHALK_FUNCTION_LOCAL_SDK_WHEEL`, run that wheel; a dev build (0.0.0) without one fails `deploy()`
