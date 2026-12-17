@@ -60,9 +60,10 @@ replay_task = cc.imports.replay_function()
 
 Enable `evaluation_trace_replay_enabled` for the environment before running the
 evaluation. The flag is off by default. The task uses its configured credentials
-and the session the evaluation supplies for its row. A partial or unknown
-collector acknowledgment raises `TrajectoryImportError` and fails the row before
-it returns the recorded output.
+and the session the evaluation supplies for its row. The task requires
+`MONITORING_READ` to check that the collector's accepted spans are readable by
+scorers before it returns the recorded output. A partial or unknown acknowledgment,
+read failure, or visibility timeout raises `TrajectoryImportError` and fails the row.
 
 ## 3. Evaluate the recordings
 

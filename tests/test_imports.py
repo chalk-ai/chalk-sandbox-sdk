@@ -13,7 +13,7 @@ from connectrpc.errors import ConnectError as ConnectRpcError
 from connectrpc.method import IdempotencyLevel, MethodInfo
 from connectrpc.request import Headers, RequestContext
 
-from chalkcompute import imports
+from chalkcompute import _trace, imports
 from chalkcompute._call_context import reset_call_scope, set_call_scope
 from chalkcompute._gen.chalk.evaluation.v1 import service_pb as evaluation_pb
 from chalkcompute._gen.chalk.server.v1 import trace_pb
@@ -198,12 +198,16 @@ class _FakeConnect(StubbedConnectClient):
             raise outcome
         return outcome
 
+    def close(self) -> None:
+        pass
+
 
 @pytest.fixture
 def rpc(monkeypatch: pytest.MonkeyPatch) -> type[_FakeConnect]:
     _FakeConnect.instances = []
     _FakeConnect.outcomes = []
     monkeypatch.setattr(_trajectory, "ConnectClient", _FakeConnect)
+    monkeypatch.setattr(_trace, "ConnectClient", _FakeConnect)
     return _FakeConnect
 
 
@@ -717,7 +721,14 @@ def test_replay_inserts_into_the_calls_session_and_returns_output_unchanged(
     rpc: type[_FakeConnect],
 ) -> None:
     """Catches a replay that drops the session, forgets `start_time=now`, or alters the output."""
-    rpc.outcomes.append(_ok(1))
+    rpc.outcomes.extend(
+        [
+            _ok(1),
+            trace_pb.ListSpanResponse(
+                spans=[trace_pb.ChalkSpan(trace_id="abc", span_id="root")]
+            ),
+        ]
+    )
     token = set_call_scope({"x-chalk-session-id": "sess-9"}, None)
     try:
         before = datetime.now(timezone.utc)
@@ -735,9 +746,53 @@ def test_replay_inserts_into_the_calls_session_and_returns_output_unchanged(
     assert before <= request.start_time.to_datetime() <= datetime.now(timezone.utc)
 
 
+def test_replay_waits_for_accepted_spans_to_be_readable(
+    rpc: type[_FakeConnect], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_trajectory, "sleep", lambda _: None, raising=False)
+    attributes = {"chalk.evaluation.replay_time_unix_nano": "1"}
+    root = trace_pb.ChalkSpan(trace_id="abc", span_id="root", attributes=attributes)
+    child = trace_pb.ChalkSpan(trace_id="abc", span_id="child", attributes=attributes)
+    foreign = trace_pb.ChalkSpan(trace_id="xyz", span_id="other", attributes=attributes)
+    rpc.outcomes.extend(
+        [
+            _ok(2),
+            trace_pb.ListSpanResponse(),
+            trace_pb.ListSpanResponse(spans=[root, root, foreign]),
+            trace_pb.ListSpanResponse(spans=[root, child]),
+        ]
+    )
+    recording = [
+        REPLAY_LANGSMITH_RUN,
+        {**REPLAY_LANGSMITH_RUN, "id": "child", "parent_run_id": "langsmith-root"},
+    ]
+    token = set_call_scope({}, b'{"__chalk__session_id__": "run:row"}')
+    try:
+        assert (
+            imports.replay(json.dumps(recording), "langsmith", "recorded") == "recorded"
+        )
+    finally:
+        reset_call_scope(token)
+
+    calls = [call for client in rpc.instances for call in client.calls]
+    assert [method for method, _ in calls] == ["insert_trajectory_trace"] + [
+        "list_span"
+    ] * 3
+    for _, request in calls[1:]:
+        assert request.query == 'session:"run:row"'
+        assert [item.key for item in request.attribute_filters] == list(attributes)
+
+
 def test_replay_reads_session_from_row_metadata(rpc: type[_FakeConnect]) -> None:
     """Catches batched rows (session in row metadata, not headers) failing as session-less."""
-    rpc.outcomes.append(_ok(1))
+    rpc.outcomes.extend(
+        [
+            _ok(1),
+            trace_pb.ListSpanResponse(
+                spans=[trace_pb.ChalkSpan(trace_id="abc", span_id="root")]
+            ),
+        ]
+    )
     token = set_call_scope({}, b'{"__chalk__session_id__": "row-sess"}')
     try:
         imports.replay(json.dumps(REPLAY_BRAINTRUST_ROW), "braintrust", "o")

@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from time import monotonic, sleep
 from typing import Any, Literal, cast
 
 from connectrpc.code import Code
@@ -20,6 +21,7 @@ from chalkcompute._call_context import (
 from chalkcompute._connect import ConnectClient
 from chalkcompute._gen.chalk.evaluation.v1 import service_connect as evaluation_connect
 from chalkcompute._gen.chalk.evaluation.v1 import service_pb as evaluation_pb
+from chalkcompute._trace import _DEFAULT_TRACE_WAIT_SECONDS, TraceClient, TraceError
 from chalkcompute._tracing import _instrumented
 from chalkcompute.imports import _json
 from chalkcompute.imports._loaders import _records
@@ -28,6 +30,7 @@ from chalkcompute.imports._recorded import recorded_json_decoder
 
 TrajectoryFormat = Literal["langsmith", "braintrust", "langfuse"]
 _FORMATS = ("langsmith", "braintrust", "langfuse")
+_REPLAY_TIME_ATTRIBUTE = "chalk.evaluation.replay_time_unix_nano"
 
 
 class TrajectoryImportError(Exception):
@@ -113,8 +116,10 @@ def replay(trajectory: str, trajectory_format: str, recorded_output: str) -> str
     run's metric summary. The session may also contain replay-task instrumentation,
     which can affect whole-session span counts and latency. The evaluation
     supplies the row's session and the task uses its configured credentials.
-    A partial or unknown collector acknowledgment raises
-    :class:`TrajectoryImportError` before returning the recorded output.
+    After a complete collector acknowledgment, the task waits for the accepted
+    spans to be readable in that session. Its credentials need monitoring-read
+    permission in addition to the permission to insert. An incomplete
+    acknowledgment or a failed visibility check raises :class:`TrajectoryImportError`.
 
     Deploy it in one line from your own module with
     :func:`chalkcompute.imports.replay_function`::
@@ -143,7 +148,48 @@ def replay(trajectory: str, trajectory_format: str, recorded_output: str) -> str
             f"The trace collector accepted {result.accepted_span_count} spans and "
             f"rejected {result.rejected_span_count} spans"
         )
+    if result.accepted_span_count:
+        _wait_for_replayed_spans(
+            session_id, result.trace_ids, result.accepted_span_count
+        )
     return recorded_output
+
+
+def _wait_for_replayed_spans(
+    session_id: str, trace_ids: tuple[str, ...], expected_count: int
+) -> None:
+    if not trace_ids:
+        raise TrajectoryImportError(
+            "The trace collector acknowledgment is missing trace IDs"
+        )
+    accepted_traces = set(trace_ids)
+    deadline = monotonic() + _DEFAULT_TRACE_WAIT_SECONDS
+    with TraceClient() as client:
+        while True:
+            try:
+                spans = client.list_spans(
+                    session_id, attribute_filters={_REPLAY_TIME_ATTRIBUTE: None}
+                )
+            except TraceError as exc:
+                raise TrajectoryImportError(
+                    f"Could not read replayed spans: {exc}", status_code=exc.status_code
+                ) from exc
+            observed_count = len(
+                {
+                    (span.trace_id, span.span_id)
+                    for span in spans
+                    if span.trace_id in accepted_traces
+                }
+            )
+            if observed_count >= expected_count:
+                return
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise TrajectoryImportError(
+                    f"Timed out waiting for replayed spans in session {session_id!r}: "
+                    f"{observed_count} of {expected_count} accepted spans are readable"
+                )
+            sleep(min(2.0, remaining))
 
 
 def replay_function(**function_kwargs: Any) -> Any:
