@@ -177,6 +177,10 @@ steps:
           limit: 2
 
   - label: ":alarm_clock: Remote function schedule ({{matrix}})"
+    plugins: &tailscale
+      - chalk-ai/tailscale#9becd7608c129a3cca956908b7ce0e8a4a4fbe84:
+          deferred: true
+          tags: tag:ci
     matrix:
       - "staging/ftqa"
       - "meta-ci"
@@ -212,6 +216,7 @@ steps:
           limit: 2
 
   - label: ":brain: Embedding function example ({{matrix}})"
+    plugins: *tailscale
     matrix:
       - "staging/ftqa"
       - "meta-ci"
@@ -266,6 +271,7 @@ steps:
           limit: 2
 
   - label: ":arrows_counterclockwise: Generator function example ({{matrix}})"
+    plugins: *tailscale
     matrix:
       - "staging/ftqa"
       - "meta-ci"
@@ -301,6 +307,7 @@ steps:
           limit: 2
 
   - label: ":zap: Scalar function example ({{matrix}})"
+    plugins: *tailscale
     matrix:
       - "staging/ftqa"
       - "meta-ci"
@@ -354,6 +361,7 @@ steps:
           limit: 2
 
   - label: ":crystal_ball: Model scaling group ({{matrix}})"
+    plugins: *tailscale
     matrix:
       - "staging/ftqa"
       - "meta-ci"
@@ -390,6 +398,7 @@ steps:
           limit: 2
 
   - label: ":satellite: Scaling group startup probes ({{matrix}})"
+    plugins: *tailscale
     matrix:
       - "staging/ftqa"
       - "meta-ci"
