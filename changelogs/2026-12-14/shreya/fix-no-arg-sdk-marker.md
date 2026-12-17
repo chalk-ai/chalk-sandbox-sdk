@@ -1,0 +1,1 @@
+- Read remote-call input row counts from handler context instead of a custom dictionary attribute.

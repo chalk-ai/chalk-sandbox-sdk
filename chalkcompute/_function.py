@@ -88,6 +88,7 @@ from chalkcompute._concurrency import ConcurrencyPolicy
 from chalkcompute._connect import (
     ConnectClient,
     ConnectError,
+    function_snapshot_activation_id,
     grpc_target_from_url,
     rpc_address_from_target,
     service_auth_context_from_env,
@@ -164,6 +165,9 @@ _RemoteCallResult = TypeVar("_RemoteCallResult")
 KnowledgeCutoff = str | _dt.datetime
 
 _REMOTE_ENV_VAR = "CHALK_REMOTE_FUNCTION"
+_FUNCTION_STARTUP_SNAPSHOT_REQUEST_TAG = (
+    "chalk.ai/tag-function-startup-snapshot-request"
+)
 _FNQ_STREAMS_SUPPORTED_ENV_VAR = "CHALK_FNQ_STREAMS_SUPPORTED"
 _FNQ_CANCELLATION_SUPPORTED_ENV_VAR = "CHALK_FNQ_CANCELLATION_SUPPORTED"
 _REQUEST_TIMESTAMP_HEADER = "x-chalk-request-timestamp"
@@ -713,6 +717,7 @@ def _generate_handler_shim(
                 # would not follow them. The context also differs per caller, since the
                 # server coalesces several callers into one handler call.
                 work = []
+                rows_by_caller = []
                 for ci, event in enumerate(events):
                     context = contexts[ci] if ci < len(contexts) else None
                     row_metadata = event.get(_ROW_METADATA_COLUMN)
@@ -724,7 +729,8 @@ def _generate_handler_shim(
                         for k, v in event.items()
                         if k not in _RESERVED_COLUMNS
                     }}
-                    n = len(next(iter(columns.values()))) if columns else 1
+                    n = _chalk_row_count(event, context)
+                    rows_by_caller.append([None] * n)
                     for ri in range(n):
                         work.append((
                             ci,
@@ -733,15 +739,7 @@ def _generate_handler_shim(
                             context,
                             row_metadata[ri] if row_metadata is not None else None,
                         ))
-                return work
-
-
-            def _regroup(work, flat_results, n_callers):
-                bucket = {{}}
-                for (ci, ri, _, _, _), val in zip(work, flat_results):
-                    bucket.setdefault(ci, {{}})[ri] = val
-                return [_output_rows([bucket[ci][ri] for ri in sorted(bucket[ci])])
-                        for ci in range(n_callers)]
+                return work, rows_by_caller
 
 
             def _scope(context, row_metadata):
@@ -785,36 +783,28 @@ def _generate_handler_shim(
 
             def handler(events, contexts):
                 contexts = contexts or []
-                work = _flatten_events(events, contexts)
+                work, rows_by_caller = _flatten_events(events, contexts)
                 if _is_coroutine:
                     import asyncio
                     async def _run_all():
                         coros = [_acall_one(kw, cx, rm) for _, _, kw, cx, rm in work]
-                        raw = await asyncio.gather(*coros)
-                        flat = (
-                            raw
-                            if _output_encoder is None
-                            else [_output_encoder(value) for value in raw]
-                        )
-                        return _regroup(work, flat, len(events))
-                    return asyncio.run(_run_all())
-                bucket = {{}}
-                with ThreadPoolExecutor(max_workers=max(1, len(work))) as ex:
-                    # Pool threads start with an empty context, so each row runs in a copy of
-                    # the caller's: it carries the invocation span the runtime made current,
-                    # which spans opened in the function body must parent to.
-                    futures = {{
-                        ex.submit(contextvars.copy_context().run, _call_one, kw, cx, rm): (ci, ri)
-                        for ci, ri, kw, cx, rm in work
-                    }}
-                    for fut in as_completed(futures):
-                        ci, ri = futures[fut]
-                        value = fut.result()
-                        if _output_encoder is not None:
-                            value = _output_encoder(value)
-                        bucket.setdefault(ci, {{}})[ri] = value
-                return [_output_rows([bucket[ci][ri] for ri in sorted(bucket[ci])])
-                        for ci in range(len(events))]
+                        values = await asyncio.gather(*coros)
+                        for (ci, ri, _, _, _), value in zip(work, values):
+                            rows_by_caller[ci][ri] = value if _output_encoder is None else _output_encoder(value)
+                    asyncio.run(_run_all())
+                else:
+                    with ThreadPoolExecutor(max_workers=max(1, len(work))) as ex:
+                        # Pool threads start with an empty context. Copy the caller's
+                        # invocation span into each row's execution context.
+                        futures = {{
+                            ex.submit(contextvars.copy_context().run, _call_one, kw, cx, rm): (ci, ri)
+                            for ci, ri, kw, cx, rm in work
+                        }}
+                        for fut in as_completed(futures):
+                            ci, ri = futures[fut]
+                            value = fut.result()
+                            rows_by_caller[ci][ri] = value if _output_encoder is None else _output_encoder(value)
+                return [_output_rows(rows) for rows in rows_by_caller]
             """)
         )
     return (
@@ -885,7 +875,7 @@ def _generate_handler_shim(
                 for k, v in event.items()
                 if k not in _RESERVED_COLUMNS
             }}
-            n = len(next(iter(columns.values()))) if columns else 1
+            n = _chalk_row_count(event, context)
             if _is_sync_gen:
                 def _gen():
                     for i in range(n):
@@ -2368,6 +2358,7 @@ class RemoteFunction:
         secrets: list[_Secret] | None = None,
         volumes: list[tuple[str | Volume, str] | Volume | VolumeMount] | None = None,
         tags: dict[str, str] | None = None,
+        enable_snapshots: bool = False,
         chalk_identity: bool | ChalkIdentity = False,
         authenticated: bool = False,
         readiness_probe: _ReadinessProbe | None = None,
@@ -2486,6 +2477,14 @@ class RemoteFunction:
         # uploaded volumes.
         self._volumes: list[VolumeMount] = []
         self._tags = dict(tags or {})
+        if _FUNCTION_STARTUP_SNAPSHOT_REQUEST_TAG in self._tags:
+            raise ValueError(
+                f"Tag {_FUNCTION_STARTUP_SNAPSHOT_REQUEST_TAG!r} is reserved. "
+                "Use enable_snapshots=True to enable function startup snapshots."
+            )
+        if not isinstance(enable_snapshots, bool):
+            raise TypeError("enable_snapshots must be a bool")
+        self._enable_snapshots = enable_snapshots
         self._chalk_identity = chalk_identity
         self._authenticated = authenticated
         if readiness_probe is not None:
@@ -2735,6 +2734,7 @@ class RemoteFunction:
         f._referenced_volumes = []
         f._volumes = []
         f._tags = {}
+        f._enable_snapshots = False
         f._chalk_identity = False
         f._authenticated = False
         f._readiness_probe = None
@@ -3118,6 +3118,9 @@ class RemoteFunction:
             ]
 
             resolved_secrets, local_secrets = prepare_lazy_secrets(self._secrets)
+            tags = self._tags
+            if self._enable_snapshots:
+                tags = {**tags, _FUNCTION_STARTUP_SNAPSHOT_REQUEST_TAG: "true"}
 
             pythonpath = deploy_image._env.get("PYTHONPATH", "/app")
             container_spec = ContainerSpec(
@@ -3146,7 +3149,7 @@ class RemoteFunction:
                     else None
                 ),
                 authentication="AUTHENTICATED" if self._authenticated else None,
-                tags=self._tags,
+                tags=tags,
                 chalk_identity=self._chalk_identity,
             ).to_proto()
             spec = sg_pb.ScalingGroupSpec(
@@ -3420,7 +3423,7 @@ class RemoteFunction:
         # This scope lives in the RPC worker, so a Python deadline does not
         # release a lease while the uncancelled native RPC is still running.
         cache = self._transport_cache(queue=queue)
-        with cache.borrow(key=self._remote_call_identity_token()) as client:
+        with cache.borrow(key=self._remote_call_cache_key()) as client:
             try:
                 return call(client)
             except Exception as exc:
@@ -3576,16 +3579,15 @@ class RemoteFunction:
             metadata.append((_REQUEST_TIMESTAMP_HEADER, self._knowledge_cutoff))
         return metadata
 
-    def _remote_call_identity_token(self) -> str | None:
+    def _remote_call_cache_key(self) -> tuple[str | None, str | None]:
+        activation_id = function_snapshot_activation_id()
         if getattr(self._client, "_uses_web_identity_token", lambda: False)() is True:
             self._client._ensure_auth()
-            return self._client._access_token
-        return None
+            return activation_id, self._client._access_token
+        return activation_id, None
 
     def _ensure_remote_call_client(self, *, queue: bool = False) -> Any:
-        return self._transport_cache(queue=queue).get(
-            key=self._remote_call_identity_token()
-        )
+        return self._transport_cache(queue=queue).get(key=self._remote_call_cache_key())
 
     def _create_remote_call_transport(self, *, queue: bool) -> Any:
         from chalkcompute._remote_call_client import RemoteCallClientUnavailable
@@ -4350,6 +4352,7 @@ def function(
     secrets: list[_Secret] | None = None,
     volumes: list[tuple[str | Volume, str] | Volume | VolumeMount] | None = None,
     tags: dict[str, str] | None = None,
+    enable_snapshots: bool = False,
     chalk_identity: bool | ChalkIdentity = False,
     authenticated: bool = False,
     readiness_probe: _ReadinessProbe | None = None,
@@ -4392,6 +4395,7 @@ def function(
     secrets: list[_Secret] | None = None,
     volumes: list[tuple[str | Volume, str] | Volume | VolumeMount] | None = None,
     tags: dict[str, str] | None = None,
+    enable_snapshots: bool = False,
     chalk_identity: bool | ChalkIdentity = False,
     authenticated: bool = False,
     readiness_probe: _ReadinessProbe | None = None,
@@ -4435,6 +4439,7 @@ def function(
     secrets: list[_Secret] | None = None,
     volumes: list[tuple[str | Volume, str] | Volume | VolumeMount] | None = None,
     tags: dict[str, str] | None = None,
+    enable_snapshots: bool = False,
     chalk_identity: bool | ChalkIdentity = False,
     authenticated: bool = False,
     readiness_probe: _ReadinessProbe | None = None,
@@ -4531,6 +4536,9 @@ def function(
         List of ``Volume`` handles, ``VolumeMount`` specifications, or
         ``(name_or_volume, mount_path)`` tuples for persistent storage.
         Volume handles preserve their selected ref or pinned version.
+    enable_snapshots
+        Enable startup snapshots for a supported HOST function. Later replicas of
+        the same revision can start from its warm snapshot. Defaults to False.
     min_replicas
         Minimum number of replicas. Defaults to 1 for ordinary functions.
         Eval deployments default to 0 when both bounds are omitted and no GPU
@@ -4651,6 +4659,7 @@ def function(
             secrets=secrets,
             volumes=volumes,
             tags=tags,
+            enable_snapshots=enable_snapshots,
             chalk_identity=chalk_identity,
             authenticated=authenticated,
             readiness_probe=readiness_probe,
