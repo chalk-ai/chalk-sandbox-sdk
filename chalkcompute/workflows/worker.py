@@ -19,6 +19,7 @@ same routes, so the workflow's group and each task group run the same code.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import importlib
 import json
 import logging
@@ -26,6 +27,7 @@ import os
 import signal
 import sys
 from collections.abc import Sequence
+from datetime import timedelta
 from typing import Any
 
 from chalkcompute.workflows._definitions import (
@@ -38,6 +40,7 @@ from chalkcompute.workflows._manifest import MANIFEST_PATH, read_manifest
 _logger = logging.getLogger(__name__)
 
 TASK_ROUTES_ENV_VAR = "CHALK_WORKFLOW_TASK_ROUTES"
+_GRACEFUL_SHUTDOWN = timedelta(seconds=25)
 
 
 class WorkerStartupError(Exception):
@@ -62,6 +65,15 @@ def load_module(manifest_path: str) -> str:
             + f"{type(e).__name__}: {e}. Add the packages it imports to the image= "
             + "of the workflow and its tasks."
         ) from e
+    file = getattr(sys.modules[manifest.module], "__file__", None)
+    loaded_from = os.path.abspath(file) if file else ""
+    if not loaded_from.startswith(os.path.join(os.path.abspath(manifest.path), "")):
+        # Something the worker had already imported has the same name.
+        raise WorkerStartupError(
+            f"{manifest.module!r} resolved to {loaded_from or 'a built-in module'}, not "
+            + f"to the workflow's code in {manifest.path}, because another module has "
+            + "the same name. Rename the workflow's file or package."
+        )
     if not WORKFLOW_REGISTRY:
         raise WorkerStartupError(
             f"{manifest.module!r} defines no @workflow, so there is nothing to serve."
@@ -70,7 +82,12 @@ def load_module(manifest_path: str) -> str:
 
 
 def task_routes() -> dict[str, str]:
-    raw = os.getenv(TASK_ROUTES_ENV_VAR) or "{}"
+    raw = os.getenv(TASK_ROUTES_ENV_VAR)
+    if raw is None:
+        raise WorkerStartupError(
+            f"{TASK_ROUTES_ENV_VAR} isn't set. Chalk sets it in workflow workers; run "
+            + "the worker from a deployed workflow."
+        )
     try:
         routes = json.loads(raw)
     except ValueError:
@@ -129,7 +146,13 @@ async def serve(tasks: Sequence[TaskDefinition[Any, Any]]) -> None:
             f"The orchestrator connection isn't configured: {e}. Chalk sets these "
             + "variables in workflow workers; run the worker from a deployed workflow."
         ) from None
-    async with connect(info) as client:
+    async with contextlib.AsyncExitStack() as stack:
+        try:
+            client = await stack.enter_async_context(connect(info))
+        except (OSError, RuntimeError, ValueError) as e:
+            raise WorkerStartupError(
+                f"Connecting to the orchestrator at {info.address} failed: {e}"
+            ) from e
         workflows = list(WORKFLOW_REGISTRY.values())
         # Also serves each of its tasks as the child workflow other groups'
         # workflows start it as.
@@ -139,6 +162,9 @@ async def serve(tasks: Sequence[TaskDefinition[Any, Any]]) -> None:
             workflows=workflows,
             tasks=tasks,
             task_runners=tasks,
+            # Lets running tasks finish when the pod stops, within Kubernetes'
+            # default 30s grace period; the rest are cancelled and retried.
+            graceful_shutdown_timeout=_GRACEFUL_SHUTDOWN,
         )
         stop = asyncio.Event()
         loop = asyncio.get_running_loop()
