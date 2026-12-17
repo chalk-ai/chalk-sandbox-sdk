@@ -480,6 +480,7 @@ class ScalingGroup:
         self._readiness_probe = readiness_probe
         self._startup_probe = startup_probe
         self._shutdown_delay_seconds = shutdown_delay_seconds
+        self._termination_grace_period_seconds: int | None = None
         self._scaling_interval_seconds = scaling_interval_seconds
         self._target_cpu_utilization_percentage = target_cpu_utilization_percentage
         self._target_gpu_utilization_percentage = target_gpu_utilization_percentage
@@ -607,6 +608,7 @@ class ScalingGroup:
         sg._readiness_probe = None
         sg._startup_probe = None
         sg._shutdown_delay_seconds = None
+        sg._termination_grace_period_seconds = None
         sg._scaling_interval_seconds = None
         sg._target_cpu_utilization_percentage = None
         sg._target_gpu_utilization_percentage = None
@@ -797,6 +799,7 @@ class ScalingGroup:
                 cron_scaling_trigger=self._cron_scaling_trigger,
                 scale_from_zero_request_policy=self._scale_from_zero_request_policy,
                 workflow_task_queue=self._workflow_task_queue,
+                termination_grace_period_seconds=self._termination_grace_period_seconds,
             ),
             metadata=dict(self._metadata),
         )
@@ -930,7 +933,8 @@ class ScalingGroup:
             except (TimeoutError, *HTTP_TRANSPORT_ERRORS):
                 # An inconclusive application response must not hold up deployment.
                 return True, status
-            return True, status
+            # An empty 503 can indicate that the route isn't ready yet during deploy; retry
+            return bool(prefix), status
 
     def revisions(
         self,

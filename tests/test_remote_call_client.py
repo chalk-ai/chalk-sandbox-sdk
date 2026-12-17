@@ -13,6 +13,7 @@ from protobuf import Oneof
 
 import chalkcompute._function as function_mod
 from chalkcompute._async_utils import _run_in_worker_thread
+from chalkcompute._connect import service_auth_context_from_env
 from chalkcompute._function import (
     FunctionError,
     FunctionVersionInfo,
@@ -1493,6 +1494,34 @@ def test_api_rpc_call_omits_extra_headers_by_default() -> None:
 
     assert fn._call_via_api_rpc(b"request-ipc") == b"response-ipc"
     assert client.rpc_calls[0][2]["extra_headers"] is None
+
+
+@pytest.mark.parametrize("queue", [False, True])
+def test_warm_function_rebuilds_transport_with_destination_auth(
+    monkeypatch, queue, tmp_path
+) -> None:
+    monkeypatch.delenv("CHALK_FUNCTION_SNAPSHOT_ACTIVATION_ID", raising=False)
+    monkeypatch.delenv("CHALK_WEB_IDENTITY_TOKEN_FILE", raising=False)
+    monkeypatch.setenv("CHALK_API_SERVER", "https://api.chalk.test")
+    monkeypatch.setenv("CHALK_ENVIRONMENT_ID", "env-1")
+    token = tmp_path / "exchange-token"
+    monkeypatch.setenv("CHALK_REMOTE_AUTH_EXCHANGE_TOKEN_PATH", str(token))
+    token.write_text("capture-exchange", encoding="utf-8")
+    monkeypatch.setattr(
+        function_mod, "service_auth_context_from_env", service_auth_context_from_env
+    )
+    function = _remote_function()
+    source = function._ensure_remote_call_client(queue=queue)
+    assert source.kwargs["exchange_token"] == "capture-exchange"
+
+    token.write_text("destination-exchange", encoding="utf-8")
+    monkeypatch.setenv("CHALK_FUNCTION_SNAPSHOT_ACTIVATION_ID", "destination")
+    destination = function._using_remote_call_client(
+        queue=queue, call=lambda client: client
+    )
+    assert source.closed
+    assert destination.kwargs["exchange_token"] == "destination-exchange"
+    assert destination is function._ensure_remote_call_client(queue=queue)
 
 
 def test_direct_call_rebuilds_client_after_identity_token_rotation(

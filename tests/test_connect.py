@@ -1179,6 +1179,82 @@ class TestConnectClientTracing:
 
 
 class TestConnectClientServiceAuth:
+    @pytest.mark.parametrize("file_exists", [False, True])
+    def test_invalid_mounted_exchange_token_leaves_auth_unavailable(
+        self, monkeypatch, tmp_path, file_exists
+    ):
+        token = tmp_path / "exchange-token"
+        if file_exists:
+            token.write_text(" \n", encoding="utf-8")
+        monkeypatch.setenv("CHALK_REMOTE_AUTH_EXCHANGE_TOKEN_PATH", str(token))
+        monkeypatch.setenv("CHALK_REMOTE_AUTH_EXCHANGE_TOKEN", "env-exchange")
+        monkeypatch.setenv("CHALK_API_SERVER", "https://api.chalk.test")
+        monkeypatch.setenv("CHALK_ENVIRONMENT_ID", "env-1")
+
+        with pytest.raises(RuntimeError, match="CHALK_REMOTE_AUTH_EXCHANGE_TOKEN_PATH"):
+            _connect.service_auth_context_from_env()
+
+    def test_resolves_exchange_token_from_environment_without_mount(self, monkeypatch):
+        monkeypatch.delenv("CHALK_REMOTE_AUTH_EXCHANGE_TOKEN_PATH", raising=False)
+        monkeypatch.setenv("CHALK_REMOTE_AUTH_EXCHANGE_TOKEN", "env-exchange")
+        monkeypatch.setenv("CHALK_API_SERVER", "https://api.chalk.test")
+        monkeypatch.setenv("CHALK_ENVIRONMENT_ID", "env-1")
+
+        context = _connect.service_auth_context_from_env()
+        assert context is not None
+        assert context.exchange_token == "env-exchange"
+
+    def test_warm_client_exchanges_destination_token_after_activation(
+        self, monkeypatch, tmp_path
+    ):
+        monkeypatch.delenv("CHALK_FUNCTION_SNAPSHOT_ACTIVATION_ID", raising=False)
+        monkeypatch.delenv("CHALK_WEB_IDENTITY_TOKEN_FILE", raising=False)
+        monkeypatch.setenv("CHALK_REMOTE_AUTH_EXCHANGE_TOKEN", "stale-env-exchange")
+        monkeypatch.setenv("CHALK_API_SERVER", "https://api.chalk.test")
+        monkeypatch.setenv("CHALK_ENVIRONMENT_ID", "env-1")
+        token = tmp_path / "exchange-token"
+        monkeypatch.setenv("CHALK_REMOTE_AUTH_EXCHANGE_TOKEN_PATH", str(token))
+        token.write_text("capture-exchange\n", encoding="utf-8")
+        posted: dict[str, Any] = {}
+        _install_auth_client(monkeypatch, {"accessToken": "capture-bearer"}, posted)
+
+        class Stub:
+            closed = False
+
+            def __init__(self, *_args, **_kwargs):
+                pass
+
+            def close(self):
+                self.closed = True
+
+        client = ConnectClient()
+        old_stub = client.stub(Stub)
+        assert ("authorization", "Bearer capture-bearer") in client._rpc_metadata()
+        assert (
+            posted["call_kwargs"]["headers"]["Authorization"]
+            == "Bearer capture-exchange"
+        )
+
+        token.write_text("destination-exchange", encoding="utf-8")
+        monkeypatch.setenv("CHALK_FUNCTION_SNAPSHOT_ACTIVATION_ID", "destination")
+        _install_auth_client(monkeypatch, {"accessToken": "destination-bearer"}, posted)
+        new_stub = client.stub(Stub)
+        assert old_stub.closed
+        assert new_stub is client.stub(Stub)
+        assert ("authorization", "Bearer destination-bearer") in client._rpc_metadata()
+        assert (
+            posted["call_kwargs"]["headers"]["Authorization"]
+            == "Bearer destination-exchange"
+        )
+
+    def test_activation_keeps_explicit_client_credentials(self, monkeypatch):
+        monkeypatch.delenv("CHALK_FUNCTION_SNAPSHOT_ACTIVATION_ID", raising=False)
+        client = ConnectClient(chalk_client=object())
+        client._access_token = "explicit-bearer"
+
+        monkeypatch.setenv("CHALK_FUNCTION_SNAPSHOT_ACTIVATION_ID", "destination")
+        assert ("authorization", "Bearer explicit-bearer") in client._rpc_metadata()
+
     def test_uses_exchange_token_without_client_id(self, monkeypatch):
         monkeypatch.setattr(
             "chalkcompute._connect.resolve_service_auth_context",
