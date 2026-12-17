@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import json
 import os
 import subprocess
 import sys
 import textwrap
 import threading
 import time
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +21,7 @@ from protobuf import Oneof
 import chalkcompute as cc
 import chalkcompute._function_deployment as function_deployment
 import chalkcompute._workflow_definition as wd
+import chalkcompute._workflow_deployment as workflow_deployment
 from chalkcompute._gen.chalk.externalfunctioncatalog.v1 import service_pb as function_pb
 from chalkcompute._gen.chalk.sandbox.v1 import service_pb as sandbox_pb
 from chalkcompute._gen.chalk.server.v1 import workflow_orchestrator_pb as wf_pb
@@ -71,6 +74,9 @@ class _Server:
 def server(monkeypatch: pytest.MonkeyPatch):
     server = _Server()
     monkeypatch.setattr(wd, "ConnectClient", lambda: server.client)
+    # Dev installs are 0.0.0, which workers can't install.
+    monkeypatch.setattr(workflow_deployment, "_sdk_version", lambda: "1.2.3")
+    monkeypatch.delenv("CHALK_FUNCTION_LOCAL_SDK_WHEEL", raising=False)
     monkeypatch.delenv("CHALK_WORKFLOW_WORKER", raising=False)
     monkeypatch.delenv("CHALK_REMOTE_FUNCTION", raising=False)
     # Don't deploy this file's workflows when pytest exits.
@@ -173,7 +179,7 @@ def test_equal_memory_amounts_are_spelled_the_same(value, normalized):
     assert normalize_memory(value) == normalized
 
 
-def test_custom_image_is_sent_unchanged_with_its_files(server, tmp_path):
+def test_custom_image_gets_the_runtime_and_keeps_its_files(server, tmp_path):
     (tmp_path / "data.txt").write_text("hello")
     image = (
         cc.Image.debian_slim("3.12")
@@ -185,10 +191,69 @@ def test_custom_image_is_sent_unchanged_with_its_files(server, tmp_path):
 
     request = server.ensures[0]
     (group,) = request.groups
-    assert group.image == image.to_proto()
+    runtime = image.pip_install(["chalkcompute[temporal_worker]==1.2.3"])
+    assert group.image == runtime.to_proto()
     assert [mount.mount_path for mount in group.sources] == ["/data"]
     # This file is in the ``tests`` package.
-    assert [mount.mount_path for mount in request.sources] == ["/app/tests"]
+    assert [mount.mount_path for mount in request.sources] == [
+        "/__chalk_workflow",
+        "/app/tests",
+    ]
+
+
+def test_every_group_installs_the_runtime_at_the_clients_version(server):
+    @cc.task(cpu=4)
+    def crunch() -> None: ...
+
+    _define(image=cc.Image.debian_slim().pip_install(["numpy"])).deploy()
+
+    (request,) = server.ensures
+    assert len(request.groups) == 2
+    for group in request.groups:
+        assert group.image.steps[-1].step.value.packages == [
+            "chalkcompute[temporal_worker]==1.2.3"
+        ]
+
+
+def test_a_dev_build_without_a_wheel_fails_to_deploy(server, monkeypatch):
+    monkeypatch.setattr(workflow_deployment, "_sdk_version", lambda: "0.0.0")
+
+    with pytest.raises(cc.WorkflowError, match="CHALK_FUNCTION_LOCAL_SDK_WHEEL"):
+        _define().deploy()
+    assert server.ensures == []
+
+
+def test_a_local_wheel_replaces_the_pin(server, tmp_path, monkeypatch):
+    wheel = tmp_path / "chalkcompute-0.0.0-cp311-cp311-linux_x86_64.whl"
+    with zipfile.ZipFile(wheel, "w") as archive:
+        archive.writestr(
+            "chalkcompute-0.0.0.dist-info/METADATA",
+            "Metadata-Version: 2.1\nName: chalkcompute\nVersion: 0.0.0\n"
+            + "Requires-Dist: pyyaml>=6.0.0\n"
+            + "Requires-Dist: tomli; python_version < '3.11'\n"
+            + "Requires-Dist: temporalio>=1.7,<2 ; extra == 'temporal-worker'\n"
+            + "Requires-Dist: torch>=2.5 ; extra == 'weights'\n",
+        )
+    monkeypatch.setenv("CHALK_FUNCTION_LOCAL_SDK_WHEEL", str(wheel))
+    monkeypatch.setattr(workflow_deployment, "_sdk_version", lambda: "0.0.0")
+    shipped = _shipped_files(monkeypatch)
+
+    _define().deploy()
+
+    (request,) = server.ensures
+    (group,) = request.groups
+    install, hook = group.image.steps[-2:]
+    assert install.step.value.packages == [
+        "pyyaml>=6.0.0",
+        "tomli; python_version < '3.11'",
+        "temporalio>=1.7,<2",
+    ]
+    assert "_chalkcompute_dev_wheel.pth" in hook.step.value.commands[0]
+    assert shipped[-1][f"/__chalk_workflow/{wheel.name}"] == str(wheel)
+
+
+def _manifest(files: dict[str, str]) -> dict[str, str]:
+    return json.loads(Path(files.pop("/__chalk_workflow/workflow.json")).read_text())
 
 
 def _shipped_files(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, str]]:
@@ -227,13 +292,17 @@ def test_workflow_in_a_package_ships_the_package(server, tmp_path, monkeypatch):
 
     importlib.import_module("wfpkg.flows.nightly").nightly.deploy()
 
+    assert _manifest(shipped[-1]) == {"module": "wfpkg.flows.nightly", "path": "/app"}
     assert set(shipped[-1]) == {
         "/app/wfpkg/__init__.py",
         "/app/wfpkg/helpers.py",
         "/app/wfpkg/flows/__init__.py",
         "/app/wfpkg/flows/nightly.py",
     }
-    assert [m.mount_path for m in server.ensures[0].sources] == ["/app/wfpkg"]
+    assert [m.mount_path for m in server.ensures[0].sources] == [
+        "/__chalk_workflow",
+        "/app/wfpkg",
+    ]
 
 
 def test_loose_script_ships_the_file(server, tmp_path, monkeypatch):
@@ -245,6 +314,7 @@ def test_loose_script_ships_the_file(server, tmp_path, monkeypatch):
 
     importlib.import_module("loose_nightly").nightly.deploy()
 
+    assert _manifest(shipped[-1]) == {"module": "loose_nightly", "path": "/app"}
     assert shipped[-1] == {"/app/loose_nightly.py": str(script)}
 
 
@@ -258,6 +328,7 @@ def test_workflow_in_a_package_init_ships_the_package(server, tmp_path, monkeypa
 
     importlib.import_module("wfinitpkg").nightly.deploy()
 
+    assert _manifest(shipped[-1]) == {"module": "wfinitpkg", "path": "/app"}
     assert set(shipped[-1]) == {
         "/app/wfinitpkg/__init__.py",
         "/app/wfinitpkg/helpers.py",
@@ -341,9 +412,17 @@ def test_trailing_slash_mount_still_moves_the_script(server, tmp_path, monkeypat
     )
     monkeypatch.syspath_prepend(str(tmp_path))
 
+    shipped = _shipped_files(monkeypatch)
     importlib.import_module("slash_script").nightly.deploy()
 
-    assert [m.mount_path for m in server.ensures[0].sources] == ["/__chalk_source"]
+    assert [m.mount_path for m in server.ensures[0].sources] == [
+        "/__chalk_source",
+        "/__chalk_workflow",
+    ]
+    assert _manifest(shipped[-1]) == {
+        "module": "slash_script",
+        "path": "/__chalk_source",
+    }
 
 
 def test_missing_inputs_uploads_the_listed_trees_and_repeats(
@@ -369,7 +448,7 @@ def test_missing_inputs_uploads_the_listed_trees_and_repeats(
     workflow = _define(image=image)
     workflow.deploy()
     first = server.ensures.pop()
-    (wanted,) = (mount.tree_digest for mount in first.sources)
+    wanted = first.sources[0].tree_digest
     (not_wanted,) = (mount.tree_digest for mount in first.groups[0].sources)
     assert wanted != not_wanted
 
@@ -544,6 +623,7 @@ def test_old_run_workflow_points_to_run(server):
 _SCRIPT = """
 import os
 import chalkcompute as cc
+import chalkcompute._workflow_deployment as deployment
 from chalkcompute._connect import ConnectClient
 from chalkcompute._gen.chalk.workflowcatalog.v1 import service_pb as pb
 from connectrpc.code import Code
@@ -564,6 +644,8 @@ class Stub:
     get_or_create_workflow = None
 
 ConnectClient.call = call
+# Dev installs are 0.0.0, which workers can't install.
+deployment._sdk_version = lambda: "1.2.3"
 ConnectClient.stub = lambda self, cls: Stub
 
 @cc.workflow
@@ -605,7 +687,12 @@ def test_deploy_at_exit(tmp_path, ending, env, calls, exit_code, stderr):
     environ = {
         key: value
         for key, value in os.environ.items()
-        if key not in ("CHALK_WORKFLOW_WORKER", "CHALK_REMOTE_FUNCTION")
+        if key
+        not in (
+            "CHALK_WORKFLOW_WORKER",
+            "CHALK_REMOTE_FUNCTION",
+            "CHALK_FUNCTION_LOCAL_SDK_WHEEL",
+        )
     }
     environ["PYTHONPATH"] = os.pathsep.join(
         [str(repo_root), environ.get("PYTHONPATH", "")]
