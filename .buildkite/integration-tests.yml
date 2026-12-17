@@ -177,6 +177,10 @@ steps:
           limit: 2
 
   - label: ":alarm_clock: Remote function schedule ({{matrix}})"
+    plugins: &tailscale
+      - chalk-ai/tailscale#9becd7608c129a3cca956908b7ce0e8a4a4fbe84:
+          deferred: true
+          tags: tag:ci
     matrix:
       - "staging/ftqa"
       - "meta-ci"
@@ -201,6 +205,7 @@ steps:
       uv sync --locked --extra sql --extra workflows --extra dev --reinstall-package chalkcompute
 
       echo "--- :alarm_clock: Deploy and test scheduled remote function"
+      source .buildkite/staging-tailscale.sh "{{matrix}}"
       CHALK_FUNCTION_STRIP_SOURCE=1 uv run python -m pytest e2etests/test_remote_function_schedule.py -v -s --tb=short
     agents:
       queue: compile-runner-s
@@ -211,6 +216,7 @@ steps:
           limit: 2
 
   - label: ":brain: Embedding function example ({{matrix}})"
+    plugins: *tailscale
     matrix:
       - "staging/ftqa"
       - "meta-ci"
@@ -254,6 +260,7 @@ steps:
       export OTEL_EXPORTER_OTLP_ENDPOINT=https://telemetry.chalk.ai:443
       export OTEL_EXPORTER_OTLP_PROTOCOL=grpc
       export OTEL_SERVICE_NAME=chalkcompute-ci-embedding
+      source .buildkite/staging-tailscale.sh "{{matrix}}"
       uv run python -m pytest e2etests/test_embedding_function.py -v -s --tb=short
     agents:
       queue: compile-runner-s
@@ -264,6 +271,7 @@ steps:
           limit: 2
 
   - label: ":arrows_counterclockwise: Generator function example ({{matrix}})"
+    plugins: *tailscale
     matrix:
       - "staging/ftqa"
       - "meta-ci"
@@ -288,6 +296,7 @@ steps:
       uv sync --locked --extra sql --extra workflows --extra dev --reinstall-package chalkcompute
 
       echo "--- :arrows_counterclockwise: Deploy and test generator functions"
+      source .buildkite/staging-tailscale.sh "{{matrix}}"
       CHALK_FUNCTION_STRIP_SOURCE=1 uv run python -m pytest e2etests/test_generator.py -v -s --tb=short
     agents:
       queue: compile-runner-s
@@ -298,6 +307,7 @@ steps:
           limit: 2
 
   - label: ":zap: Scalar function example ({{matrix}})"
+    plugins: *tailscale
     matrix:
       - "staging/ftqa"
       - "meta-ci"
@@ -339,6 +349,7 @@ steps:
       export CHALK_E2E_PYTHON_VERSION=3.14
 
       echo "--- :zap: Deploy and test scalar functions"
+      source .buildkite/staging-tailscale.sh "{{matrix}}"
       CHALK_RUN_FUNCTION_SANDBOX_E2E=1 uv run python -m pytest e2etests/test_scalar.py e2etests/test_function_sandbox.py -v -s --tb=short
 
     agents:
@@ -350,6 +361,7 @@ steps:
           limit: 2
 
   - label: ":crystal_ball: Model scaling group ({{matrix}})"
+    plugins: *tailscale
     matrix:
       - "staging/ftqa"
       - "meta-ci"
@@ -375,6 +387,7 @@ steps:
       uv sync --locked --extra sql --extra workflows --extra dev --reinstall-package chalkcompute
 
       echo "--- :crystal_ball: Deploy and test model scaling group"
+      source .buildkite/staging-tailscale.sh "{{matrix}}"
       uv run python -m pytest e2etests/test_model_scaling_group.py -v -s --tb=short
     agents:
       queue: compile-runner-s
@@ -385,6 +398,7 @@ steps:
           limit: 2
 
   - label: ":satellite: Scaling group startup probes ({{matrix}})"
+    plugins: *tailscale
     matrix:
       - "staging/ftqa"
       - "meta-ci"
@@ -410,6 +424,7 @@ steps:
       uv sync --locked --extra sql --extra workflows --extra dev --reinstall-package chalkcompute
 
       echo "--- :satellite: Deploy and test startup probes"
+      source .buildkite/staging-tailscale.sh "{{matrix}}"
       uv run python -m pytest e2etests/test_scaling_group_startup_probe.py -v -s --tb=short
     agents:
       queue: compile-runner-s

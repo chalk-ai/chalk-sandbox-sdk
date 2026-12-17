@@ -17,6 +17,10 @@ notify:
 
 steps:
   - label: ":crystal_ball: Model E2E — chalkpy {{matrix}} (staging/ftqa)"
+    plugins:
+      - chalk-ai/tailscale#9becd7608c129a3cca956908b7ce0e8a4a4fbe84:
+          deferred: true
+          tags: tag:ci
     matrix:
       - "released"
       - "main"
@@ -50,6 +54,7 @@ steps:
       uv run python -c "import chalk; print('chalkpy', chalk.__version__)"
 
       echo "--- :crystal_ball: Deploy & Test Model Scaling Groups (chalkpy {{matrix}})"
+      source .buildkite/staging-tailscale.sh "staging/ftqa"
       uv run python -m pytest e2etests/test_model_scaling_group.py -v -s --tb=short
     agents:
       queue: compile-runner-s
