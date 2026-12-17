@@ -146,6 +146,7 @@ from chalkcompute._volume import (
     VolumeClient,
     VolumeMount,
 )
+from chalkcompute._workflow import WorkflowError
 
 logger = logging.getLogger(__name__)
 
@@ -233,6 +234,10 @@ _background_deploy_executor_lock = threading.Lock()
 _background_deployments_lock = threading.Lock()
 _background_deployment_tails: dict[str, Future[None]] = {}
 _unobserved_background_deployments: dict[Future[None], RemoteFunction] = {}
+# Workflows deployed at exit that failed: (name, function, error).
+_failed_exit_workflow_deployments: list[
+    tuple[str, Callable[..., Any], BaseException]
+] = []
 
 
 def _get_background_deploy_executor() -> ThreadPoolExecutor:
@@ -347,7 +352,7 @@ def _shutdown_background_deploy_executor() -> None:
 def _report_unobserved_background_deployments() -> None:
     """Report failures from definition-only deploy scripts and fail the process.
 
-    A script that only defines functions never touches a handle, so nothing
+    A script that only defines functions or workflows never touches a handle, so nothing
     would otherwise surface a failed deployment and the process would exit
     successfully on code that cannot serve.
     """
@@ -355,27 +360,35 @@ def _report_unobserved_background_deployments() -> None:
         deployments = list(_unobserved_background_deployments.items())
         _unobserved_background_deployments.clear()
 
-    failed = False
+    failures = []
     for future, function in deployments:
         if not future.done() or future.cancelled():
             continue
         error = future.exception()
-        if error is None:
-            continue
-        failed = True
-        registered_name = function._explicit_name or function._func_name
+        if error is not None:
+            name = function._explicit_name or function._func_name
+            failures.append(
+                (f"Background deployment for function {name!r}", function._func, error)
+            )
+    for name, func, error in _failed_exit_workflow_deployments:
+        failures.append((f"Deployment of workflow {name!r}", func, error))
+
+    for description, func, error in failures:
         status = f" [{error.code.name}]" if isinstance(error, ConnectRpcError) else ""
         details = ""
         color = supports_color(sys.stderr)
         # The worker's traceback has no user call site. Look up the definition
         # only when reporting a failure, avoiding source reads on success.
-        code = getattr(inspect.unwrap(function._func), "__code__", None)
+        func = inspect.unwrap(func)
+        code = getattr(func, "__code__", None)
         if code is not None:
             source = traceback.FrameSummary(
-                code.co_filename, code.co_firstlineno, function._func_name
+                code.co_filename, code.co_firstlineno, func.__name__
             )
             details = format_frame(source, color=color)
-        if isinstance(error, (ConnectRpcError, ConnectError, FunctionError)):
+        if isinstance(
+            error, (ConnectRpcError, ConnectError, FunctionError, WorkflowError)
+        ):
             # These exceptions already describe an actionable deployment
             # failure. Keep messages, notes, and causes, without RPC plumbing.
             details += format_exception(
@@ -386,14 +399,12 @@ def _report_unobserved_background_deployments() -> None:
             details += format_exception(error, error.__traceback__, color=color)
         # This is the only explanation for the nonzero exit of a definition-only
         # script. Report it independently of logging filters and progress settings.
-        heading = (
-            f"Background deployment for function {registered_name!r} failed{status}:"
-        )
+        heading = f"{description} failed{status}:"
         sys.stderr.write(
             styled(heading, "1;31", color=color) + f"\n{details.rstrip()}\n"
         )
 
-    if not failed:
+    if not failures:
         return
 
     # An atexit callback cannot set the exit status the ordinary way: SystemExit
@@ -1388,7 +1399,9 @@ def _ancestor_package_names(source_file: str) -> set[str]:
     return packages
 
 
-def _check_direct_run_from_package(func: Callable[..., Any], func_name: str) -> None:
+def _check_direct_run_from_package(
+    func: Callable[..., Any], func_name: str, *, kind: str = "Function"
+) -> None:
     """Raise when a directly-run package file imports its own package.
 
     The file executed as ``__main__`` with no module spec, so its package
@@ -1418,7 +1431,7 @@ def _check_direct_run_from_package(func: Callable[..., Any], func_name: str) -> 
         for name in names:
             if name.split(".")[0] in packages:
                 raise FunctionError(
-                    f"Function {func_name!r} is defined in {source_file}, which "
+                    f"{kind} {func_name!r} is defined in {source_file}, which "
                     f"imports its own package via {name!r}, but the file was run "
                     f"directly, so the package cannot be shipped and this import "
                     f"would fail remotely. Run it with 'python -m <pkg>.<module>' "

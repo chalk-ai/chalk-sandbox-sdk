@@ -205,7 +205,14 @@ class RemoteWorkflow:
 
         Inside a running event loop this returns an awaitable.
         """
-        request = wf_pb.StartWorkflowRunRequest(
+        request = self._start_request(input)
+        if _has_running_event_loop():
+            return _run_in_worker_thread(self._start, request)
+        return self._start(request)
+
+    def _start_request(self, input: Mapping[str, Any]) -> wf_pb.StartWorkflowRunRequest:
+        """Validate ``input`` and build the start request with this copy's options."""
+        return wf_pb.StartWorkflowRunRequest(
             workflow_name=self.name,
             input=Struct.from_python(_json_input(input)),
             workflow_id=self._workflow_id,
@@ -215,9 +222,6 @@ class RemoteWorkflow:
             request_id=str(uuid.uuid4()),
             task_queue=self._task_queue,
         )
-        if _has_running_event_loop():
-            return _run_in_worker_thread(self._start, request)
-        return self._start(request)
 
     def _start(self, request: wf_pb.StartWorkflowRunRequest) -> WorkflowRunHandle:
         stub = self._client.stub(wf_connect.WorkflowOrchestratorServiceClientSync)

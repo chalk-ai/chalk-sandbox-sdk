@@ -319,6 +319,11 @@ _LAZY_MAP: dict[str, tuple[str, str]] = {
         "chalkcompute._remote_workflow",
         "WorkflowAlreadyStartedError",
     ),
+    # _workflow_definition.py
+    "Workflow": ("chalkcompute._workflow_definition", "Workflow"),
+    "WorkflowVersionInfo": ("chalkcompute._workflow_definition", "WorkflowVersionInfo"),
+    "task": ("chalkcompute._workflow_definition", "task"),
+    "workflow": ("chalkcompute._workflow_definition", "workflow"),
     # _workflow.py
     "WorkflowError": ("chalkcompute._workflow", "WorkflowError"),
     "cancel_workflow": ("chalkcompute._workflow", "cancel_workflow"),

@@ -245,6 +245,10 @@ from chalkcompute._remote_workflow import WorkflowTimeoutError as WorkflowTimeou
 from chalkcompute._remote_workflow import (
     WorkflowAlreadyStartedError as WorkflowAlreadyStartedError,
 )
+from chalkcompute._workflow_definition import Workflow as Workflow
+from chalkcompute._workflow_definition import WorkflowVersionInfo as WorkflowVersionInfo
+from chalkcompute._workflow_definition import task as task
+from chalkcompute._workflow_definition import workflow as workflow
 from chalkcompute._workflow import WorkflowError as WorkflowError
 from chalkcompute._workflow import cancel_workflow as cancel_workflow
 from chalkcompute._workflow import trigger_workflow as trigger_workflow
@@ -466,6 +470,10 @@ __all__ = [
     "WorkflowTerminatedError",
     "WorkflowTimeoutError",
     "WorkflowAlreadyStartedError",
+    "Workflow",
+    "WorkflowVersionInfo",
+    "task",
+    "workflow",
     "WorkflowError",
     "cancel_workflow",
     "trigger_workflow",

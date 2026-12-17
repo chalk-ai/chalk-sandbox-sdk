@@ -5,7 +5,8 @@ from __future__ import annotations
 import posixpath
 import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import Generator, Iterable, Sequence
+from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
 from connectrpc.code import Code
@@ -60,6 +61,12 @@ def function_source_root(
     if not occupied & generated_paths:
         return "/app"
     occupied.update(image.lazy_local_files_grouped_for_volume_mounts() if image else ())
+    return _unoccupied_source_root(occupied)
+
+
+def _unoccupied_source_root(occupied: Iterable[str]) -> str:
+    """A source directory that neither contains nor sits inside an occupied path."""
+    occupied = set(occupied)
     root = "/__chalk_source"
     suffix = 0
     while any(_paths_overlap(root, path) for path in occupied):
@@ -152,6 +159,63 @@ def _manifest_inputs(
     return supplied
 
 
+@contextmanager
+def _retrying_volume_errors(poll_interval: float) -> Generator[None, None, None]:
+    """Swallow a transient upload failure; the next ensure call asks again."""
+    try:
+        yield
+    except VolumeError as exc:
+        if exc.code not in ("unavailable", "deadline_exceeded", "resource_exhausted"):
+            raise
+        time.sleep(poll_interval)
+
+
+def _upload_source_trees(
+    volume_client: VolumeClient,
+    missing: service_pb.MissingFunctionDeploymentInputs,
+    prepared_by_digest: dict[str, PreparedFiles],
+    *,
+    deadline: float,
+    poll_interval: float,
+) -> None:
+    """Commit the trees the server asked for to the volume it allocated.
+
+    Each tree is committed under its digest. The next ensure call finds it.
+    """
+    if missing.upload_volume is None:
+        raise ConnectError("Source upload response omitted its volume")
+    for digest in missing.tree_digests:
+        volume_client._resolve_prepared(
+            missing.upload_volume.name,
+            prepared_by_digest[digest],
+            timeout=max(0.1, deadline - time.monotonic()),
+            poll_interval=poll_interval,
+        )
+
+
+def _wait_for_pending_build(
+    client: ConnectClient,
+    build_id: str,
+    *,
+    deadline: float,
+    poll_interval: float,
+    progress_parent: str | None = None,
+) -> None:
+    try:
+        wait_for_image_build(
+            client,
+            build_id,
+            poll_interval=poll_interval,
+            timeout=max(0.0, deadline - time.monotonic()),
+            progress_parent=progress_parent,
+        )
+    except ConnectRpcError as exc:
+        if exc.code != Code.NOT_FOUND:
+            raise
+        # Workflow retention is independent of image retention. Ensure
+        # can resolve the finished image or submit a replacement build.
+
+
 def ensure_external_function(
     client: ConnectClient,
     *,
@@ -239,47 +303,28 @@ def ensure_external_function(
                 request.supplied_inputs = None
                 continue
             volume_client = VolumeClient.from_connect(client)
-            try:
+            with _retrying_volume_errors(poll_interval):
                 if manifests is not None:
                     request.supplied_inputs = _manifest_inputs(
                         volume_client, missing, manifests, prepared_by_content
                     )
                     continue
-                upload_volume = missing.upload_volume
-                if upload_volume is None:
-                    raise ConnectError("Source upload response omitted its volume")
-                # The server allocates the volume, and the tree is committed to it
-                # under its digest. The next ensure call finds that commit.
-                for digest in missing.tree_digests:
-                    volume_client._resolve_prepared(
-                        upload_volume.name,
-                        prepared_by_digest[digest],
-                        timeout=max(0.1, deadline - time.monotonic()),
-                        poll_interval=poll_interval,
-                    )
-            except VolumeError as exc:
-                if exc.code not in (
-                    "unavailable",
-                    "deadline_exceeded",
-                    "resource_exhausted",
-                ):
-                    raise
-                time.sleep(poll_interval)
+                _upload_source_trees(
+                    volume_client,
+                    missing,
+                    prepared_by_digest,
+                    deadline=deadline,
+                    poll_interval=poll_interval,
+                )
             continue
         if response.result.field == "pending_image_build":
-            try:
-                wait_for_image_build(
-                    client,
-                    response.result.value.build_id,
-                    poll_interval=poll_interval,
-                    timeout=max(0.0, deadline - time.monotonic()),
-                    progress_parent=progress_parent,
-                )
-            except ConnectRpcError as exc:
-                if exc.code != Code.NOT_FOUND:
-                    raise
-                # Workflow retention is independent of image retention. Ensure
-                # can resolve the finished image or submit a replacement build.
+            _wait_for_pending_build(
+                client,
+                response.result.value.build_id,
+                deadline=deadline,
+                poll_interval=poll_interval,
+                progress_parent=progress_parent,
+            )
         else:
             raise ConnectError("Ensure response omitted its result")
     raise ConnectError(f"Function deployment timed out after {timeout}s")
