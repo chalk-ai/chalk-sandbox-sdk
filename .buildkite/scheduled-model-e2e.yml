@@ -17,6 +17,10 @@ notify:
 
 steps:
   - label: ":crystal_ball: Model E2E — chalkpy {{matrix}} (staging/ftqa)"
+    plugins:
+      - chalk-ai/tailscale#9becd7608c129a3cca956908b7ce0e8a4a4fbe84:
+          deferred: true
+          tags: tag:ci
     matrix:
       - "released"
       - "main"
