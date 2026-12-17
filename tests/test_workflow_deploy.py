@@ -458,9 +458,18 @@ def test_runs_share_one_deploy(server, deploy_first):
     for _ in range(3):
         workflow.run(day="today")
 
+    # Options go to the start; an input with an option's name stays input.
+    workflow.with_options(workflow_id="nightly-1", if_closed="reject").defer(
+        workflow_id="x"
+    )
+
     assert len(server.ensures) == 1
-    assert [s.workflow_version_id for s in server.starts] == ["version-1"] * 3
+    assert [s.workflow_version_id for s in server.starts] == ["version-1"] * 4
     assert server.starts[0].input.to_python() == {"day": "today"}
+    configured = server.starts[3]
+    assert configured.input.to_python() == {"workflow_id": "x"}
+    assert configured.workflow_id == "nightly-1"
+    assert configured.id_reuse_policy == wf_pb.WorkflowIdReusePolicy.REJECT
 
 
 def test_run_inside_an_event_loop_is_awaitable(server):

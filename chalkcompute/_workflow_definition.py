@@ -249,74 +249,78 @@ class Workflow(Generic[P, R]):
             reused_version=ensured.reused_version,
         )
 
-    def defer(
+    def with_options(
         self,
         *,
         workflow_id: str | None = None,
-        if_running: Literal["fail", "return_existing"] = "fail",
-        if_closed: Literal["allow", "reject"] = "allow",
-        **input: Any,
-    ) -> Any:
+        if_running: Literal["fail", "return_existing"] | None = None,
+        if_closed: Literal["allow", "reject"] | None = None,
+    ) -> _ConfiguredWorkflow:
+        """Return a starter whose ``.defer()`` and ``.run()`` use these options.
+
+        The options are those of :meth:`RemoteWorkflow.with_options`. Runs it
+        starts share this workflow's deploy.
+        """
+        return _ConfiguredWorkflow(
+            self,
+            RemoteWorkflow(self.name, client=self._client).with_options(
+                workflow_id=workflow_id, if_running=if_running, if_closed=if_closed
+            ),
+        )
+
+    def defer(self, **input: Any) -> Any:
         """Start a run on Chalk and return its :class:`WorkflowRunHandle`.
 
         Deploys the workflow first if this process hasn't. The run uses the
         version this process deployed, even if someone else deploys meanwhile.
-        Options and input are those of :meth:`RemoteWorkflow.defer`.
+        The keyword arguments are the workflow's input, as for
+        :meth:`RemoteWorkflow.defer`; set start options with :meth:`with_options`.
 
         Chalk imports this file to run it, so put calls that should happen only
         on your machine under ``if __name__ == "__main__":``.
 
         Inside a running event loop this returns an awaitable.
         """
-        options = (workflow_id, if_running, if_closed)
-        if _has_running_event_loop():
-            return _run_in_worker_thread(self._start, input, *options)
-        return self._start(input, *options)
+        return self.with_options().defer(**input)
 
-    def run(
-        self,
-        *,
-        workflow_id: str | None = None,
-        if_running: Literal["fail", "return_existing"] = "fail",
-        if_closed: Literal["allow", "reject"] = "allow",
-        **input: Any,
-    ) -> Any:
+    def run(self, **input: Any) -> Any:
         """Run the workflow on Chalk and return its result.
 
         The same as ``.defer(...).result()``.
         """
-        options = (workflow_id, if_running, if_closed)
-        if _has_running_event_loop():
-            return _run_in_worker_thread(self._run, input, *options)
-        return self._run(input, *options)
-
-    def _run(
-        self,
-        input: dict[str, Any],
-        workflow_id: str | None,
-        if_running: str,
-        if_closed: str,
-    ) -> Any:
-        return self._start(input, workflow_id, if_running, if_closed).result()
+        return self.with_options().run(**input)
 
     def _start(
-        self,
-        input: dict[str, Any],
-        workflow_id: str | None,
-        if_running: str,
-        if_closed: str,
+        self, remote: RemoteWorkflow, input: dict[str, Any]
     ) -> WorkflowRunHandle:
-        remote = RemoteWorkflow(self.name, client=self._client)
         # Built first, so bad input fails before a deploy that can take minutes.
-        request = remote._start_request(
-            input,
-            workflow_id=workflow_id,
-            if_running=if_running,
-            if_closed=if_closed,
-        )
+        request = remote._start_request(input)
         if not self._in_container:
             request.workflow_version_id = self._ensure_deployed().id
         return remote._start(request)
+
+
+class _ConfiguredWorkflow:
+    """A :class:`Workflow` with start options, from :meth:`Workflow.with_options`."""
+
+    def __init__(self, workflow: Workflow[Any, Any], remote: RemoteWorkflow) -> None:
+        self._workflow = workflow
+        self._remote = remote
+
+    def defer(self, **input: Any) -> Any:
+        """Start a run with these options. See :meth:`Workflow.defer`."""
+        if _has_running_event_loop():
+            return _run_in_worker_thread(self._workflow._start, self._remote, input)
+        return self._workflow._start(self._remote, input)
+
+    def run(self, **input: Any) -> Any:
+        """Run with these options and return the result. See :meth:`Workflow.run`."""
+        if _has_running_event_loop():
+            return _run_in_worker_thread(self._run, input)
+        return self._run(input)
+
+    def _run(self, input: dict[str, Any]) -> Any:
+        return self._workflow._start(self._remote, input).result()
 
 
 def _deploy_pending_workflows() -> None:
