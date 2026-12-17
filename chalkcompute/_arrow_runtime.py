@@ -372,6 +372,10 @@ def _chalk_arrow_list_depth(arrow_type):
     ):
         depth += 1
         arrow_type = arrow_type.value_type
+    if pa.types.is_null(arrow_type):
+        # A column of only nulls or empty lists (``pa.array([None])``, ``pa.array([[]])``)
+        # says nothing about how deeply the declared type nests.
+        return None
     return depth
 
 
@@ -388,10 +392,11 @@ def _chalk_is_batch_event(event, input_types, reserved):
     for name, column in event.items():
         if name in reserved:
             continue
-        styles.add(
-            _chalk_annotation_list_depth(input_types.get(name))
-            == _chalk_arrow_list_depth(column.type) + 1
-        )
+        column_depth = _chalk_arrow_list_depth(column.type)
+        if column_depth is None:
+            # Uninformative column: keep the per-row behavior such a call always had.
+            continue
+        styles.add(_chalk_annotation_list_depth(input_types.get(name)) == column_depth + 1)
     if len(styles) > 1:
         raise ValueError(
             "A batched function must declare either every argument as a list of the "

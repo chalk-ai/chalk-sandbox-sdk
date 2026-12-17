@@ -1065,3 +1065,20 @@ class TestBatchedShimWholeBatchHandlers:
         ns = _load_shim(_generate_handler_shim("double", batched=True))
         out = ns["handler"]([{"x": pa.array([], pa.float64())}], [{"input_num_rows": 0}])
         assert out == [[]] and calls == []
+
+    def test_null_and_empty_columns_stay_per_row(self):
+        seen = []
+
+        def opt(x: list[float] | None) -> int:
+            seen.append(x)
+            return -1 if x is None else len(x)
+
+        def nested(m: list[list[int]]) -> int:
+            return len(m)
+
+        _install_user_module(opt=opt, nested=nested)
+        ns = _load_shim(_generate_handler_shim("opt", batched=True))
+        assert ns["handler"]([{"x": pa.array([None])}], [{}]) == [[-1]]
+        assert seen == [None]
+        ns = _load_shim(_generate_handler_shim("nested", batched=True))
+        assert ns["handler"]([{"m": pa.array([[]])}], [{}]) == [[0]]

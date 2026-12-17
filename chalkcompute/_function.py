@@ -721,9 +721,14 @@ def _generate_handler_shim(
                 if name != "return" and _chalk_list_item(annotation) is not None
             }}
             _batch_item_type = _chalk_list_item(_output_type)
-            _batch_encoder = (
-                _chalk_encoder(_batch_item_type) if _batch_item_type is not None else None
-            )
+
+
+            def _batch_encoder_for_item():
+                # Built on first whole-batch call, so a per-row function that happens to
+                # return a list never pays for (or trips over) a codec it does not use.
+                if _batch_item_type is None:
+                    return None
+                return _chalk_encoder(_batch_item_type)
 
 
             def _run_batch(events, contexts):
@@ -751,6 +756,7 @@ def _generate_handler_shim(
                 finally:
                     _unscope(token)
                 values = _chalk_batch_values(result, total)
+                _batch_encoder = _batch_encoder_for_item()
                 if _batch_encoder is not None:
                     values = [_batch_encoder(value) for value in values]
                 out, start = [], 0
