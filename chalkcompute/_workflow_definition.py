@@ -27,7 +27,7 @@ from chalkcompute._remote_workflow import RemoteWorkflow, WorkflowRunHandle
 from chalkcompute._workflow import WorkflowError
 from chalkcompute._workflow_deployment import (
     Resources,
-    ensure_workflow,
+    get_or_create_workflow,
     prepare_workflow_deployment,
 )
 
@@ -229,7 +229,7 @@ class Workflow(Generic[P, R]):
         # Working out which ones the body calls could miss one, and a missed
         # task would run on the workflow's hardware instead of its own.
         tasks = list(_chalk_workflows().TASK_REGISTRY.values())
-        ensured = ensure_workflow(
+        ensured = get_or_create_workflow(
             self._client,
             prepare_workflow_deployment(
                 self._definition,
@@ -241,7 +241,7 @@ class Workflow(Generic[P, R]):
         )
         version = ensured.version
         if version is None:
-            raise ConnectError("EnsureWorkflow response omitted the version")
+            raise ConnectError("GetOrCreateWorkflow response omitted the version")
         return WorkflowVersionInfo(
             id=version.id,
             workflow_name=version.workflow_name,

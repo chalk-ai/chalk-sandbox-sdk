@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 from connectrpc.client import ConnectClientSync
 from connectrpc.method import IdempotencyLevel, MethodInfo
 
-from .service_pb import EnsureWorkflowRequest, EnsureWorkflowResponse, GetWorkflowRequest, GetWorkflowResponse, GetWorkflowVersionRequest, GetWorkflowVersionResponse, ListWorkflowVersionsRequest, ListWorkflowVersionsResponse, ListWorkflowsRequest, ListWorkflowsResponse
+from .service_pb import GetOrCreateWorkflowRequest, GetOrCreateWorkflowResponse, GetWorkflowRequest, GetWorkflowResponse, GetWorkflowVersionRequest, GetWorkflowVersionResponse, ListWorkflowVersionsRequest, ListWorkflowVersionsResponse, ListWorkflowsRequest, ListWorkflowsResponse
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -22,13 +22,13 @@ if TYPE_CHECKING:
     from connectrpc.request import Headers, RequestContext
 
 class WorkflowCatalogServiceClientSync(ConnectClientSync):
-    def ensure_workflow(
+    def get_or_create_workflow(
         self,
-        request: EnsureWorkflowRequest,
+        request: GetOrCreateWorkflowRequest,
         *,
         headers: Headers | Mapping[str, str] | None = None,
         timeout_ms: int | None = None,
-    ) -> EnsureWorkflowResponse:
+    ) -> GetOrCreateWorkflowResponse:
         """
         Registers and deploys a workflow version: one scaling group revision per
         spec, each on its own task queue, made current for new runs. Reuses the
@@ -37,10 +37,10 @@ class WorkflowCatalogServiceClientSync(ConnectClientSync):
         return self.execute_unary(
             request=request,
             method=MethodInfo(
-                name="EnsureWorkflow",
+                name="GetOrCreateWorkflow",
                 service_name="chalk.workflowcatalog.v1.WorkflowCatalogService",
-                input=EnsureWorkflowRequest,
-                output=EnsureWorkflowResponse,
+                input=GetOrCreateWorkflowRequest,
+                output=GetOrCreateWorkflowResponse,
                 idempotency_level=IdempotencyLevel.UNKNOWN,
             ),
             headers=headers,

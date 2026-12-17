@@ -1,4 +1,4 @@
-"""Group a workflow's tasks by hardware and deploy it through EnsureWorkflow."""
+"""Group a workflow's tasks by hardware and deploy it through GetOrCreateWorkflow."""
 
 from __future__ import annotations
 
@@ -144,9 +144,9 @@ class Resources:
 
 @dataclass
 class WorkflowDeployment:
-    """One EnsureWorkflow request and the local files it refers to."""
+    """One GetOrCreateWorkflow request and the local files it refers to."""
 
-    request: service_pb.EnsureWorkflowRequest
+    request: service_pb.GetOrCreateWorkflowRequest
     prepared_by_digest: dict[str, PreparedFiles]
 
 
@@ -326,7 +326,7 @@ def prepare_workflow_deployment(
     )
     prepared_by_digest.update(prepared)
     return WorkflowDeployment(
-        request=service_pb.EnsureWorkflowRequest(
+        request=service_pb.GetOrCreateWorkflowRequest(
             request_id=str(uuid.uuid4()),
             workflow_name=definition.name,
             config=service_pb.WorkflowConfig(
@@ -349,14 +349,14 @@ def prepare_workflow_deployment(
     )
 
 
-def ensure_workflow(
+def get_or_create_workflow(
     client: ConnectClient,
     deployment: WorkflowDeployment,
     *,
     poll_interval: float,
     timeout: float,
-) -> service_pb.EnsuredWorkflow:
-    """Repeat one EnsureWorkflow request until the server reports it complete."""
+) -> service_pb.GetOrCreateWorkflowResult:
+    """Repeat one GetOrCreateWorkflow request until the server reports it complete."""
     stub = client.stub(service_connect.WorkflowCatalogServiceClientSync)
     deadline = time.monotonic() + timeout
     last_error: Exception | None = None
@@ -364,7 +364,7 @@ def ensure_workflow(
         try:
             with _translate_quota_error(QuotaExceededError):
                 response = client.call(
-                    stub.ensure_workflow,
+                    stub.get_or_create_workflow,
                     deployment.request,
                     # A call can verify a large upload; a short fixed timeout
                     # would repeatedly discard that work.
@@ -378,7 +378,7 @@ def ensure_workflow(
             continue
         result = response.result
         if result is None:
-            raise ConnectError("EnsureWorkflow response omitted its result")
+            raise ConnectError("GetOrCreateWorkflow response omitted its result")
         if result.field == "complete":
             return result.value
         if result.field == "missing_inputs":
@@ -386,7 +386,7 @@ def ensure_workflow(
             unknown = set(missing.tree_digests) - set(deployment.prepared_by_digest)
             if unknown or not missing.tree_digests:
                 raise ConnectError(
-                    "EnsureWorkflow asked for source files this deploy doesn't have: "
+                    "GetOrCreateWorkflow asked for source files this deploy doesn't have: "
                     + (", ".join(sorted(unknown)) or "it named no source tree")
                 )
             with _retrying_volume_errors(poll_interval):
@@ -400,7 +400,9 @@ def ensure_workflow(
         else:
             for pending in result.value.builds:
                 if pending.build is None:
-                    raise ConnectError("EnsureWorkflow listed a build without its id")
+                    raise ConnectError(
+                        "GetOrCreateWorkflow listed a build without its id"
+                    )
                 _wait_for_pending_build(
                     client,
                     pending.build.build_id,

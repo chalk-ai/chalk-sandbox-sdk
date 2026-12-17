@@ -30,25 +30,27 @@ from tests._fakes import FakeConnectClient
 _KIND = pb.WorkflowGroupKind
 
 
-def _complete(**fields: Any) -> pb.EnsureWorkflowResponse:
+def _complete(**fields: Any) -> pb.GetOrCreateWorkflowResponse:
     version = pb.WorkflowVersion(id="version-1", workflow_name="nightly", version=3)
-    return pb.EnsureWorkflowResponse(
-        result=Oneof("complete", pb.EnsuredWorkflow(version=version, **fields))
+    return pb.GetOrCreateWorkflowResponse(
+        result=Oneof(
+            "complete", pb.GetOrCreateWorkflowResult(version=version, **fields)
+        )
     )
 
 
 class _Server:
-    """Answers EnsureWorkflow from a script, then ``complete``, and starts runs."""
+    """Answers GetOrCreateWorkflow from a script, then ``complete``, and starts runs."""
 
     def __init__(self) -> None:
         self.replies: list[Any] = []
-        self.ensures: list[pb.EnsureWorkflowRequest] = []
+        self.ensures: list[pb.GetOrCreateWorkflowRequest] = []
         self.starts: list[wf_pb.StartWorkflowRunRequest] = []
         self.ensure_seconds = 0.0
         self.client = FakeConnectClient(handler=self.handle)
 
     def handle(self, method: str, request: Any) -> Any:
-        if method == "ensure_workflow":
+        if method == "get_or_create_workflow":
             # Copied, because the SDK resends the same message object.
             self.ensures.append(type(request).from_binary(request.to_binary()))
             time.sleep(self.ensure_seconds)
@@ -90,7 +92,7 @@ def _define(**options: Any) -> Any:
     return nightly
 
 
-def _groups(request: pb.EnsureWorkflowRequest) -> list[tuple[Any, list[str]]]:
+def _groups(request: pb.GetOrCreateWorkflowRequest) -> list[tuple[Any, list[str]]]:
     return [(group.kind, list(group.task_names)) for group in request.groups]
 
 
@@ -372,7 +374,7 @@ def test_missing_inputs_uploads_the_listed_trees_and_repeats(
     assert wanted != not_wanted
 
     server.replies = [
-        pb.EnsureWorkflowResponse(
+        pb.GetOrCreateWorkflowResponse(
             result=Oneof(
                 "missing_inputs",
                 function_pb.MissingFunctionDeploymentInputs(
@@ -409,7 +411,7 @@ def test_pending_image_builds_are_awaited_and_the_call_repeats(server, monkeypat
         for build_id in ("expired", "build-2")
     ]
     server.replies = [
-        pb.EnsureWorkflowResponse(
+        pb.GetOrCreateWorkflowResponse(
             result=Oneof(
                 "pending_image_builds", pb.PendingWorkflowImageBuilds(builds=builds)
             )
@@ -559,12 +561,12 @@ def call(self, method, request, **kwargs):
     if os.environ.get("FAIL"):
         raise ConnectError(Code.INVALID_ARGUMENT, "bad spec")
     version = pb.WorkflowVersion(id="version-1", workflow_name="nightly", version=1)
-    return pb.EnsureWorkflowResponse(
-        result=Oneof("complete", pb.EnsuredWorkflow(version=version))
+    return pb.GetOrCreateWorkflowResponse(
+        result=Oneof("complete", pb.GetOrCreateWorkflowResult(version=version))
     )
 
 class Stub:
-    ensure_workflow = None
+    get_or_create_workflow = None
 
 ConnectClient.call = call
 ConnectClient.stub = lambda self, cls: Stub
