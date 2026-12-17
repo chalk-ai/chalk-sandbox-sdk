@@ -35,7 +35,9 @@ def test_scaling_group_deploy_serializes_authentication(
     request = client.requests[0]
     assert isinstance(request, sg_pb.CreateScalingGroupRequest)
     assert request.spec is not None and request.spec.container_spec is not None
-    assert (request.spec.container_spec.authentication or None) == expected
+    spec = request.spec.container_spec
+    assert spec.has_field("authentication") == (expected is not None)
+    assert (spec.authentication or None) == expected
 
 
 def test_authenticated_scaling_group_call_adds_chalk_token(

@@ -769,17 +769,7 @@ def test_scaling_group_rejects_min_greater_than_max() -> None:
         ScalingGroup(image=Image.debian_slim(), min_replicas=5, max_replicas=2)
 
 
-@pytest.mark.parametrize(
-    ("auth_kwargs", "expected"),
-    [
-        ({}, None),
-        ({"authenticated": False}, "UNAUTHENTICATED"),
-        ({"authenticated": True}, "AUTHENTICATED"),
-    ],
-)
 def test_remote_function_forwards_shared_scaling_fields(
-    auth_kwargs: dict[str, bool],
-    expected: str | None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from chalkcompute import ReadinessProbe, ScaleFromZeroRequestPolicy
@@ -793,7 +783,7 @@ def test_remote_function_forwards_shared_scaling_fields(
         name="shared-fields",
         tags={"team": "compute"},
         chalk_identity=True,
-        **auth_kwargs,
+        authenticated=True,
         readiness_probe=ReadinessProbe.http("/readyz"),
         scale_from_zero_request_policy=ScaleFromZeroRequestPolicy.HOLD,
     )
@@ -810,7 +800,7 @@ def test_remote_function_forwards_shared_scaling_fields(
     assert container_spec is not None
     assert dict(container_spec.tags) == {"team": "compute"}
     assert container_spec.has_field("chalk_workload_identity")
-    assert (container_spec.authentication or None) == expected
+    assert container_spec.authentication == "AUTHENTICATED"
     assert container_spec.readiness_probe is not None
     assert spec.scaling_spec is not None
     assert (
@@ -819,17 +809,7 @@ def test_remote_function_forwards_shared_scaling_fields(
     )
 
 
-@pytest.mark.parametrize(
-    ("auth_kwargs", "expected"),
-    [
-        ({}, None),
-        ({"authenticated": False}, "UNAUTHENTICATED"),
-        ({"authenticated": True}, "AUTHENTICATED"),
-    ],
-)
 def test_remote_class_forwards_shared_scaling_fields(
-    auth_kwargs: dict[str, bool],
-    expected: str | None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from chalkcompute import ReadinessProbe, ScaleFromZeroRequestPolicy
@@ -845,7 +825,7 @@ def test_remote_class_forwards_shared_scaling_fields(
         name="shared-class",
         tags={"team": "compute"},
         chalk_identity=True,
-        **auth_kwargs,
+        authenticated=True,
         readiness_probe=ReadinessProbe.http("/readyz"),
         scale_from_zero_request_policy=ScaleFromZeroRequestPolicy.HOLD,
     )
@@ -862,7 +842,7 @@ def test_remote_class_forwards_shared_scaling_fields(
     assert container_spec is not None
     assert dict(container_spec.tags) == {"team": "compute"}
     assert container_spec.has_field("chalk_workload_identity")
-    assert (container_spec.authentication or None) == expected
+    assert container_spec.authentication == "AUTHENTICATED"
     assert container_spec.readiness_probe is not None
     assert spec.scaling_spec is not None
     assert (

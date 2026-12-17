@@ -987,17 +987,7 @@ def test_sandbox_client_create_defaults_entrypoint_to_sleep_infinity() -> None:
     assert sandbox.image_uri == "python:3.14-slim"
 
 
-@pytest.mark.parametrize(
-    ("auth_kwargs", "expected"),
-    [
-        ({}, None),
-        ({"authenticated": False}, "UNAUTHENTICATED"),
-        ({"authenticated": True}, "AUTHENTICATED"),
-    ],
-)
-def test_sandbox_client_create_forwards_container_fields(
-    auth_kwargs: dict[str, bool], expected: str | None
-) -> None:
+def test_sandbox_client_create_forwards_container_fields() -> None:
     from chalkcompute import ComputeClass, ContainerSecurityPolicy, KernelPolicy
     from chalkcompute._gen.chalk.container.v1 import service_pb as container_pb
 
@@ -1009,7 +999,7 @@ def test_sandbox_client_create_forwards_container_fields(
             "python:3.14-slim",
             gpu="nvidia-l4",
             port=8080,
-            **auth_kwargs,
+            authenticated=True,
             lifetime="30s",
             tags={"team": "compute"},
             compute_class=ComputeClass.HOST,
@@ -1026,8 +1016,7 @@ def test_sandbox_client_create_forwards_container_fields(
     assert spec.resources is not None
     assert spec.resources.gpu == "nvidia-l4"
     assert spec.port == 8080
-    assert spec.has_field("authentication") == (expected is not None)
-    assert (spec.authentication or None) == expected
+    assert spec.authentication == "AUTHENTICATED"
     assert dict(spec.tags) == {"team": "compute"}
     assert spec.compute_class == container_pb.ComputeClass.HOST
     assert spec.security_policy is not None
