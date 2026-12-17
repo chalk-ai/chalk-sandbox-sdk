@@ -84,17 +84,18 @@ def test_defer_builds_start_request_and_handle():
     )
     workflow = RemoteWorkflow("summarize", client=client)  # type: ignore[arg-type]
 
-    handle = workflow.defer(
+    handle = workflow.with_options(
         workflow_id="wf-1",
         if_running="return_existing",
         if_closed="reject",
         _task_queue="chalkcompute-workflows.wf-summarize",
+    ).defer(
         doc_id="d-1",
         pages=[1, 2],
         options={"lang": "en", "draft": None},
     )
 
-    (call,) = client.calls
+    call = client.calls[0]
     assert call.method == "start_workflow_run"
     request = call.request
     assert request.workflow_name == "summarize"
@@ -113,6 +114,22 @@ def test_defer_builds_start_request_and_handle():
         "run-1",
         True,
     )
+
+
+def test_defer_passes_option_names_through_as_input():
+    started = wf_pb.StartWorkflowRunResponse(workflow_id="wf-1", run_id="run-1")
+    client = _scripted(started, started)
+    workflow = RemoteWorkflow("summarize", client=client)  # type: ignore[arg-type]
+
+    workflow.with_options(workflow_id="wf-1").defer(workflow_id="w-9", if_closed="x")
+    workflow.defer()
+
+    pinned, plain = (call.request for call in client.calls)
+    assert pinned.input.to_python() == {"workflow_id": "w-9", "if_closed": "x"}
+    assert pinned.workflow_id == "wf-1"
+    assert pinned.id_reuse_policy == wf_pb.WorkflowIdReusePolicy.ALLOW
+    # with_options() returns a copy; the original keeps its defaults.
+    assert plain.workflow_id == ""
 
 
 def test_start_retry_reuses_request_id_and_each_start_gets_its_own(clock: _Clock):
@@ -138,7 +155,7 @@ def test_send_message_retry_reuses_request_id(clock: _Clock):
 
     first, retry = (call.request for call in client.calls)
     assert first.request_id and first.request_id == retry.request_id
-    assert (first.workflow_id, first.run_id, first.name) == ("wf-1", "run-1", "review")
+    assert (first.workflow_id, first.name) == ("wf-1", "review")
     assert first.payload.to_python() == {"approved": True}
 
 
@@ -147,7 +164,7 @@ def test_already_exists_raises_workflow_already_started_without_retrying():
     workflow = RemoteWorkflow("summarize", client=client)  # type: ignore[arg-type]
 
     with pytest.raises(WorkflowAlreadyStartedError) as info:
-        workflow.defer(workflow_id="wf-1")
+        workflow.with_options(workflow_id="wf-1").defer()
 
     assert info.value.workflow_id == "wf-1"
     assert len(client.calls) == 1
@@ -191,6 +208,37 @@ def test_result_follows_continue_as_new_to_the_next_run(clock: _Clock):
 
     assert [call.request.run_id for call in client.calls] == ["run-1", "run-2"]
     assert handle.run_id == "run-2"
+
+
+def test_controls_after_continue_as_new_reach_the_latest_run(
+    clock: _Clock, monkeypatch: pytest.MonkeyPatch
+):
+    ok = (
+        wf_pb.SendWorkflowMessageResponse(),
+        wf_pb.CancelWorkflowRunResponse(),
+        wf_pb.TerminateWorkflowRunResponse(),
+    )
+    client = _scripted(
+        _result(_S.CONTINUED_AS_NEW, run_id="run-1", next_run_id="run-2"),
+        _result(_S.COMPLETED, run_id="run-2"),
+        *ok,
+        *ok,
+    )
+    monkeypatch.setattr(rw, "ConnectClient", lambda chalk_client=None: client)
+    handle = _handle(client, "run-1")
+    handle.result()
+
+    handle.send_message("review")
+    handle.cancel()
+    handle.terminate()
+    # A run_id passed to from_id is an explicit choice, so it stays pinned.
+    pinned = WorkflowRunHandle.from_id("wf-1", "run-1")
+    pinned.send_message("review")
+    pinned.cancel()
+    pinned.terminate()
+
+    controls = [call.request.run_id for call in client.calls[2:]]
+    assert controls == ["", "", "", "run-1", "run-1", "run-1"]
 
 
 def test_instant_running_answers_sleep_about_a_second(clock: _Clock):
@@ -260,7 +308,14 @@ def test_result_timeout_covers_transient_errors(clock: _Clock):
             wf_pb.WorkflowRunFailure(type="Terminated"),
             WorkflowTerminatedError,
         ),
-        # Older servers send no failure; the status decides.
+        # failure.type is the raised exception's class name; status decides.
+        (_S.FAILED, wf_pb.WorkflowRunFailure(type="Canceled"), WorkflowFailedError),
+        (
+            _S.CANCELED,
+            wf_pb.WorkflowRunFailure(type="CancelledError"),
+            WorkflowCanceledError,
+        ),
+        # Older servers send no failure.
         (_S.FAILED, None, WorkflowFailedError),
         (_S.TIMED_OUT, None, WorkflowTimeoutError),
         (_S.CANCELED, None, WorkflowCanceledError),

@@ -35,7 +35,11 @@ def task_queue() -> Iterator[str]:
 
 
 def _start(task_queue: str, workflow: str, **input: object) -> cc.WorkflowRunHandle:
-    return cc.RemoteWorkflow.from_name(workflow).defer(_task_queue=task_queue, **input)
+    return (
+        cc.RemoteWorkflow.from_name(workflow)
+        .with_options(_task_queue=task_queue)
+        .defer(**input)
+    )
 
 
 @needs_staging
