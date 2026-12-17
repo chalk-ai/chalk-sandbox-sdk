@@ -128,10 +128,11 @@ steps:
       uv sync --locked --extra sql --extra workflows --extra dev --reinstall-package chalkcompute
 
       echo "--- :pytest: Run network policy integration tests ($$CHALK_API_SERVER)"
-      just test-network-policy-e2e
+      tests=(e2etests/test_container_network_policy.py)
       if [[ "{{matrix}}" == "staging/ftqa" ]]; then
-        uv run python -m pytest e2etests/test_sss_egress_post_deploy.py -v -s --tb=short
+        tests+=(e2etests/test_sss_egress_post_deploy.py)
       fi
+      uv run python -m pytest "$${tests[@]}" -v -s --tb=short
     agents:
       queue: compile-runner-s
     timeout_in_minutes: 30
