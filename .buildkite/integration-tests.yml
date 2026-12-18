@@ -178,7 +178,7 @@ steps:
 
   - label: ":alarm_clock: Remote function schedule ({{matrix}})"
     plugins: &tailscale
-      - chalk-ai/tailscale#9becd7608c129a3cca956908b7ce0e8a4a4fbe84:
+      - chalk-ai/tailscale#1a3d303a2170be3a60b660b89e60041763965f65:
           deferred: true
           tags: tag:ci
     matrix:
