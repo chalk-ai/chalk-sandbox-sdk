@@ -22,6 +22,7 @@ from tests._fakes import FakeMethod, StubbedConnectClient
 
 class _RemoteFunctionReadinessClient(StubbedConnectClient):
     create_status = "Running"
+    allocated_id = ""
 
     def __init__(self) -> None:
         self.methods: list[str] = []
@@ -64,8 +65,15 @@ class _RemoteFunctionReadinessClient(StubbedConnectClient):
                                 function_id="fn-1",
                                 function_name=request.function_name,
                                 version=1,
-                                scaling_group_name=request.spec.version_spec.spec.container_spec.name,
+                                scaling_group_name=request.spec.version_spec.spec.container_spec.name
+                                or "allocated-12345678",
+                                scaling_group_revision_id="revision-1",
                             ),
+                        ),
+                        scaling_group=sg_pb.ScalingGroupResponse(
+                            id=self.allocated_id,
+                            status="Pending",
+                            web_url="https://initial.test",
                         ),
                     ),
                 )
@@ -73,7 +81,8 @@ class _RemoteFunctionReadinessClient(StubbedConnectClient):
         if method.name == "get_scaling_group":
             assert isinstance(request, sg_pb.GetScalingGroupRequest)
             sg = self.polls.pop(0)
-            sg.name = request.name
+            sg.name = request.name or "allocated-12345678"
+            sg.id = request.id
             sg.web_url = "http://127.0.0.1"
             return sg_pb.GetScalingGroupResponse(scaling_group=sg)
         raise AssertionError(f"unexpected method: {method.name}")
@@ -612,3 +621,82 @@ def test_container_readiness_logs_transitions_instead_of_each_poll(
     output = capsys.readouterr().out
     assert output.count("› Pending") == 1
     assert output.count("› Running") == 1
+
+
+@pytest.mark.parametrize("alias", [None, "add__2", "Add_2", "add-2", "预测", "x" * 150])
+@pytest.mark.parametrize("group_id", ["group-123", ""])
+def test_automatic_function_binding(monkeypatch, alias, group_id):
+    def add__2(x: int) -> int:
+        return x
+
+    client = _RemoteFunctionReadinessClient()
+    client._env_id = "test-env"
+    client.allocated_id = group_id
+    monkeypatch.setenv(
+        "CHALK_FUNCTION_GROUP_ALLOCATION_ENVIRONMENTS", "other, test-env"
+    )
+    monkeypatch.setattr(
+        RemoteFunction, "_build_deploy_image", lambda _: Image("image:test")
+    )
+    fn = RemoteFunction(add__2, name=alias)
+    fn._client = client
+    fn.deploy(poll_interval=0, ready_timeout=10)
+    req = client.requests["ensure_external_function"]
+    assert req.function_name == (alias or "add__2")
+    assert req.spec.version_spec.spec.container_spec.name == ""
+    assert fn.version_info.function_name == req.function_name
+    assert fn.version_info.scaling_group_id == (group_id or None)
+    assert fn.web_url == "http://127.0.0.1"
+    poll = client.requests["get_scaling_group"]
+    assert poll.id == group_id
+    assert poll.name == ("" if group_id else "allocated-12345678")
+
+
+def test_automatic_method_binding(monkeypatch):
+    class HTTPServer:
+        @method
+        def predict_v2(self, x: int) -> int:
+            return x
+
+    client = _RemoteClassReadinessClient()
+    client._env_id = "test-env"
+    client.allocated_id = "group-456"
+    monkeypatch.setenv("CHALK_FUNCTION_GROUP_ALLOCATION_ENVIRONMENTS", "test-env")
+    monkeypatch.setattr(
+        RemoteClass, "_build_deploy_image", lambda _: (Image("image:test"), [])
+    )
+    name = "HTTPServer__" + "v" * 90
+    cls = RemoteClass(HTTPServer, name=name)
+    cls._client = client
+    cls.deploy(poll_interval=0, ready_timeout=10)
+    req = client.requests["ensure_external_function"]
+    assert req.function_name == name + ".predict_v2"
+    assert req.spec.version_spec.spec.container_spec.name == ""
+    assert client.requests["get_scaling_group"].id == "group-456"
+    assert cls.predict_v2.version_info.scaling_group_id == "group-456"
+    assert cls.predict_v2.web_url == "http://127.0.0.1"
+
+
+def test_legacy_group_name_preserves_registered_spelling(monkeypatch):
+    def add__2(x: int) -> int:
+        return x
+
+    monkeypatch.setenv("CHALK_FUNCTION_GROUP_ALLOCATION_ENVIRONMENTS", "another-env")
+    monkeypatch.setattr(
+        RemoteFunction, "_build_deploy_image", lambda _: Image("image:test")
+    )
+    for name in (None, "add__2"):
+        client = _RemoteFunctionReadinessClient()
+        client._env_id = "test-env"
+        fn = RemoteFunction(add__2, name=name)
+        fn._client = client
+        fn.deploy(poll_interval=0, ready_timeout=10)
+        req = client.requests["ensure_external_function"]
+        assert req.function_name == "add__2"
+        assert req.spec.version_spec.spec.container_spec.name == "add-2"
+        assert client.requests["get_scaling_group"].name == "add-2"
+
+
+def test_standalone_names_still_require_dns_labels():
+    with pytest.raises(ValueError, match="DNS label"):
+        ScalingGroup(name="add__2", image=Image("image:test"))

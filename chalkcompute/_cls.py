@@ -72,6 +72,8 @@ from chalkcompute._env import normalize_env
 from chalkcompute._deployment_proto import function_config, scaling_spec
 from chalkcompute._function_deployment import (
     ensure_external_function,
+    function_group_name,
+    use_catalog_group_names,
     resolve_function_volumes,
     function_source_root,
 )
@@ -109,7 +111,7 @@ from chalkcompute._gen.chalk.externalfunctioncatalog.v1 import (
 )
 from chalkcompute._gen.chalk.externalfunctioncatalog.v1 import service_pb as catalog_pb
 from chalkcompute._gen.chalk.scalinggroup.v1 import service_pb as sg_pb
-from chalkcompute._naming import sanitize_dns_label
+from chalkcompute._naming import validate_registered_name
 from chalkcompute._quota import QueuePolicy
 from chalkcompute._rate_limit import RateLimitPolicy
 from chalkcompute._remote_function_tracing import (
@@ -824,9 +826,10 @@ class RemoteClass:
         normalized_image, resolved_volumes = normalize_image_volumes(image, volumes)
         if isinstance(normalized_image, str):
             raise TypeError("class images must be Image instances")
+        if name is not None:
+            validate_registered_name(name)
         ContainerSpec.validate_fields(
             image=normalized_image,
-            name=name,
             cpu=cpu,
             compute_class=compute_class,
             network_policy=network_policy,
@@ -1044,6 +1047,7 @@ class RemoteClass:
             method_name = efv.function_name.split(".", 1)[1]
 
             rf = RemoteFunction._make_empty()
+            rf._client = rc._client
             _apply_external_function(
                 rf,
                 external_function,
@@ -1283,14 +1287,17 @@ class RemoteClass:
             pythonpath = deploy_image._env.get("PYTHONPATH", "/app")
 
             # 3. Register each method as a function version
-            sg_names: list[str] = []
+            automatic = use_catalog_group_names(self._client)
+            pending: list[FunctionVersionInfo] = []
             for method_info in self._methods.values():
                 input_schema, output_schema = _build_method_schemas(method_info.func)
 
                 func_name = (
                     f"{self._explicit_name or self._class_name}.{method_info.name}"
                 )
-                sg_name = sanitize_dns_label(func_name)
+                sg_name = function_group_name(
+                    func_name, self._client._env_id, automatic=automatic
+                )
 
                 mkey = f"method:{func_name}"
                 progress_add(mkey, "method", f".{method_info.name}()", parent=ckey)
@@ -1405,6 +1412,7 @@ class RemoteClass:
 
                 # Build a RemoteFunction proxy for calling this method
                 rf = RemoteFunction._make_empty()
+                rf._client = self._client
                 _apply_external_function(
                     rf, external_function, scaling_group=ensured.scaling_group
                 )
@@ -1425,14 +1433,15 @@ class RemoteClass:
                         require_ready_replicas=self._min_replicas > 0,
                     )
                 ):
-                    sg_names.append(version_info.scaling_group_name)
+                    pending.append(version_info)
 
             # 5. Poll scaling groups until their backing pods can serve.
-            if sg_names:
+            if pending:
                 progress_update(ckey, detail="Waiting for readiness")
-            for sg_name in sg_names:
+            for version in pending:
                 self._poll_until_ready(
-                    sg_name=sg_name,
+                    sg_name=version.scaling_group_name,
+                    group_id=version.scaling_group_id,
                     poll_interval=poll_interval,
                     timeout=ready_timeout,
                     require_ready_replicas=self._min_replicas > 0,
@@ -1454,6 +1463,7 @@ class RemoteClass:
         self,
         *,
         sg_name: str,
+        group_id: str | None = None,
         poll_interval: float,
         timeout: float,
         require_ready_replicas: bool = True,
@@ -1466,7 +1476,7 @@ class RemoteClass:
         ready_replicas = 0
         available_replicas = 0
         while time.monotonic() < deadline:
-            sg = _get_scaling_group(self._client, sg_name)
+            sg = _get_scaling_group(self._client, sg_name, group_id=group_id)
             status = sg.status
             ready_replicas = sg.ready_replicas
             available_replicas = sg.available_replicas
@@ -1478,7 +1488,11 @@ class RemoteClass:
                 if (
                     rf is not None
                     and rf._version_info is not None
-                    and rf._version_info.scaling_group_name == sg_name
+                    and (
+                        rf._version_info.scaling_group_id == group_id
+                        if group_id
+                        else rf._version_info.scaling_group_name == sg_name
+                    )
                 ):
                     rf._web_url = web_url
 

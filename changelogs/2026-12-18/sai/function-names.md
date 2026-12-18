@@ -1,0 +1,2 @@
+- Preserve exact function and class names for both explicit and inferred registrations.
+- Opt verified environments into catalog allocation with `CHALK_FUNCTION_GROUP_ALLOCATION_ENVIRONMENTS` and use returned scaling group IDs for readiness and diagnostics.

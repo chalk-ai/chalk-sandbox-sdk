@@ -7,6 +7,7 @@ from chalkcompute._naming import (
     sanitize_dns_label,
     validate_dns_label,
     validate_env,
+    validate_registered_name,
 )
 
 
@@ -226,3 +227,18 @@ class TestValidateEnv:
     def test_empty_key_rejected(self):
         with pytest.raises(ValueError, match="non-empty"):
             validate_env({"": "v"})
+
+
+@pytest.mark.parametrize(
+    "name", ["add__2", "Add_2", "add-2", "a--b", "_123", "预测", "q" * 100]
+)
+def test_registered_names_keep_their_spelling(name):
+    validate_registered_name(name)
+
+
+@pytest.mark.parametrize(
+    "name", ["", "a.b", "two words", "x/", "-x", "x-", "01", "x\\n"]
+)
+def test_invalid_registered_names(name):
+    with pytest.raises(ValueError, match="registered name"):
+        validate_registered_name(name)

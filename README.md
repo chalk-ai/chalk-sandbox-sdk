@@ -790,8 +790,20 @@ The `@cc.cls` decorator likewise defaults to the Python class's name.
 Use `name=` only when you intentionally need a different registered name, such as
 preserving an existing deployment's name after renaming the Python function.
 Changing or removing an existing override changes which function you deploy; it
-does not rename the existing deployment. Function names containing underscores
-and hyphens are distinct, but can collide when converted to scaling-group names.
+does not rename the existing deployment. Explicit names accept Python identifiers
+and hyphenated aliases. Names such as `add__2`, `add_2`, `Add_2`, and `add-2`
+are distinct. Each class method registers as `ClassName.method`.
+
+On servers with catalog allocation, the function keeps its exact name and the
+server chooses a routable scaling group. Redeployments keep their existing
+group and URL. Use `function.version_info.scaling_group_id` and `function.web_url`
+after deployment. Standalone scaling groups still require DNS labels.
+
+For a staged rollout, set `CHALK_FUNCTION_GROUP_ALLOCATION_ENVIRONMENTS` to a
+comma-separated list of environment IDs only after verifying that their API
+servers support empty container names on Ensure. Other environments use legacy
+group names and hostname limits. Remove the IDs to disable the opt-in. The SDK
+never changes modes in response to a deployment error.
 
 ## Evaluations
 
