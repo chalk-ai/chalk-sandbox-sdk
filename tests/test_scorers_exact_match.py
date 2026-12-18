@@ -68,7 +68,7 @@ def test_scorer_with_hold_still_requests_async_queue_activation() -> None:
     assert scorer._target_queue_depth == 1
 
 
-def test_strips_by_default_and_can_fold_case_or_whitespace() -> None:
+def test_strips_by_default_and_can_lowercase_or_collapse_whitespace() -> None:
     assert _score(scorers.exact_match(), " Paris ", "Paris").score == 1.0
     assert _score(scorers.exact_match(strip=False), " Paris ", "Paris").score == 0.0
     assert _score(scorers.exact_match(), "paris", "Paris").score == 0.0
@@ -80,6 +80,13 @@ def test_strips_by_default_and_can_fold_case_or_whitespace() -> None:
     collapsing = scorers.exact_match(normalize_whitespace=True)
     assert _score(collapsing, "a  b\n c", "a b c").score == 1.0
     assert _score(scorers.exact_match(), "a  b\n c", "a b c").score == 0.0
+
+
+def test_case_insensitive_compares_lowercase_unicode() -> None:
+    scorer = scorers.exact_match(case_insensitive=True)
+
+    assert _score(scorer, "ÉTÉ", "été").score == 1.0
+    assert _score(scorer, "Straße", "STRASSE").score == 0.0
 
 
 def test_missing_and_empty_columns_do_not_fail_the_row() -> None:
