@@ -588,6 +588,12 @@ class OnlineEvaluation:
         return tuple(_scorer_from_proto(scorer) for scorer in self._spec.scorers)
 
     @property
+    def target_evals(self) -> tuple[str, ...] | None:
+        """Source evaluation IDs, or None to score ordinary spans."""
+        targets = self._spec.target_evals
+        return None if targets is None else tuple(targets.online_evaluator_ids)
+
+    @property
     def enabled(self) -> bool:
         """Whether the evaluation is enabled for sampling."""
         return self._spec.enabled
@@ -602,6 +608,7 @@ class OnlineEvaluation:
         sample_rate: float = 1.0,
         scorers: Sequence[DeployedFunction | SqlExpression],
         enabled: bool = True,
+        target_evals: Sequence[str] | None = None,
         chalk_client: Any | None = None,
     ) -> OnlineEvaluation:
         """Save a definition over the active environment's ingested telemetry.
@@ -615,6 +622,8 @@ class OnlineEvaluation:
             scorers: Uniquely named deployed functions or Chalk SQL expressions used to score
                 matching spans.
             enabled: Whether to enable sampling for this evaluation.
+            target_evals: Source evaluation IDs. If omitted, score ordinary spans.
+                An empty sequence selects no spans.
             chalk_client: Chalk client to use. Defaults to the active client.
 
         Returns:
@@ -627,6 +636,7 @@ class OnlineEvaluation:
             sample_rate=sample_rate,
             scorers=scorers,
             enabled=enabled,
+            target_evals=target_evals,
         )
 
     @classmethod
@@ -716,6 +726,7 @@ class OnlineEvaluation:
         scorers: Sequence[DeployedFunction | SqlExpression]
         | _IgnoreUpdate = _IGNORE_UPDATE,
         enabled: bool | _IgnoreUpdate = _IGNORE_UPDATE,
+        target_evals: Sequence[str] | None | _IgnoreUpdate = _IGNORE_UPDATE,
     ) -> OnlineEvaluation:
         """Save changes and return an updated handle.
 
@@ -727,6 +738,8 @@ class OnlineEvaluation:
             sample_rate: Replacement sampling fraction in (0.0, 1.0]. A rate of 1.0 selects every match.
             scorers: Replacement set of uniquely named deployed functions or Chalk SQL expressions.
             enabled: True to resume sampling or False to pause it.
+            target_evals: Replacement source evaluation IDs. Pass None to score
+                ordinary spans or an empty sequence to select no spans.
 
         Returns:
             A new handle containing the saved changes.
@@ -750,6 +763,8 @@ class OnlineEvaluation:
             spec.enabled = enabled
         if not isinstance(scorers, _IgnoreUpdate):
             spec.scorers = _online_scorers_to_proto(scorers)
+        if not isinstance(target_evals, _IgnoreUpdate):
+            spec.target_evals = _online_targets_to_proto(target_evals)
         _validate_online_evaluator_spec(spec)
         return self._client._update_online(self.id, self._revision, spec)
 
@@ -1060,6 +1075,7 @@ class EvaluationClient:
         sample_rate: float = 1.0,
         scorers: Sequence[DeployedFunction | SqlExpression],
         enabled: bool = True,
+        target_evals: Sequence[str] | None = None,
     ) -> OnlineEvaluation:
         """Persist an online evaluation in the active environment.
 
@@ -1072,6 +1088,8 @@ class EvaluationClient:
             scorers: Uniquely named deployed functions or Chalk SQL expressions used to score
                 matching spans.
             enabled: Whether to enable sampling for this evaluation.
+            target_evals: Source evaluation IDs. If omitted, score ordinary spans.
+                An empty sequence selects no spans.
 
         Returns:
             A handle to the saved evaluation.
@@ -1081,6 +1099,7 @@ class EvaluationClient:
             scope=scope,
             predicate=predicate_spec,
             scorers=_online_scorers_to_proto(scorers),
+            target_evals=_online_targets_to_proto(target_evals),
         )
         # Keyword construction treats None as omission. Assignment preserves it for validation.
         spec.name = name.strip() if isinstance(name, str) else name
@@ -1650,6 +1669,16 @@ def _make_scorer_spec(version_id: str) -> evaluation_pb.EvaluationScorerSpec:
             "function", evaluation_pb.FunctionScorer(function_version_id=version_id)
         )
     )
+
+
+def _online_targets_to_proto(
+    targets: Sequence[str] | None,
+) -> evaluation_pb.OnlineEvaluatorTargets | None:
+    if targets is None:
+        return None
+    if isinstance(targets, (str, bytes)):
+        raise ValueError("Pass target_evals as a sequence of evaluation IDs.")
+    return evaluation_pb.OnlineEvaluatorTargets(online_evaluator_ids=list(targets))
 
 
 def _validate_online_evaluator_spec(spec: evaluation_pb.OnlineEvaluatorSpec) -> None:
