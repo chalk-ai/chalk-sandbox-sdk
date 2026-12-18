@@ -101,7 +101,7 @@ def test_exec_failure_keeps_the_target_sandbox_id(recorded_spans, monkeypatch):
     )
     process = MagicMock()
     process.wait.side_effect = RuntimeError("process session failed")
-    monkeypatch.setattr(sandbox, "exec_start", lambda *args, **kwargs: process)
+    monkeypatch.setattr(sandbox, "_exec_start", lambda *args, **kwargs: process)
     with pytest.raises(RuntimeError, match="process session failed"):
         sandbox.exec("false")
     (span,) = recorded_spans.get_finished_spans()
