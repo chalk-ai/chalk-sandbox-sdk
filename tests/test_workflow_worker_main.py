@@ -83,7 +83,7 @@ def _start(
     """Run main() up to serving, and return the tasks it would serve."""
     served: list[str] = []
 
-    async def fake_serve(tasks) -> None:
+    async def fake_serve(tasks, graceful_shutdown) -> None:
         served.extend(task.name for task in tasks)
 
     monkeypatch.setattr(worker, "serve", fake_serve)
@@ -122,6 +122,7 @@ def test_startup_imports_the_manifests_module_and_routes_tasks(
         ("bad routes", "CHALK_WORKFLOW_TASK_ROUTES must be a JSON object"),
         ("no routes", "CHALK_WORKFLOW_TASK_ROUTES isn't set"),
         ("shadowed", "because another module has the same name"),
+        ("bad grace", "GRACEFUL_SHUTDOWN_SECONDS must be a number of seconds"),
     ],
 )
 def test_startup_failures_exit_non_zero_with_the_reason(
@@ -145,6 +146,8 @@ def test_startup_failures_exit_non_zero_with_the_reason(
         )
     elif case == "bad routes":
         routes = ["double"]  # type: ignore[assignment]
+    elif case == "bad grace":
+        monkeypatch.setenv("CHALK_WORKFLOW_WORKER_GRACEFUL_SHUTDOWN_SECONDS", "3h")
 
     with pytest.raises(SystemExit) as exit_info:
         _start(manifest, None if case == "no routes" else routes, monkeypatch)
@@ -172,9 +175,12 @@ def test_an_unreadable_token_file_exits_with_the_reason(
     )
 
 
-def test_body_and_task_workers_serve_a_run(tmp_path) -> None:
+@pytest.mark.parametrize("grace", ["10", "0"])
+def test_body_and_task_workers_serve_a_run(tmp_path, grace) -> None:
     """Two worker processes, as the server starts them, complete a run, even
-    when the task's worker gets SIGTERM while the task runs."""
+    when the task's worker gets SIGTERM while the task runs, if the server's
+    grace period lets the task finish."""
+    from temporalio.client import WorkflowFailureError
     from temporalio.testing import WorkflowEnvironment
 
     manifest = _write_source(tmp_path)
@@ -198,6 +204,7 @@ def test_body_and_task_workers_serve_a_run(tmp_path) -> None:
                         "CHALK_WORKFLOW_ORCHESTRATOR_INSECURE": "1",
                         "CHALK_WORKFLOW_ORCHESTRATOR_TASK_QUEUE": queue,
                         "STARTED": str(started),
+                        "CHALK_WORKFLOW_WORKER_GRACEFUL_SHUTDOWN_SECONDS": grace,
                     },
                 )
 
@@ -217,9 +224,12 @@ def test_body_and_task_workers_serve_a_run(tmp_path) -> None:
                 drained.terminate()
                 started.unlink()
                 workers.append(start_worker(task_queue))
-                result = await asyncio.wait_for(handle.result(), 60)
-                assert drained.wait(timeout=30) == 0
-                return result
+                try:
+                    return await asyncio.wait_for(handle.result(), 60)
+                except WorkflowFailureError:
+                    return "failed"
+                finally:
+                    assert drained.wait(timeout=30) == 0
             finally:
                 for process in workers:
                     process.terminate()
@@ -227,7 +237,9 @@ def test_body_and_task_workers_serve_a_run(tmp_path) -> None:
                     # SIGTERM shuts a worker down cleanly.
                     assert process.wait(timeout=30) == 0
 
-    assert asyncio.run(run()) == [42, f"21@{task_queue}"]
+    # With no grace the task is cancelled, and with no retries the run fails.
+    expected = [42, f"21@{task_queue}"] if grace != "0" else "failed"
+    assert asyncio.run(run()) == expected
 
 
 # The real entry point, reading the manifest from a test path instead of the

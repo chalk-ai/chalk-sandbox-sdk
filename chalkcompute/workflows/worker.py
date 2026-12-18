@@ -23,6 +23,7 @@ import contextlib
 import importlib
 import json
 import logging
+import math
 import os
 import signal
 import sys
@@ -40,7 +41,10 @@ from chalkcompute.workflows._manifest import MANIFEST_PATH, read_manifest
 _logger = logging.getLogger(__name__)
 
 TASK_ROUTES_ENV_VAR = "CHALK_WORKFLOW_TASK_ROUTES"
-_GRACEFUL_SHUTDOWN = timedelta(seconds=25)
+GRACEFUL_SHUTDOWN_ENV_VAR = "CHALK_WORKFLOW_WORKER_GRACEFUL_SHUTDOWN_SECONDS"
+# Fits Kubernetes' default 30s between SIGTERM and SIGKILL, for groups the server
+# gives no longer grace period (HOST groups).
+_DEFAULT_GRACEFUL_SHUTDOWN = timedelta(seconds=25)
 
 
 class WorkerStartupError(Exception):
@@ -102,6 +106,23 @@ def task_routes() -> dict[str, str]:
     return routes
 
 
+def graceful_shutdown() -> timedelta:
+    """How long running tasks get to finish after SIGTERM. The server sets it,
+    just under the pod's termination grace period."""
+    raw = os.getenv(GRACEFUL_SHUTDOWN_ENV_VAR)
+    if raw is None:
+        return _DEFAULT_GRACEFUL_SHUTDOWN
+    try:
+        seconds = float(raw)
+    except ValueError:
+        seconds = -1
+    if not (math.isfinite(seconds) and seconds >= 0):
+        raise WorkerStartupError(
+            f"{GRACEFUL_SHUTDOWN_ENV_VAR} must be a number of seconds, not {raw!r}."
+        )
+    return timedelta(seconds=seconds)
+
+
 def route_tasks(
     routes: dict[str, str], own_queue: str
 ) -> list[TaskDefinition[Any, Any]]:
@@ -134,7 +155,9 @@ def route_tasks(
     return served
 
 
-async def serve(tasks: Sequence[TaskDefinition[Any, Any]]) -> None:
+async def serve(
+    tasks: Sequence[TaskDefinition[Any, Any]], graceful_shutdown: timedelta
+) -> None:
     """Poll this group's queue until SIGTERM or SIGINT."""
     from chalkcompute.workflows._connection import connect, connection_info_from_env
     from chalkcompute.workflows._temporal import create_worker
@@ -162,9 +185,9 @@ async def serve(tasks: Sequence[TaskDefinition[Any, Any]]) -> None:
             workflows=workflows,
             tasks=tasks,
             task_runners=tasks,
-            # Lets running tasks finish when the pod stops, within Kubernetes'
-            # default 30s grace period; the rest are cancelled and retried.
-            graceful_shutdown_timeout=_GRACEFUL_SHUTDOWN,
+            # Lets running tasks finish when the pod stops; any still running
+            # after it are cancelled, and fail unless they have retries left.
+            graceful_shutdown_timeout=graceful_shutdown,
         )
         stop = asyncio.Event()
         loop = asyncio.get_running_loop()
@@ -202,8 +225,9 @@ def main(manifest_path: str = MANIFEST_PATH) -> None:
         module = load_module(manifest_path)
         own_queue = os.getenv("CHALK_WORKFLOW_ORCHESTRATOR_TASK_QUEUE", "")
         tasks = route_tasks(task_routes(), own_queue)
+        grace = graceful_shutdown()
         _logger.info("Loaded %r", module)
-        asyncio.run(serve(tasks))
+        asyncio.run(serve(tasks, grace))
     except WorkerStartupError as e:
         print(f"Workflow worker failed to start: {e}", file=sys.stderr)
         sys.exit(1)
