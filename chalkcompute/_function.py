@@ -221,6 +221,26 @@ def _remote_call_container_env(
     return env
 
 
+def _validate_startup_snapshot_opt_in(
+    tags: dict[str, str], enable_snapshots: bool
+) -> None:
+    if _FUNCTION_STARTUP_SNAPSHOT_REQUEST_TAG in tags:
+        raise ValueError(
+            f"Tag {_FUNCTION_STARTUP_SNAPSHOT_REQUEST_TAG!r} is reserved. "
+            "Use enable_snapshots=True to enable function startup snapshots."
+        )
+    if not isinstance(enable_snapshots, bool):
+        raise TypeError("enable_snapshots must be a bool")
+
+
+def _startup_snapshot_tags(
+    tags: dict[str, str], enable_snapshots: bool
+) -> dict[str, str]:
+    if enable_snapshots:
+        return {**tags, _FUNCTION_STARTUP_SNAPSHOT_REQUEST_TAG: "true"}
+    return tags
+
+
 def _remote_function_startup_probe() -> dict[str, dict[str, object]]:
     return {"grpc": {}}
 
@@ -2491,13 +2511,7 @@ class RemoteFunction:
         # uploaded volumes.
         self._volumes: list[VolumeMount] = []
         self._tags = dict(tags or {})
-        if _FUNCTION_STARTUP_SNAPSHOT_REQUEST_TAG in self._tags:
-            raise ValueError(
-                f"Tag {_FUNCTION_STARTUP_SNAPSHOT_REQUEST_TAG!r} is reserved. "
-                "Use enable_snapshots=True to enable function startup snapshots."
-            )
-        if not isinstance(enable_snapshots, bool):
-            raise TypeError("enable_snapshots must be a bool")
+        _validate_startup_snapshot_opt_in(self._tags, enable_snapshots)
         self._enable_snapshots = enable_snapshots
         self._chalk_identity = chalk_identity
         self._authenticated = authenticated
@@ -3132,9 +3146,6 @@ class RemoteFunction:
             ]
 
             resolved_secrets, local_secrets = prepare_lazy_secrets(self._secrets)
-            tags = self._tags
-            if self._enable_snapshots:
-                tags = {**tags, _FUNCTION_STARTUP_SNAPSHOT_REQUEST_TAG: "true"}
 
             pythonpath = deploy_image._env.get("PYTHONPATH", "/app")
             container_spec = ContainerSpec(
@@ -3163,7 +3174,7 @@ class RemoteFunction:
                     else None
                 ),
                 authentication=authentication_to_proto(self._authenticated),
-                tags=tags,
+                tags=_startup_snapshot_tags(self._tags, self._enable_snapshots),
                 chalk_identity=self._chalk_identity,
             ).to_proto()
             spec = sg_pb.ScalingGroupSpec(

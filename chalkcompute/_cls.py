@@ -99,6 +99,8 @@ from chalkcompute._function import (
     _remote_call_runtime_package_with_extras,
     _remote_function_startup_probe,
     _scaling_group_is_ready,
+    _startup_snapshot_tags,
+    _validate_startup_snapshot_opt_in,
     _should_strip_source,
     _source_text_for_deploy,
     _write_temp,
@@ -793,6 +795,7 @@ class RemoteClass:
         secrets: list[_Secret] | None = None,
         volumes: list[tuple[str | Volume, str] | Volume | VolumeMount] | None = None,
         tags: dict[str, str] | None = None,
+        enable_snapshots: bool = False,
         chalk_identity: bool | ChalkIdentity = False,
         authenticated: bool | None = None,
         readiness_probe: _ReadinessProbe | None = None,
@@ -865,6 +868,8 @@ class RemoteClass:
         # uploaded volumes.
         self._volumes: list[VolumeMount] = []
         self._tags = dict(tags or {})
+        _validate_startup_snapshot_opt_in(self._tags, enable_snapshots)
+        self._enable_snapshots = enable_snapshots
         self._chalk_identity = chalk_identity
         self._authenticated = authenticated
         if readiness_probe is not None:
@@ -1077,6 +1082,7 @@ class RemoteClass:
         rc._referenced_volumes = []
         rc._volumes = []
         rc._tags = {}
+        rc._enable_snapshots = False
         rc._chalk_identity = False
         rc._authenticated = False
         rc._readiness_probe = None
@@ -1280,6 +1286,7 @@ class RemoteClass:
                 referenced=self._volumes,
             )
             resolved_secrets, local_secrets = prepare_lazy_secrets(self._secrets)
+            tags = _startup_snapshot_tags(self._tags, self._enable_snapshots)
             pythonpath = deploy_image._env.get("PYTHONPATH", "/app")
 
             # 3. Register each method as a function version
@@ -1327,7 +1334,7 @@ class RemoteClass:
                         else None
                     ),
                     authentication=authentication_to_proto(self._authenticated),
-                    tags=self._tags,
+                    tags=tags,
                     chalk_identity=self._chalk_identity,
                 ).to_proto()
 
@@ -1698,6 +1705,7 @@ def cls(
     secrets: list[_Secret] | None = None,
     volumes: list[tuple[str | Volume, str] | Volume | VolumeMount] | None = None,
     tags: dict[str, str] | None = None,
+    enable_snapshots: bool = False,
     chalk_identity: bool | ChalkIdentity = False,
     authenticated: bool | None = None,
     readiness_probe: _ReadinessProbe | None = None,
@@ -1739,6 +1747,7 @@ def cls(
     secrets: list[_Secret] | None = None,
     volumes: list[tuple[str | Volume, str] | Volume | VolumeMount] | None = None,
     tags: dict[str, str] | None = None,
+    enable_snapshots: bool = False,
     chalk_identity: bool | ChalkIdentity = False,
     authenticated: bool | None = None,
     readiness_probe: _ReadinessProbe | None = None,
@@ -1781,6 +1790,7 @@ def cls(
     secrets: list[_Secret] | None = None,
     volumes: list[tuple[str | Volume, str] | Volume | VolumeMount] | None = None,
     tags: dict[str, str] | None = None,
+    enable_snapshots: bool = False,
     chalk_identity: bool | ChalkIdentity = False,
     authenticated: bool | None = None,
     readiness_probe: _ReadinessProbe | None = None,
@@ -1863,6 +1873,9 @@ def cls(
         List of ``Volume`` handles, ``VolumeMount`` specifications, or
         ``(name_or_volume, mount_path)`` tuples for persistent storage.
         Volume handles preserve their selected ref or pinned version.
+    enable_snapshots
+        Enable startup snapshots for each supported HOST method. Later replicas
+        can start from a warm snapshot of that method. Defaults to False.
     min_replicas
         Minimum number of replicas per method. Defaults to 1; normally omit.
         Set to 0 only when deliberately choosing scale-to-zero behavior.
@@ -1950,6 +1963,7 @@ def cls(
             secrets=secrets,
             volumes=volumes,
             tags=tags,
+            enable_snapshots=enable_snapshots,
             chalk_identity=chalk_identity,
             authenticated=authenticated,
             readiness_probe=readiness_probe,
