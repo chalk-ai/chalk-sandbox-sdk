@@ -104,3 +104,43 @@ def test_from_name_recovers_authentication(
     sg = ScalingGroup.from_name("existing-group")
 
     assert sg._authenticated is True
+
+
+def test_deploy_uses_server_auth_without_overriding_redeploy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = ScalingGroupClient(
+        authentication="AUTHENTICATED", web_url="https://example.com"
+    )
+    sg = ScalingGroup(image="nginx:alpine", name="auth-test", min_replicas=0)
+    sg._client = cast(Any, client)
+    http = MagicMock()
+    monkeypatch.setattr(scaling_group_mod, "SYNC_HTTP_CLIENT", http)
+
+    sg.deploy().call()
+    assert http.execute.call_args.kwargs["headers"] == {
+        "Authorization": "Bearer test-token"
+    }
+
+    client.authentication = "UNAUTHENTICATED"
+    sg.deploy().call()
+    update = client.requests[-1]
+    assert isinstance(update, sg_pb.UpdateScalingGroupRequest)
+    assert not update.spec.container_spec.has_field("authentication")
+    assert http.execute.call_args.kwargs["headers"] is None
+
+
+def test_refresh_picks_up_disabled_auth(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = ScalingGroupClient(
+        authentication="AUTHENTICATED", web_url="https://example.com"
+    )
+    monkeypatch.setattr(
+        scaling_group_mod, "ConnectClient", lambda chalk_client=None: client
+    )
+    http = MagicMock()
+    monkeypatch.setattr(scaling_group_mod, "SYNC_HTTP_CLIENT", http)
+    sg = ScalingGroup.from_name("existing-group")
+    client.authentication = "UNAUTHENTICATED"
+    sg.refresh()
+    sg.call()
+    assert http.execute.call_args.kwargs["headers"] is None
