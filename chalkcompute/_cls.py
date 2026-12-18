@@ -741,6 +741,10 @@ class RemoteClass:
     scaling group, sharing a single container image.  Lifecycle hooks
     (``@before`` / ``@after``) run in every method's container.
 
+    Set ``enable_snapshots=True`` to request startup snapshots for each
+    supported HOST method. The runtime image must include a Chalk SDK and
+    remote-call shim that support function startup snapshots.
+
     Most users should prefer the :func:`cls` decorator.
 
     Examples
@@ -1875,7 +1879,9 @@ def cls(
         Volume handles preserve their selected ref or pinned version.
     enable_snapshots
         Enable startup snapshots for each supported HOST method. Later replicas
-        can start from a warm snapshot of that method. Defaults to False.
+        can start from a warm snapshot of that method. The runtime image must
+        include a Chalk SDK and remote-call shim that support function startup
+        snapshots. Defaults to False.
     min_replicas
         Minimum number of replicas per method. Defaults to 1; normally omit.
         Set to 0 only when deliberately choosing scale-to-zero behavior.
