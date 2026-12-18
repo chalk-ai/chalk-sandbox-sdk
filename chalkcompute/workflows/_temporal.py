@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import inspect
 import threading
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -24,6 +25,7 @@ from temporalio import activity as temporal_activity
 from temporalio import workflow as temporal_workflow
 from temporalio.client import Client
 from temporalio.common import RetryPolicy
+from temporalio.exceptions import ApplicationError
 from temporalio.worker import Worker
 from temporalio.workflow import ActivityCancellationType
 
@@ -138,6 +140,30 @@ def _workflow_class(name: str, module: str, run: FunctionType) -> type:
     return cls
 
 
+def _check_run_input(name: str, signature: inspect.Signature, kwargs: Any) -> None:
+    """Fail the run when its input can't be passed to the workflow function.
+
+    Calling the function with it would raise ``TypeError`` instead, which Temporal
+    retries forever as a worker bug.
+    """
+    parameters = ", ".join(signature.parameters) or "none"
+    if not isinstance(kwargs, dict):
+        problem = f"it is a JSON {type(kwargs).__name__}, not an object"
+    else:
+        try:
+            signature.bind(**kwargs)
+            return
+        except TypeError as e:
+            problem = str(e)
+    raise ApplicationError(
+        f"Workflow {name!r} was started with input that doesn't match its "
+        + f"parameters: {problem}. No tasks ran. Start it again with a JSON object "
+        + f"of its arguments ({parameters}).",
+        type="InvalidWorkflowInput",
+        non_retryable=True,
+    )
+
+
 def build_workflow_class(definition: WorkflowDefinition[Any, Any]) -> type:
     """Compile a workflow into a Temporal workflow class.
 
@@ -145,8 +171,11 @@ def build_workflow_class(definition: WorkflowDefinition[Any, Any]) -> type:
     arbitrary user packages. The body must be deterministic instead, as documented.
     """
 
+    signature = inspect.signature(definition.fn)
+
     # A run's input is one JSON object of the function's keyword arguments.
     async def run(self: Any, kwargs: dict[str, Any]) -> Any:
+        _check_run_input(definition.name, signature, kwargs)
         token = current_orchestrator_var.set(_TemporalOrchestrator())
         try:
             return await definition.fn(**kwargs)
@@ -273,5 +302,9 @@ def create_worker(
         max_concurrent_activities=max_concurrent_tasks,
         # Applies to tasks without a heartbeat_timeout; see _MAX_HEARTBEAT_INTERVAL.
         default_heartbeat_throttle_interval=_MAX_HEARTBEAT_INTERVAL,
+        # An exception from a workflow body fails the run. Temporal would otherwise
+        # retry the body forever, waiting for a fixed worker, and a version's code
+        # never changes.
+        workflow_failure_exception_types=[Exception],
         **shutdown_options,
     )
