@@ -1178,6 +1178,8 @@ class ScalingGroup:
                 **(request_headers or {}),
                 "Authorization": f"Bearer {self._client._access_token}",
             }
+        if not path.startswith("/"):
+            path = "/" + path
         return f"{self._scaling_group_info.web_url}{path}", request_headers
 
     def _has_failed(self) -> bool:

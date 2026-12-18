@@ -57,7 +57,9 @@ def test_authenticated_scaling_group_call_adds_chalk_token(
     http_client = MagicMock()
     monkeypatch.setattr(scaling_group_mod, "SYNC_HTTP_CLIENT", http_client)
 
-    sg.call("/health", method="GET", headers=original_headers)
+    sg.call("health", method="GET", headers=original_headers)
+
+    assert http_client.execute.call_args.args == ("GET", "https://example.com/health")
 
     assert http_client.execute.call_args.kwargs["headers"] == {
         "X-Test": "value",
