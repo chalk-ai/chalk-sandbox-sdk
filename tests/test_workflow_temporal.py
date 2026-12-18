@@ -18,7 +18,12 @@ import pytest
 from temporalio import activity
 from temporalio import workflow as temporal_workflow
 from temporalio.client import Client, WorkflowExecutionStatus, WorkflowFailureError
-from temporalio.exceptions import ActivityError, CancelledError, TimeoutError
+from temporalio.exceptions import (
+    ActivityError,
+    ApplicationError,
+    CancelledError,
+    TimeoutError,
+)
 from temporalio.testing import WorkflowEnvironment
 
 from chalkcompute.workflows._definitions import define_task, define_workflow
@@ -109,6 +114,15 @@ async def _cancellable(marker: str, use_async: bool) -> None:
 
 
 cancellable = define_workflow(_cancellable)
+
+
+async def _needs_a_day(day: str) -> str:
+    if day == "never":
+        raise ValueError("no such day")
+    return day
+
+
+needs_a_day = define_workflow(_needs_a_day)
 
 
 @pytest.fixture(scope="module")
@@ -254,3 +268,48 @@ def test_a_cancel_reaches_the_running_task(temporal, tmp_path, use_async) -> Non
     assert runner.run(run()) == WorkflowExecutionStatus.CANCELED
     # The run closed only after the task had stopped.
     assert marker.read_text() == "stopped"
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "message"),
+    [
+        ({}, "missing a required argument: 'day'"),
+        ({"day": "monday", "region": "west"}, "unexpected keyword argument 'region'"),
+    ],
+)
+def test_input_that_does_not_match_the_parameters_fails_the_run(
+    temporal, kwargs, message
+) -> None:
+    runner, client = temporal
+    queue = _queue()
+
+    async def run() -> None:
+        async with create_worker(
+            client, task_queue=queue, workflows=[needs_a_day], tasks=[]
+        ):
+            handle = await _start(client, "_needs_a_day", queue, **kwargs)
+            await asyncio.wait_for(handle.result(), _RUN_TIMEOUT)
+
+    with pytest.raises(WorkflowFailureError) as failed:
+        runner.run(run())
+    cause = failed.value.cause
+    assert isinstance(cause, ApplicationError)
+    assert cause.type == "InvalidWorkflowInput"
+    assert message in str(cause)
+    assert "(day)" in str(cause)
+
+
+def test_an_exception_in_the_workflow_body_fails_the_run(temporal) -> None:
+    runner, client = temporal
+    queue = _queue()
+
+    async def run() -> None:
+        async with create_worker(
+            client, task_queue=queue, workflows=[needs_a_day], tasks=[]
+        ):
+            handle = await _start(client, "_needs_a_day", queue, day="never")
+            await asyncio.wait_for(handle.result(), _RUN_TIMEOUT)
+
+    with pytest.raises(WorkflowFailureError) as failed:
+        runner.run(run())
+    assert "no such day" in str(failed.value.cause)
