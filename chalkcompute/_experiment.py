@@ -149,6 +149,25 @@ class ExperimentResult:
         )
 
 
+@dataclass(frozen=True)
+class ExperimentRowRerun:
+    """A run over only the rows one of an experiment's runs failed.
+
+    Its scores cover those rows alone, so they do not compare with the
+    baseline or final run's.
+    """
+
+    run_id: str
+    source_run_id: str
+    """The run the rows were selected from."""
+    errored: bool
+    """Whether rows that raised an error were selected."""
+    scores_below: tuple[tuple[str | None, float], ...]
+    """Each ``(scorer id, threshold)`` selected below; ``None`` reads every scorer."""
+    created_by: str | None = None
+    created_at: datetime | None = None
+
+
 @dataclass
 class Experiment:
     """A training of one model on one evaluation, and its before/after result."""
@@ -166,6 +185,8 @@ class Experiment:
     final_run_id: str | None = None
     """The evaluation run of the trained model on the same dataset."""
     steps: tuple[ExperimentStep, ...] = ()
+    row_reruns: tuple[ExperimentRowRerun, ...] = ()
+    """Runs over the rows one of this experiment's runs failed, oldest first."""
     result: ExperimentResult = field(default_factory=lambda: ExperimentResult(()))
     error_message: str | None = None
     retry_count: int = 0
@@ -390,6 +411,33 @@ class Experiment:
         """Cancel this experiment and its in-flight training run."""
         return self._require_client().cancel(self.id)
 
+    def rerun_failed_rows(
+        self,
+        *,
+        errored: bool = True,
+        scores_below: float | Mapping[str, float] | None = None,
+        run: EvaluationRun | str | None = None,
+    ) -> EvaluationRun:
+        """Run the evaluation again on only the rows one of this experiment's runs failed.
+
+        ``errored`` selects rows where the task or a scorer raised.
+        ``scores_below`` selects rows scored under a threshold: a number reads
+        every scorer, a mapping reads each named scorer id against its own
+        threshold. A row is selected when any condition holds.
+
+        ``run`` is the run to select rows from: the final run by default, or
+        the baseline run or an earlier rerun. The new run calls the task and
+        every scorer again on those rows, with the model the selected run
+        called. Its scores cover those rows alone, so they do not compare with
+        the baseline or final run's.
+
+        The experiment must be finished. :meth:`refresh` lists the new run in
+        ``row_reruns``.
+        """
+        return self._require_client().rerun_failed_rows(
+            self.id, errored=errored, scores_below=scores_below, run=run
+        )
+
     def retry(
         self,
         *,
@@ -603,6 +651,40 @@ class ExperimentClient:
             raise ExperimentError("CancelExperiment returned no experiment")
         return _experiment_from_proto(response.experiment, self)
 
+    @_instrumented("chalkcompute.experiment.rerun_failed_rows")
+    def rerun_failed_rows(
+        self,
+        experiment_id: str,
+        *,
+        errored: bool = True,
+        scores_below: float | Mapping[str, float] | None = None,
+        run: EvaluationRun | str | None = None,
+    ) -> EvaluationRun:
+        """Run the evaluation again on only the rows one of an experiment's runs failed.
+
+        See :meth:`Experiment.rerun_failed_rows`.
+        """
+        experiment_id = _required(experiment_id, name="experiment_id")
+        rows = experiment_pb.ExperimentRowSelection(
+            errored=errored, scores_below=_scores_below(scores_below)
+        )
+        if not rows.errored and not rows.scores_below:
+            raise ValueError("select rows with errored=True, scores_below, or both")
+        run_id = run.id if isinstance(run, EvaluationRun) else run
+        stub = self._connect.stub(experiment_connect.ExperimentServiceClientSync)
+        response = self._call(
+            stub.rerun_experiment_rows,
+            experiment_pb.RerunExperimentRowsRequest(
+                experiment_id=experiment_id,
+                evaluation_run_id=_optional(run_id, name="run"),
+                rows=rows,
+            ),
+            not_found_subject=f"Experiment not found: {experiment_id}",
+        )
+        if not response.evaluation_run_id:
+            raise ExperimentError("RerunExperimentRows returned no evaluation run")
+        return self.evaluations.get_run(response.evaluation_run_id)
+
     @_instrumented("chalkcompute.experiment.retry")
     def retry(
         self,
@@ -802,6 +884,36 @@ def _optional(value: str | None, *, name: str) -> str | None:
     return None if value is None else _required(value, name=name)
 
 
+def _scores_below(
+    scores_below: float | Mapping[str, float] | None,
+) -> list[experiment_pb.ExperimentScoreBelow]:
+    if scores_below is None:
+        return []
+    if not isinstance(scores_below, Mapping):
+        return [
+            experiment_pb.ExperimentScoreBelow(
+                threshold=_threshold(scores_below, name="scores_below")
+            )
+        ]
+    if not scores_below:
+        raise ValueError("scores_below must name at least one scorer")
+    return [
+        experiment_pb.ExperimentScoreBelow(
+            scorer_id=_required(scorer_id, name="scores_below scorer id"),
+            threshold=_threshold(threshold, name=f"scores_below[{scorer_id!r}]"),
+        )
+        for scorer_id, threshold in scores_below.items()
+    ]
+
+
+def _threshold(value: Any, *, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TypeError(f"{name} must be a number")
+    if not math.isfinite(value):
+        raise ValueError(f"{name} must be finite")
+    return float(value)
+
+
 def _reward_weights(weights: Mapping[str, float]) -> dict[str, float]:
     if not weights:
         raise ValueError("reward_weights must weight at least one scorer")
@@ -853,6 +965,7 @@ def _experiment_from_proto(
         model_version_id=raw.model_version_id or None,
         final_run_id=raw.final_run_id or None,
         steps=tuple(_step_from_proto(step) for step in raw.iterations),
+        row_reruns=tuple(_row_rerun_from_proto(rerun) for rerun in raw.row_reruns),
         result=ExperimentResult(
             tuple(
                 ExperimentScorerResult(
@@ -872,6 +985,28 @@ def _experiment_from_proto(
             None if raw.completed_at is None else raw.completed_at.to_datetime()
         ),
         _client=client,
+    )
+
+
+def _row_rerun_from_proto(raw: experiment_pb.ExperimentRowRerun) -> ExperimentRowRerun:
+    rows = raw.rows
+    return ExperimentRowRerun(
+        run_id=raw.evaluation_run_id,
+        source_run_id=raw.source_evaluation_run_id,
+        errored=False if rows is None else rows.errored,
+        scores_below=(
+            ()
+            if rows is None
+            else tuple(
+                (
+                    below.scorer_id if below.has_field("scorer_id") else None,
+                    below.threshold,
+                )
+                for below in rows.scores_below
+            )
+        ),
+        created_by=raw.created_by or None,
+        created_at=None if raw.created_at is None else raw.created_at.to_datetime(),
     )
 
 

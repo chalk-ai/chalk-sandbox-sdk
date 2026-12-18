@@ -1099,6 +1099,25 @@ The environment needs the `experiments_enabled` feature flag. Without it the
 server runs a post-training, which trains and registers a model but has no
 baseline or final run, and `wait()` raises for one.
 
+Once an experiment has finished, rerun only the rows one of its runs failed,
+to check a prompt or task change without waiting on rows that already pass:
+
+```python
+rerun = experiment.rerun_failed_rows().wait()             # rows that errored in the final run
+rerun = experiment.rerun_failed_rows(scores_below=0.5)    # or that any scorer scored under 0.5
+rerun = experiment.rerun_failed_rows(
+    errored=False,
+    scores_below={"correctness": 0.8},                    # one scorer id against its threshold
+    run=experiment.baseline_run,                          # rows from the baseline run instead
+)
+experiment.refresh().row_reruns                           # every rerun, oldest first
+```
+
+A rerun calls the task and every scorer again on the selected rows, with the
+model the selected run called. Its scores cover those rows alone, so they
+cannot show a regression on rows that passed and do not compare with the
+baseline or final run's.
+
 To train your own way, pass a training function as `train=`. The experiment
 runs it as its one training run, with the image, resources and data the
 function declares, between the pinned baseline and the final run. How the
