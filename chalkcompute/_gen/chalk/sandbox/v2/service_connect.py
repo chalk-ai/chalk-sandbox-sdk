@@ -11,10 +11,10 @@ from typing import TYPE_CHECKING
 from connectrpc.client import ConnectClientSync
 from connectrpc.method import IdempotencyLevel, MethodInfo
 
-from .service_pb import CreateSandboxRequest, CreateSandboxResponse, GetSandboxCredentialRefreshStatusRequest, GetSandboxCredentialRefreshStatusResponse, GetSandboxRequest, GetSandboxResponse, ListSandboxResourcesRequest, ListSandboxResourcesResponse, ListSandboxesRequest, ListSandboxesResponse, RecordSandboxResourceRequest, RecordSandboxResourceResponse, RefreshSandboxCredentialsRequest, RefreshSandboxCredentialsResponse, ResumeSandboxRequest, ResumeSandboxResponse, SuspendSandboxRequest, SuspendSandboxResponse, TerminateSandboxRequest, TerminateSandboxResponse
+from .service_pb import CreateSandboxRequest, CreateSandboxResponse, GetSandboxCredentialRefreshStatusRequest, GetSandboxCredentialRefreshStatusResponse, GetSandboxRequest, GetSandboxResponse, ListSandboxResourcesRequest, ListSandboxResourcesResponse, ListSandboxesRequest, ListSandboxesResponse, RecordSandboxResourceRequest, RecordSandboxResourceResponse, RefreshSandboxCredentialsRequest, RefreshSandboxCredentialsResponse, ResumeSandboxRequest, ResumeSandboxResponse, SuspendSandboxRequest, SuspendSandboxResponse, TerminateSandboxRequest, TerminateSandboxResponse, WatchSandboxReadinessRequest, WatchSandboxReadinessResponse
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Iterable, Iterator, Mapping
 
     from connectrpc.codec import Codec
     from connectrpc.compression import Compression
@@ -60,6 +60,30 @@ class SandboxServiceClientSync(ConnectClientSync):
             headers=headers,
             timeout_ms=timeout_ms,
         )
+    def watch_sandbox_readiness(
+        self,
+        request: WatchSandboxReadinessRequest,
+        *,
+        headers: Headers | Mapping[str, str] | None = None,
+        timeout_ms: int | None = None,
+    ) -> Iterator[WatchSandboxReadinessResponse]:
+        """
+        Streams each requested sandbox once, when it leaves PENDING, and ends after
+        the last one. RUNNING is the ready outcome; any other status means readiness
+        resolved without the sandbox reaching RUNNING.
+        """
+        return self.execute_server_stream(
+            request=request,
+            method=MethodInfo(
+                name="WatchSandboxReadiness",
+                service_name="chalk.sandbox.v2.SandboxService",
+                input=WatchSandboxReadinessRequest,
+                output=WatchSandboxReadinessResponse,
+                idempotency_level=IdempotencyLevel.UNKNOWN,
+            ),
+            headers=headers,
+            timeout_ms=timeout_ms,
+        )
     def list_sandboxes(
         self,
         request: ListSandboxesRequest,
@@ -86,6 +110,9 @@ class SandboxServiceClientSync(ConnectClientSync):
         headers: Headers | Mapping[str, str] | None = None,
         timeout_ms: int | None = None,
     ) -> SuspendSandboxResponse:
+        """
+        Use StartSandboxSnapshot with leave_running = false and poll GetSandboxSnapshot.
+        """
         return self.execute_unary(
             request=request,
             method=MethodInfo(
