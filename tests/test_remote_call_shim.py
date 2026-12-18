@@ -979,3 +979,106 @@ def test_collection_client_and_handler_roundtrip(attached, value):
     shim = _load_shim(_generate_handler_shim("echo", output_field=outputs.columns[0]))
     chunks = process_batches(fn._serialize_call_args(value), shim["handler"], None, {})
     assert fn._decode_result_chunks(chunks) == [value]
+
+
+class TestBatchedShimWholeBatchHandlers:
+    """`text: list[str]` over a string column is one call per coalesced batch."""
+
+    def test_list_args_get_every_row_of_every_caller_in_one_call(self):
+        calls: list[list[float]] = []
+
+        def double(x: list[float]) -> list[float]:
+            calls.append(list(x))
+            return [v * 2 for v in x]
+
+        _install_user_module(double=double)
+        ns = _load_shim(_generate_handler_shim("double", batched=True))
+        events = [{"x": pa.array([1.0, 2.0])}, {"x": pa.array([3.0])}]
+        assert ns["handler"](events, [{}, {}]) == [[2.0, 4.0], [6.0]]
+        assert calls == [[1.0, 2.0, 3.0]]
+
+    def test_nested_list_args_over_list_column(self):
+        calls = []
+
+        def norm(v: list[list[float]]) -> list[float]:
+            calls.append(len(v))
+            return [sum(row) for row in v]
+
+        _install_user_module(norm=norm)
+        ns = _load_shim(_generate_handler_shim("norm", batched=True))
+        events = [{"v": pa.array([[1.0, 2.0], [3.0, 4.0]])}, {"v": pa.array([[5.0, 6.0]])}]
+        assert ns["handler"](events, [{}, {}]) == [[3.0, 7.0], [11.0]]
+        assert calls == [3]
+
+    def test_per_row_list_param_over_list_column_is_unchanged(self):
+        calls = []
+
+        def total(v: list[float]) -> float:
+            calls.append(v)
+            return sum(v)
+
+        _install_user_module(total=total)
+        ns = _load_shim(_generate_handler_shim("total", batched=True))
+        events = [{"v": pa.array([[1.0, 2.0], [3.0]])}]
+        assert ns["handler"](events, [{}]) == [[3.0, 3.0]]
+        assert calls == [[1.0, 2.0], [3.0]] or sorted(calls) == [[1.0, 2.0], [3.0]]
+
+    def test_async_whole_batch_handler_runs_once(self):
+        calls = []
+
+        async def double(x: list[float]) -> list[float]:
+            calls.append(len(x))
+            return [v * 2 for v in x]
+
+        _install_user_module(double=double)
+        ns = _load_shim(_generate_handler_shim("double", batched=True))
+        events = [{"x": pa.array([1.0])}, {"x": pa.array([2.0, 3.0])}]
+        assert ns["handler"](events, [{}, {}]) == [[2.0], [4.0, 6.0]]
+        assert calls == [3]
+
+    def test_wrong_result_length_raises(self):
+        def short(x: list[float]) -> list[float]:
+            return x[:-1]
+
+        _install_user_module(short=short)
+        ns = _load_shim(_generate_handler_shim("short", batched=True))
+        with pytest.raises(ValueError, match="one item per input row"):
+            ns["handler"]([{"x": pa.array([1.0, 2.0])}], [{}])
+
+    def test_mixed_batch_and_per_row_args_raise(self):
+        def mixed(x: list[float], k: float) -> list[float]:
+            return x
+
+        _install_user_module(mixed=mixed)
+        ns = _load_shim(_generate_handler_shim("mixed", batched=True))
+        with pytest.raises(ValueError, match="either every argument"):
+            ns["handler"]([{"x": pa.array([1.0]), "k": pa.array([1.0])}], [{}])
+
+    def test_zero_rows_skips_the_call(self):
+        calls = []
+
+        def double(x: list[float]) -> list[float]:
+            calls.append(x)
+            return x
+
+        _install_user_module(double=double)
+        ns = _load_shim(_generate_handler_shim("double", batched=True))
+        out = ns["handler"]([{"x": pa.array([], pa.float64())}], [{"input_num_rows": 0}])
+        assert out == [[]] and calls == []
+
+    def test_null_and_empty_columns_stay_per_row(self):
+        seen = []
+
+        def opt(x: list[float] | None) -> int:
+            seen.append(x)
+            return -1 if x is None else len(x)
+
+        def nested(m: list[list[int]]) -> int:
+            return len(m)
+
+        _install_user_module(opt=opt, nested=nested)
+        ns = _load_shim(_generate_handler_shim("opt", batched=True))
+        assert ns["handler"]([{"x": pa.array([None])}], [{}]) == [[-1]]
+        assert seen == [None]
+        ns = _load_shim(_generate_handler_shim("nested", batched=True))
+        assert ns["handler"]([{"m": pa.array([[]])}], [{}]) == [[0]]

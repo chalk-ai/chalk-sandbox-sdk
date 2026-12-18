@@ -675,6 +675,10 @@ def _generate_handler_shim(
     ``events: list[dict[str, pa.Array]]`` / ``contexts: list[dict]`` to
     ``handler(events, contexts)``. The shim returns a list-of-lists —
     one inner list per caller. Generators are not supported in this mode.
+    A function whose arguments are annotated as lists of the column type
+    (``text: list[str]`` over a string column) is called once with every row of
+    every coalesced caller and returns one item per row; any other signature is
+    called once per row.
 
     Parameters
     ----------
@@ -741,6 +745,57 @@ def _generate_handler_shim(
                 if name != "return"
             }}
             _output_encoder = _chalk_encoder(_output_type, dtype=_output_dtype)
+            # Whole-batch handlers (``text: list[str]`` over a string column) are called
+            # once per coalesced call with every row of every caller, not once per row.
+            _batch_decoders = {{
+                name: _chalk_column_decoder(_chalk_list_item(annotation))
+                for name, annotation in _input_types.items()
+                if name != "return" and _chalk_list_item(annotation) is not None
+            }}
+            _batch_item_type = _chalk_list_item(_output_type)
+
+
+            def _batch_encoder_for_item():
+                # Built on first whole-batch call, so a per-row function that happens to
+                # return a list never pays for (or trips over) a codec it does not use.
+                if _batch_item_type is None:
+                    return None
+                return _chalk_encoder(_batch_item_type)
+
+
+            def _run_batch(events, contexts):
+                counts = [
+                    _chalk_row_count(event, contexts[ci] if ci < len(contexts) else None)
+                    for ci, event in enumerate(events)
+                ]
+                total = sum(counts)
+                if total == 0:
+                    return [[] for _ in events]
+                kwargs = {{}}
+                for event in events:
+                    for name, column in event.items():
+                        if name not in _RESERVED_COLUMNS:
+                            kwargs.setdefault(name, []).extend(_batch_decoders[name](column))
+                # One call for the whole batch: its scope is the first caller's context.
+                # Row metadata is per row and has no single value here.
+                token = _scope(contexts[0] if contexts else None, None)
+                try:
+                    if _is_coroutine:
+                        import asyncio
+                        result = asyncio.run({func_name}(**kwargs))
+                    else:
+                        result = {func_name}(**kwargs)
+                finally:
+                    _unscope(token)
+                values = _chalk_batch_values(result, total)
+                _batch_encoder = _batch_encoder_for_item()
+                if _batch_encoder is not None:
+                    values = [_batch_encoder(value) for value in values]
+                out, start = [], 0
+                for count in counts:
+                    out.append(_chalk_batch_rows(values[start:start + count]))
+                    start += count
+                return out
 
 
             def _flatten_events(events, contexts):
@@ -815,6 +870,8 @@ def _generate_handler_shim(
 
             def handler(events, contexts):
                 contexts = contexts or []
+                if events and _chalk_is_batch_event(events[0], _input_types, _RESERVED_COLUMNS):
+                    return _run_batch(events, contexts)
                 work, rows_by_caller = _flatten_events(events, contexts)
                 if _is_coroutine:
                     import asyncio
@@ -4598,7 +4655,10 @@ def function(
     max_buffer_duration
         Maximum time in milliseconds to buffer incoming items before invoking
         the handler. Defaults to 1000 ms when batching is enabled. When
-        batching is enabled, handler args are lists.
+        batching is enabled, declare arguments as lists of the column type
+        (``text: list[str]``) to receive every row of the coalesced batch in one
+        call and return one item per row; arguments declared as the per-row type
+        (``text: str``) are called once per row.
     max_batching_size
         Maximum number of items to accumulate before invoking the handler.
         Defaults to 10 when batching is enabled.
