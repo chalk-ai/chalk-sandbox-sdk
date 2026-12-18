@@ -146,6 +146,13 @@ class RetryInterceptor:
             and ctx.method.name == "SuspendSandbox"
         ):
             return call_next(request, ctx)
+        # A lost acknowledgment leaves the export outcome unknown. A retry
+        # can export the same span IDs again, and trace readers may see duplicates.
+        if (
+            ctx.method.service_name == "chalk.evaluation.v1.EvaluationService"
+            and ctx.method.name == "InsertTrajectoryTrace"
+        ):
+            return call_next(request, ctx)
         delay = RPC_RETRY_INITIAL_BACKOFF_SECONDS
         last_error: ConnectError | None = None
         for attempt in range(1, RPC_RETRY_MAX_ATTEMPTS + 1):
