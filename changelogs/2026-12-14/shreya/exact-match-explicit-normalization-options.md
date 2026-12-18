@@ -1,1 +1,2 @@
 - Pass exact-match scorer normalization options explicitly so its helper calls avoid unsupported dictionary keyword expansion during static compilation.
+- Use lowercase comparison in case-insensitive exact-match scoring. Unicode pairs that only match after case folding, such as `Straße` and `STRASSE`, now score 0.

@@ -1001,18 +1001,17 @@ def _text(value: Any) -> str:
     return "" if value is None else str(value)
 
 
-def _normalized(
-    value: Any,
-    *,
-    case_insensitive: bool = False,
-    strip: bool = True,
-    normalize_whitespace: bool = False,
-) -> str:
+def _normalize_spacing(value: Any, *, strip: bool, normalize_whitespace: bool) -> str:
     text = _text(value)
     if normalize_whitespace:
         text = " ".join(text.split())
     elif strip:
         text = text.strip()
+    return text
+
+
+def _normalized(value: Any, *, case_insensitive: bool) -> str:
+    text = _normalize_spacing(value, strip=True, normalize_whitespace=False)
     return text.casefold() if case_insensitive else text
 
 
@@ -1030,24 +1029,24 @@ def exact_match(
 
     ``inputs`` names the candidate column and then the column it is compared
     against. ``strip`` trims each side, ``normalize_whitespace`` collapses runs
-    of whitespace instead, and ``case_insensitive`` folds case. The metadata
-    records whether the two matched.
+    of whitespace instead, and ``case_insensitive`` lowercases both inputs.
+    The metadata records whether the two matched.
     """
     _assert_deployable("cc.scorers.exact_match")
     candidate, reference = _validate_pair(inputs, "exact_match")
 
     def compare(**columns: Any) -> EvaluationScorerResult:
-        matched = _normalized(
+        left = _normalize_spacing(
             columns[candidate],
-            case_insensitive=case_insensitive,
-            strip=strip,
-            normalize_whitespace=normalize_whitespace,
-        ) == _normalized(
-            columns[reference],
-            case_insensitive=case_insensitive,
             strip=strip,
             normalize_whitespace=normalize_whitespace,
         )
+        right = _normalize_spacing(
+            columns[reference],
+            strip=strip,
+            normalize_whitespace=normalize_whitespace,
+        )
+        matched = left.lower() == right.lower() if case_insensitive else left == right
         return EvaluationScorerResult(
             score=1.0 if matched else 0.0, metadata={"matched": matched}
         )
