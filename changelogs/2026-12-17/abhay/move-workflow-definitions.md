@@ -1,0 +1,2 @@
+- `@cc.workflow` and `@cc.task` no longer need chalkpy: defining a workflow, and awaiting it to run it locally, use chalkcompute alone
+- a workflow run started with input that doesn't match the workflow's parameters, or whose body raises, now fails with the reason instead of staying open forever

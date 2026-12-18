@@ -449,6 +449,7 @@ dev = [
     { name = "pytest" },
     { name = "python-dotenv" },
     { name = "rapidfuzz" },
+    { name = "temporalio" },
 ]
 serving = [
     { name = "aiohttp" },
@@ -460,6 +461,9 @@ serving = [
 ]
 sql = [
     { name = "pyarrow" },
+]
+temporal-worker = [
+    { name = "temporalio" },
 ]
 weights = [
     { name = "huggingface-hub" },
@@ -498,6 +502,8 @@ requires-dist = [
     { name = "rapidfuzz", marker = "extra == 'dev'", specifier = ">=3.0.0" },
     { name = "safetensors", marker = "extra == 'serving'", specifier = ">=0.5" },
     { name = "safetensors", marker = "extra == 'weights'", specifier = ">=0.5" },
+    { name = "temporalio", marker = "extra == 'dev'", specifier = ">=1.7,<2" },
+    { name = "temporalio", marker = "extra == 'temporal-worker'", specifier = ">=1.7,<2" },
     { name = "torch", marker = "extra == 'serving'", specifier = ">=2.7" },
     { name = "torch", marker = "extra == 'weights'", specifier = ">=2.5" },
     { name = "xxhash", marker = "extra == 'serving'", specifier = ">=3.5" },
@@ -505,7 +511,7 @@ requires-dist = [
     { name = "zstandard", marker = "extra == 'serving'", specifier = ">=0.23" },
     { name = "zstandard", marker = "extra == 'weights'", specifier = ">=0.23" },
 ]
-provides-extras = ["serving", "weights", "sql", "workflows", "dev"]
+provides-extras = ["serving", "weights", "sql", "workflows", "temporal-worker", "dev"]
 
 [[package]]
 name = "chalkdf"
