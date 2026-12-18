@@ -66,6 +66,7 @@ from chalkcompute._containerspec import (
     NetworkPolicy,
     ExecutionBackend,
     validate_replica_and_utilization,
+    authentication_to_proto,
 )
 from chalkcompute._env import normalize_env
 from chalkcompute._deployment_proto import function_config, scaling_spec
@@ -793,7 +794,7 @@ class RemoteClass:
         volumes: list[tuple[str | Volume, str] | Volume | VolumeMount] | None = None,
         tags: dict[str, str] | None = None,
         chalk_identity: bool | ChalkIdentity = False,
-        authenticated: bool = False,
+        authenticated: bool | None = None,
         readiness_probe: _ReadinessProbe | None = None,
         min_replicas: int = 1,
         max_replicas: int = 1,
@@ -1325,7 +1326,7 @@ class RemoteClass:
                         if self._readiness_probe is not None
                         else None
                     ),
-                    authentication="AUTHENTICATED" if self._authenticated else None,
+                    authentication=authentication_to_proto(self._authenticated),
                     tags=self._tags,
                     chalk_identity=self._chalk_identity,
                 ).to_proto()
@@ -1698,7 +1699,7 @@ def cls(
     volumes: list[tuple[str | Volume, str] | Volume | VolumeMount] | None = None,
     tags: dict[str, str] | None = None,
     chalk_identity: bool | ChalkIdentity = False,
-    authenticated: bool = False,
+    authenticated: bool | None = None,
     readiness_probe: _ReadinessProbe | None = None,
     min_replicas: int = 1,
     max_replicas: int = 1,
@@ -1739,7 +1740,7 @@ def cls(
     volumes: list[tuple[str | Volume, str] | Volume | VolumeMount] | None = None,
     tags: dict[str, str] | None = None,
     chalk_identity: bool | ChalkIdentity = False,
-    authenticated: bool = False,
+    authenticated: bool | None = None,
     readiness_probe: _ReadinessProbe | None = None,
     min_replicas: int = 1,
     max_replicas: int = 1,
@@ -1781,7 +1782,7 @@ def cls(
     volumes: list[tuple[str | Volume, str] | Volume | VolumeMount] | None = None,
     tags: dict[str, str] | None = None,
     chalk_identity: bool | ChalkIdentity = False,
-    authenticated: bool = False,
+    authenticated: bool | None = None,
     readiness_probe: _ReadinessProbe | None = None,
     min_replicas: int = 1,
     max_replicas: int = 1,

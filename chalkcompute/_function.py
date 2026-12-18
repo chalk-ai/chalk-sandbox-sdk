@@ -99,6 +99,7 @@ from chalkcompute._containerspec import (
     NetworkPolicy,
     ExecutionBackend,
     validate_replica_and_utilization,
+    authentication_to_proto,
 )
 from chalkcompute._env import normalize_env
 from chalkcompute._deployment_proto import function_config, scaling_spec
@@ -2373,7 +2374,7 @@ class RemoteFunction:
         tags: dict[str, str] | None = None,
         enable_snapshots: bool = False,
         chalk_identity: bool | ChalkIdentity = False,
-        authenticated: bool = False,
+        authenticated: bool | None = None,
         readiness_probe: _ReadinessProbe | None = None,
         min_replicas: int | None = None,
         max_replicas: int | None = None,
@@ -3161,7 +3162,7 @@ class RemoteFunction:
                     if self._readiness_probe is not None
                     else None
                 ),
-                authentication="AUTHENTICATED" if self._authenticated else None,
+                authentication=authentication_to_proto(self._authenticated),
                 tags=tags,
                 chalk_identity=self._chalk_identity,
             ).to_proto()
@@ -4367,7 +4368,7 @@ def function(
     tags: dict[str, str] | None = None,
     enable_snapshots: bool = False,
     chalk_identity: bool | ChalkIdentity = False,
-    authenticated: bool = False,
+    authenticated: bool | None = None,
     readiness_probe: _ReadinessProbe | None = None,
     min_replicas: int | None = None,
     max_replicas: int | None = None,
@@ -4410,7 +4411,7 @@ def function(
     tags: dict[str, str] | None = None,
     enable_snapshots: bool = False,
     chalk_identity: bool | ChalkIdentity = False,
-    authenticated: bool = False,
+    authenticated: bool | None = None,
     readiness_probe: _ReadinessProbe | None = None,
     min_replicas: int | None = None,
     max_replicas: int | None = None,
@@ -4454,7 +4455,7 @@ def function(
     tags: dict[str, str] | None = None,
     enable_snapshots: bool = False,
     chalk_identity: bool | ChalkIdentity = False,
-    authenticated: bool = False,
+    authenticated: bool | None = None,
     readiness_probe: _ReadinessProbe | None = None,
     min_replicas: int | None = None,
     max_replicas: int | None = None,
