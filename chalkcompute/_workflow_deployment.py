@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import email
+import importlib.metadata
 import inspect
 import os
 import posixpath
 import re
+import shlex
 import sys
 import time
 import uuid
 import warnings
+import zipfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from decimal import ROUND_CEILING, Decimal
@@ -36,10 +40,17 @@ from chalkcompute._gen.chalk.externalfunctioncatalog.v1 import service_pb as fun
 from chalkcompute._gen.chalk.scalinggroup.v1 import service_pb as sg_pb
 from chalkcompute._gen.chalk.workflowcatalog.v1 import service_connect, service_pb
 from chalkcompute._image import Image
+from chalkcompute._local_dev import _LOCAL_WHEEL_ENV_VAR
 from chalkcompute._quota_error import QuotaExceededError, _translate_quota_error
 from chalkcompute._remote_workflow import _is_transient
 from chalkcompute._volume import VolumeClient
 from chalkcompute._workflow import WorkflowError
+from chalkcompute.workflows._manifest import (
+    MANIFEST_PATH,
+    RUNTIME_DIR,
+    Manifest,
+    write_manifest,
+)
 
 if TYPE_CHECKING:
     from datetime import timedelta
@@ -215,11 +226,12 @@ def _check_task_imports(
 
 def _workflow_source(
     fn: Callable[..., Any], name: str, occupied: Sequence[str]
-) -> Image:
+) -> tuple[Image, Manifest]:
     """Collect the files the workflow's module needs, as functions do.
 
     A workflow in a package ships its whole top-level package, so imports of
-    sibling modules work. A loose script ships as a single file.
+    sibling modules work. A loose script ships as a single file. The manifest
+    says what the worker imports, and from where.
     """
     module_name = _deploy_module_name(fn)
     package_dir = _package_dir(fn)
@@ -237,16 +249,100 @@ def _workflow_source(
     # Only a holder for the files: each group sends its own image.
     files = Image("scratch")
     if package_dir is not None:
-        return files.add_local_dir(
+        files = files.add_local_dir(
             package_dir,
             posixpath.join(root, package),
             exclude=["**/__pycache__/**", "**/*.pyc"],
         )
+        return files, Manifest(module=module_name, path=root)
     _check_direct_run_from_package(fn, name, kind="Workflow")
-    return files.add_local_file(
+    files = files.add_local_file(
         os.path.abspath(source_file),
         posixpath.join(root, os.path.basename(source_file)),
     )
+    stem, extension = os.path.splitext(os.path.basename(source_file))
+    if extension != ".py" or not stem.isidentifier() or stem in sys.stdlib_module_names:
+        # Workers import the script by its name, which must be a module name
+        # that the standard library doesn't already use.
+        raise WorkflowError(
+            f"Workflow {name!r} is in {source_file}, which workers can't import by "
+            + "name. Rename it to a .py file whose name uses letters, digits and "
+            + "underscores, doesn't start with a digit, and isn't the name of a "
+            + "standard library module."
+        )
+    return files, Manifest(module=stem, path=root)
+
+
+def _sdk_version() -> str:
+    return importlib.metadata.version("chalkcompute")
+
+
+def _wheel_requirements(wheel: str) -> list[str]:
+    """What the wheel and its ``temporal_worker`` extra depend on, from its metadata."""
+    with zipfile.ZipFile(wheel) as archive:
+        name = next(
+            (n for n in archive.namelist() if n.endswith(".dist-info/METADATA")), None
+        )
+        if name is None:
+            raise WorkflowError(f"{wheel} has no METADATA, so it isn't a wheel")
+        metadata = email.message_from_bytes(archive.read(name))
+    requirements = []
+    for requirement in metadata.get_all("Requires-Dist") or []:
+        spec, _, marker = requirement.partition(";")
+        if "extra" not in marker:
+            requirements.append(requirement.strip())
+        # Metadata spells extras normalized (PEP 685): "temporal-worker".
+        elif re.search(r"""extra\s*==\s*['"]temporal[-_.]worker['"]""", marker):
+            requirements.append(spec.strip())
+    return requirements
+
+
+# A Python startup hook (a .pth file runs its `import` lines when the interpreter
+# starts) that puts a mounted dev wheel ahead of any installed chalkcompute. The
+# wheel is mounted only when the container starts, after the image is built, so
+# it can't be pip-installed. Unpacked, its compiled module can be imported. The
+# first process unpacks it, under a name of its own and renamed into place, so a
+# process starting later never rewrites files a running one has loaded.
+_DEV_WHEEL_HOOK = f"""\
+import glob, os, sys, tempfile, zipfile
+
+wheels = sorted(glob.glob({RUNTIME_DIR + "/*.whl"!r}))
+if wheels:
+    name = os.path.basename(wheels[-1])[: -len(".whl")]
+    target = os.path.join(tempfile.gettempdir(), "chalkcompute-sdk-" + name)
+    if not os.path.isdir(target):
+        unpacked = tempfile.mkdtemp()
+        zipfile.ZipFile(wheels[-1]).extractall(unpacked)
+        try:
+            os.rename(unpacked, target)
+        except OSError:
+            pass  # Another process unpacked it first.
+    sys.path.insert(0, target)
+"""
+_INSTALL_DEV_WHEEL_HOOK = "python -c " + shlex.quote(
+    "import pathlib, sysconfig; "
+    + "site = pathlib.Path(sysconfig.get_paths()['purelib']); "
+    + f"(site / '_chalkcompute_dev_wheel.py').write_text({_DEV_WHEEL_HOOK!r}); "
+    + "(site / '_chalkcompute_dev_wheel.pth').write_text('import _chalkcompute_dev_wheel\\n')"
+)
+
+
+def _with_runtime(image: Image, wheel: str | None) -> Image:
+    """``image`` with the workflow runtime added: this client's chalkcompute
+    release, or with ``CHALK_FUNCTION_LOCAL_SDK_WHEEL`` set, that wheel's code."""
+    if wheel is not None:
+        return image.pip_install(_wheel_requirements(wheel)).run_commands(
+            _INSTALL_DEV_WHEEL_HOOK
+        )
+    version = _sdk_version()
+    if version == "0.0.0":
+        raise WorkflowError(
+            "This chalkcompute is a dev build (version 0.0.0), which isn't on PyPI, "
+            + "so workers can't install it. Build a Linux wheel for the image's "
+            + f"Python and set {_LOCAL_WHEEL_ENV_VAR} to its path, or install a "
+            + "released chalkcompute."
+        )
+    return image.pip_install([f"chalkcompute[temporal_worker]=={version}"])
 
 
 def prepare_workflow_deployment(
@@ -263,22 +359,26 @@ def prepare_workflow_deployment(
         [task for task, _ in tasks],
         [spec.image for spec in specs if spec.image is not None],
     )
+    wheel = os.environ.get(_LOCAL_WHEEL_ENV_VAR) or None
     prepared_by_digest: dict[str, PreparedFiles] = {}
-    # Tasks usually share Image objects; hash each one's local files once.
-    image_sources: dict[int, list[function_pb.FunctionSourceMount]] = {}
+    # Tasks usually share Image objects; add the runtime and hash each one's
+    # local files once.
+    image_sources: dict[int, tuple[Image, list[function_pb.FunctionSourceMount]]] = {}
 
     def desired_group(
         kind: service_pb.WorkflowGroupKind, spec: Resources
     ) -> service_pb.DesiredWorkflowGroup:
-        image = spec.image
-        assert image is not None
-        if id(image) not in image_sources:
-            image_sources[id(image)], prepared = _source_trees(image)
+        assert spec.image is not None
+        if id(spec.image) not in image_sources:
+            # The runtime adds no local files, so sources come from the original.
+            mounts, prepared = _source_trees(spec.image)
             prepared_by_digest.update(prepared)
+            image_sources[id(spec.image)] = (_with_runtime(spec.image, wheel), mounts)
+        image, mounts = image_sources[id(spec.image)]
         return service_pb.DesiredWorkflowGroup(
             kind=kind,
             image=image.to_proto(),
-            sources=image_sources[id(image)],
+            sources=mounts,
             spec=sg_pb.ScalingGroupSpec(
                 container_spec=ContainerSpec(
                     image="", cpu=spec.cpu, memory=spec.memory, gpu=spec.gpu
@@ -320,9 +420,14 @@ def prepare_workflow_deployment(
         for group in groups
         for mount in group.sources
     ]
-    sources, prepared = _source_trees(
-        _workflow_source(definition.fn, definition.name, occupied)
-    )
+    files, manifest = _workflow_source(definition.fn, definition.name, occupied)
+    # Every group mounts the workflow's sources, so every worker finds these.
+    files = files.add_local_file(write_manifest(manifest), MANIFEST_PATH)
+    if wheel is not None:
+        files = files.add_local_file(
+            wheel, posixpath.join(RUNTIME_DIR, os.path.basename(wheel))
+        )
+    sources, prepared = _source_trees(files)
     prepared_by_digest.update(prepared)
     return WorkflowDeployment(
         request=service_pb.GetOrCreateWorkflowRequest(
