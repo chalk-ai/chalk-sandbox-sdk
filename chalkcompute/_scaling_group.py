@@ -1324,11 +1324,8 @@ class ScalingGroup:
     def _apply_response(self, data: sg_pb.ScalingGroupResponse) -> ScalingGroupInfo:
         # Use the effective mode for HTTP calls without changing future deploy requests.
         spec = data.spec.container_spec if data.spec is not None else None
-        self._authenticated = (
-            spec.authentication == "AUTHENTICATED"
-            if spec is not None and spec.has_field("authentication")
-            else bool(self._requested_authentication)
-        )
+        if spec is not None:
+            self._authenticated = spec.authentication.lower() == "authenticated"
         self._scaling_group_info = _parse_scaling_group_response(data)
         return self._scaling_group_info
 

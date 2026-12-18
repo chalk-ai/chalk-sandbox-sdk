@@ -110,7 +110,7 @@ def test_deploy_uses_server_auth_without_overriding_redeploy(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client = ScalingGroupClient(
-        authentication="AUTHENTICATED", web_url="https://example.com"
+        authentication="authenticated", web_url="https://example.com"
     )
     sg = ScalingGroup(image="nginx:alpine", name="auth-test", min_replicas=0)
     sg._client = cast(Any, client)
@@ -130,17 +130,20 @@ def test_deploy_uses_server_auth_without_overriding_redeploy(
     assert http.execute.call_args.kwargs["headers"] is None
 
 
-def test_refresh_picks_up_disabled_auth(monkeypatch: pytest.MonkeyPatch) -> None:
-    client = ScalingGroupClient(
-        authentication="AUTHENTICATED", web_url="https://example.com"
+def test_refresh_stops_sending_token_when_auth_is_omitted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = ScalingGroupClient(web_url="https://example.com")
+    sg = ScalingGroup(
+        image="nginx:alpine", name="auth-test", authenticated=True, min_replicas=0
     )
-    monkeypatch.setattr(
-        scaling_group_mod, "ConnectClient", lambda chalk_client=None: client
-    )
+    sg._client = cast(Any, client)
     http = MagicMock()
     monkeypatch.setattr(scaling_group_mod, "SYNC_HTTP_CLIENT", http)
-    sg = ScalingGroup.from_name("existing-group")
-    client.authentication = "UNAUTHENTICATED"
+
+    sg.deploy()
+    # An older client disabled auth by omitting it from the container spec.
     sg.refresh()
     sg.call()
     assert http.execute.call_args.kwargs["headers"] is None
+    assert client.ensure_auth_calls == 0
