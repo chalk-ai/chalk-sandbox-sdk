@@ -9,6 +9,7 @@ builds, without any HTTP client or network.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -127,12 +128,22 @@ class ScalingGroupClient(StubbedConnectClient):
         **_: Any,
     ) -> Any:
         self.requests.append(request)
-        if method.name == "create_scaling_group":
-            assert isinstance(request, sg_pb.CreateScalingGroupRequest)
+        if method.name in ("create_scaling_group", "update_scaling_group"):
+            assert isinstance(
+                request,
+                (sg_pb.CreateScalingGroupRequest, sg_pb.UpdateScalingGroupRequest),
+            )
             assert request.spec is not None and request.spec.container_spec is not None
             spec = request.spec
             name = spec.container_spec.name
-            response_type = sg_pb.CreateScalingGroupResponse
+            response_type = (
+                sg_pb.CreateScalingGroupResponse
+                if method.name == "create_scaling_group"
+                else sg_pb.UpdateScalingGroupResponse
+            )
+            if self.authentication is not None:
+                spec = deepcopy(spec)
+                spec.container_spec.authentication = self.authentication
         elif method.name == "get_scaling_group":
             assert isinstance(request, sg_pb.GetScalingGroupRequest)
             name = request.name or "existing-group"
