@@ -742,8 +742,8 @@ def _schedule_of(server) -> pb.WorkflowScheduleConfig | None:
     return request.config.schedule
 
 
-def test_a_string_schedule_is_sent_with_the_workflows_name(server):
-    version = _define(schedule=" 0 6 * * * ").deploy()
+def test_a_schedule_is_sent_with_the_workflows_name(server):
+    version = _define(schedule=cc.Schedule(" 0 6 * * * ")).deploy()
 
     schedule = _schedule_of(server)
     assert schedule is not None
@@ -789,7 +789,8 @@ def test_the_deploy_reports_the_active_schedule(server):
             )
         )
     )
-    assert _define(schedule="0 6 * * *").deploy().schedule == "0 6 * * *"
+    deployed = _define(schedule=cc.Schedule("0 6 * * *")).deploy()
+    assert deployed.schedule == "0 6 * * *"
 
 
 def test_a_schedule_whose_inputs_cannot_start_the_workflow_fails_when_defined(server):
@@ -798,9 +799,9 @@ def test_a_schedule_whose_inputs_cannot_start_the_workflow_fails_when_defined(se
         async def needs_region(region: str, day: str = "") -> str:
             return region + day
 
-    # A string schedule has no inputs, so every parameter needs a default.
+    # Without inputs, every parameter needs a default.
     with pytest.raises(ValueError, match=r"missing a required argument: 'region'"):
-        define("0 6 * * *")
+        define(cc.Schedule("0 6 * * *"))
     with pytest.raises(ValueError, match=r"unexpected keyword argument 'dya'"):
         define(cc.Schedule("0 6 * * *", inputs={"region": "eu", "dya": "monday"}))
     with pytest.raises(ValueError, match=r"parameters \(region, day\)"):
@@ -822,8 +823,12 @@ def test_a_schedule_whose_inputs_cannot_start_the_workflow_fails_when_defined(se
         (lambda: cc.Schedule("6h", timeout="soon"), ValueError, "timeout must be"),
         (lambda: cc.Schedule("6h", inputs=["eu"]), TypeError, "inputs must be a dict"),
         (lambda: cc.Schedule("6h", inputs={"at": object()}), TypeError, "isn't a JSON"),
-        (lambda: _define(schedule=6), TypeError, "a string or a Schedule"),
-        (lambda: _define(schedule="  "), ValueError, "non-empty string"),
+        (lambda: _define(schedule=6), TypeError, "must be a Schedule, got int"),
+        (
+            lambda: _define(schedule="0 6 * * *"),
+            TypeError,
+            r"got str.*schedule=chalkcompute\.Schedule\('0 6 \* \* \*'\)",
+        ),
     ],
 )
 def test_schedules_are_checked(server, build, error, message):
@@ -833,7 +838,7 @@ def test_schedules_are_checked(server, build, error, message):
 
 def test_an_empty_schedule_fails_like_a_functions(server):
     with pytest.raises(ValueError) as workflow_error:
-        _define(schedule="")
+        cc.Schedule("")
     with pytest.raises(ValueError) as function_error:
 
         @cc.function(schedule="")

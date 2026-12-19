@@ -55,8 +55,7 @@ _WORKER_ENV_VAR = "CHALK_WORKFLOW_WORKER"
 class Schedule:
     """When a workflow runs by itself, and with what.
 
-    Pass it as ``@workflow(schedule=...)`` when the scheduled runs need inputs, a
-    timeout or an overlap policy. A plain string is enough otherwise.
+    Pass it as ``@workflow(schedule=...)``.
 
     Parameters
     ----------
@@ -108,9 +107,9 @@ class Schedule:
 
 
 def _resolve_schedule(
-    schedule: str | Schedule | None, fn: Callable[..., Any]
+    schedule: Schedule | None, fn: Callable[..., Any]
 ) -> Schedule | None:
-    """Normalize ``schedule`` and check that its inputs can start ``fn``.
+    """Check that ``schedule``'s inputs can start ``fn``.
 
     Checked when the workflow is defined, so a schedule that could never start a
     run fails at import and not at its first firing.
@@ -118,14 +117,14 @@ def _resolve_schedule(
     if schedule is None:
         return None
     name = getattr(fn, "__name__", "workflow")
-    if isinstance(schedule, str):
-        schedule = Schedule(
-            _normalize_schedule(schedule, owner=f"Workflow {name!r} schedule") or ""
+    if not isinstance(schedule, Schedule):
+        example = (
+            f"Schedule({schedule!r})" if isinstance(schedule, str) else "Schedule(...)"
         )
-    elif not isinstance(schedule, Schedule):
         raise TypeError(
-            f"Workflow {name!r} schedule must be a string or a Schedule, got "
-            + f"{type(schedule).__name__}"
+            f"Workflow {name!r} schedule must be a Schedule, got "
+            + f"{type(schedule).__name__}. The workflow was not defined. Pass "
+            + f"schedule=chalkcompute.{example}."
         )
     signature = inspect.signature(fn)
     try:
@@ -429,7 +428,7 @@ def workflow(
     cpu: str | int | float | None = None,
     memory: str | None = None,
     gpu: str | None = None,
-    schedule: str | Schedule | None = None,
+    schedule: Schedule | None = None,
 ) -> Callable[[Callable[P, Coroutine[Any, Any, R]]], Workflow[P, R]]: ...
 
 
@@ -441,7 +440,7 @@ def workflow(
     cpu: str | int | float | None = None,
     memory: str | None = None,
     gpu: str | None = None,
-    schedule: str | Schedule | None = None,
+    schedule: Schedule | None = None,
 ) -> Any:
     """Mark an async function as a durable workflow that calls ``@task`` functions.
 
@@ -457,10 +456,9 @@ def workflow(
     gpu
         GPU for the workflow's workers, such as ``"nvidia-l4"``.
     schedule
-        Run the workflow on a schedule: a five-field crontab, evaluated in UTC,
-        such as ``"0 6 * * *"``, or a duration such as ``"6h"``. Every parameter
-        then needs a default. Pass a :class:`Schedule` to give the scheduled runs
-        inputs, a timeout or an overlap policy.
+        Run the workflow on a schedule, as a :class:`Schedule`: when it fires,
+        and the inputs, timeout and overlap policy of the runs it starts. Its
+        inputs must cover every parameter that has no default.
 
         The schedule comes from the code: each deploy sets it, and deploying
         without ``schedule=`` removes it. A workflow has one schedule.
@@ -479,8 +477,8 @@ def workflow(
 
     Run it every day at 06:00 UTC:
 
-    >>> @cc.workflow(schedule="0 6 * * *")
-    ... async def daily(region: str = "us") -> int:
+    >>> @cc.workflow(schedule=cc.Schedule("0 6 * * *", inputs={"region": "us"}))
+    ... async def daily(region: str) -> int:
     ...     return len(await fetch(region))
     """
     resources = Resources.create(image=image, cpu=cpu, memory=memory, gpu=gpu)
