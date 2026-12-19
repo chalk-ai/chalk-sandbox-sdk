@@ -9,6 +9,10 @@ _LAZY_MAP: dict[str, tuple[str, str]] = {
     "WeightStream": ("chalkcompute._weights", "WeightStream"),
     "WeightPublisher": ("chalkcompute._weights", "WeightPublisher"),
     "WeightStreamError": ("chalkcompute._weights_format", "WeightStreamError"),
+    # _app.py
+    "App": ("chalkcompute._app", "App"),
+    "AppError": ("chalkcompute._app", "AppError"),
+    "AppInfo": ("chalkcompute._app", "AppInfo"),
     # _router.py
     "Router": ("chalkcompute._router", "Router"),
     "RouterClient": ("chalkcompute._router", "RouterClient"),
