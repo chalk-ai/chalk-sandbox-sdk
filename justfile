@@ -72,6 +72,13 @@ test-sandbox-snapshots-e2e:
 test-mcp-eval-python-e2e:
     uv run python -m pytest e2etests/test_mcp_eval_python.py -v -s --tb=short
 
+# Drive the dashboard's function editor on staging to deploy a function and time each stage.
+# Locally this signs in with `chalk dashboard` run in chalk_dir (a staging CLI login with
+# access to the environment); it needs CHALK_STAGING_SITE_PASSWORD and, for cleanup, the
+# CHALK_CLIENT_ID/CHALK_CLIENT_SECRET service token from `just env`.
+ui-function-editor-timeline chalk_dir="" *args="":
+    CHALK_UI_CLI_DIR="{{ chalk_dir }}" uv run --with playwright==1.57.0 python e2etests/ui/function_editor_timeline.py --login chalk-cli {{ args }}
+
 # Run ruff linter
 ruff:
     uv run --with ruff ruff check {{ ruff_paths }}
