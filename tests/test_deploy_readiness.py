@@ -22,6 +22,7 @@ from tests._fakes import FakeMethod, StubbedConnectClient
 
 class _RemoteFunctionReadinessClient(StubbedConnectClient):
     create_status = "Running"
+    allocated_id = "group-id"
 
     def __init__(self) -> None:
         self.methods: list[str] = []
@@ -64,8 +65,13 @@ class _RemoteFunctionReadinessClient(StubbedConnectClient):
                                 function_id="fn-1",
                                 function_name=request.function_name,
                                 version=1,
-                                scaling_group_name=request.spec.version_spec.spec.container_spec.name,
+                                scaling_group_name="assigned-group",
                             ),
+                        ),
+                        scaling_group=sg_pb.ScalingGroupResponse(
+                            id=self.allocated_id,
+                            status="Pending",
+                            web_url="https://initial.test",
                         ),
                     ),
                 )
@@ -73,7 +79,8 @@ class _RemoteFunctionReadinessClient(StubbedConnectClient):
         if method.name == "get_scaling_group":
             assert isinstance(request, sg_pb.GetScalingGroupRequest)
             sg = self.polls.pop(0)
-            sg.name = request.name
+            sg.name = "assigned-group"
+            sg.id = request.id
             sg.web_url = "http://127.0.0.1"
             return sg_pb.GetScalingGroupResponse(scaling_group=sg)
         raise AssertionError(f"unexpected method: {method.name}")
@@ -176,6 +183,8 @@ def test_remote_function_deploy_waits_for_ready_replicas(
     ]
     request = client.requests["ensure_external_function"]
     spec = request.spec.version_spec.spec.container_spec
+    assert spec.name == ""
+    assert client.requests["get_scaling_group"].id == "group-id"
     assert spec.has_field("network_policy") == (network_policy is not None)
     if network_policy is not None:
         assert spec.network_policy == container_pb.NetworkPolicy(
@@ -287,7 +296,7 @@ def test_remote_class_deploy_waits_for_ready_replicas(
     client = _RemoteClassReadinessClient()
     rc = RemoteClass(
         Adder,
-        name="cls-ready",
+        name="My__Class",
         compute_class=compute_class,
         network_policy=network_policy,
     )
@@ -306,12 +315,16 @@ def test_remote_class_deploy_waits_for_ready_replicas(
         "get_scaling_group",
     ]
     request = client.requests["ensure_external_function"]
+    assert request.function_name == "My__Class.add"
+    assert rc.add.version_info.scaling_group_id == "group-id"
     metadata = request.spec.version_spec.output_arrow_schema.metadata
     assert (
         metadata["chalk.function.description"]
         == "Return the input.\n\nPreserve its value."
     )
     spec = request.spec.version_spec.spec.container_spec
+    assert spec.name == ""
+    assert client.requests["get_scaling_group"].id == "group-id"
     assert spec.has_field("network_policy") == (network_policy is not None)
     if network_policy is not None:
         assert spec.network_policy == container_pb.NetworkPolicy(
@@ -612,3 +625,29 @@ def test_container_readiness_logs_transitions_instead_of_each_poll(
     output = capsys.readouterr().out
     assert output.count("› Pending") == 1
     assert output.count("› Running") == 1
+
+
+@pytest.mark.parametrize("name", [None, "add__2", "预测" * 70])
+def test_function_registration_preserves_name(monkeypatch, name):
+    def add__2(x: int) -> int:
+        return x
+
+    client = _RemoteFunctionReadinessClient()
+    client.allocated_id = ""
+    fn = RemoteFunction(add__2, name=name)
+    fn._client = client
+    monkeypatch.setattr(
+        RemoteFunction, "_build_deploy_image", lambda _: Image("image:test")
+    )
+    fn.deploy(poll_interval=0, ready_timeout=10)
+
+    request = client.requests["ensure_external_function"]
+    assert request.function_name == (name or "add__2")
+    assert request.spec.version_spec.spec.container_spec.name == ""
+    assert client.requests["get_scaling_group"].name == "assigned-group"
+    assert fn.web_url == "http://127.0.0.1"
+
+
+def test_standalone_names_still_require_dns_labels():
+    with pytest.raises(ValueError, match="DNS label"):
+        ScalingGroup(name="add__2", image=Image("image:test"))
