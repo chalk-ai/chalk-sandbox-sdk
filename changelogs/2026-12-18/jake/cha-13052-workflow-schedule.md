@@ -1,0 +1,3 @@
+- `@cc.workflow(schedule=...)` runs a workflow on a schedule: a crontab or duration string, or a new `cc.Schedule` for inputs, a timeout and an overlap policy. The schedule is part of the workflow's code, so deploying without it removes it.
+- A schedule whose inputs can't start the workflow fails when the workflow is defined.
+- `WorkflowVersionInfo.schedule` reports the crontab a deployed workflow fires on.

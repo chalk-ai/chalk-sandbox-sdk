@@ -17,9 +17,10 @@ import zipfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from decimal import ROUND_CEILING, Decimal
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from protobuf.wkt import Duration
+from protobuf.wkt.google.protobuf.struct_pb import Struct
 
 from chalkcompute._connect import ConnectClient, ConnectError
 from chalkcompute._containerspec import ContainerSpec
@@ -56,6 +57,7 @@ if TYPE_CHECKING:
     from datetime import timedelta
 
     from chalkcompute._native import PreparedFiles
+    from chalkcompute._workflow_definition import Schedule
     from chalkcompute.workflows._definitions import TaskDefinition, WorkflowDefinition
 
 _QUANTITY_RE = re.compile(r"(\d+(?:\.\d*)?|\.\d+)(m|[kMGTPE]|[KMGTPE]i)?")
@@ -345,10 +347,34 @@ def _with_runtime(image: Image, wheel: str | None) -> Image:
     return image.pip_install([f"chalkcompute[temporal_worker]=={version}"])
 
 
+_OVERLAP_POLICIES = {
+    "skip": service_pb.WorkflowScheduleOverlapPolicy.SKIP,
+    "allow": service_pb.WorkflowScheduleOverlapPolicy.ALLOW_ALL,
+}
+
+
+def _schedule_config(
+    workflow_name: str, schedule: Schedule | None
+) -> service_pb.WorkflowScheduleConfig | None:
+    if schedule is None:
+        return None
+    return service_pb.WorkflowScheduleConfig(
+        # A workflow has one schedule, so the workflow's name labels its firings.
+        name=workflow_name,
+        schedule=schedule.schedule,
+        inputs=Struct.from_python(dict(schedule.inputs)) if schedule.inputs else None,
+        # Schedule parses its timeout into a timedelta.
+        execution_timeout=_duration(cast("timedelta | None", schedule.timeout)),
+        overlap_policy=_OVERLAP_POLICIES[schedule.overlap],
+    )
+
+
 def prepare_workflow_deployment(
     definition: WorkflowDefinition[Any, Any],
     resources: Resources,
     tasks: Sequence[tuple[TaskDefinition[Any, Any], Resources]],
+    *,
+    schedule: Schedule | None = None,
 ) -> WorkflowDeployment:
     """Build the request that deploys ``definition`` with ``tasks``."""
     resources = resources.inherit(Resources(image=Image.debian_slim()))
@@ -433,7 +459,10 @@ def prepare_workflow_deployment(
         request=service_pb.GetOrCreateWorkflowRequest(
             request_id=str(uuid.uuid4()),
             workflow_name=definition.name,
-            config=service_pb.WorkflowConfig(description=definition.description),
+            config=service_pb.WorkflowConfig(
+                description=definition.description,
+                schedule=_schedule_config(definition.name, schedule),
+            ),
             tasks=[
                 service_pb.WorkflowTaskConfig(
                     name=task.name,

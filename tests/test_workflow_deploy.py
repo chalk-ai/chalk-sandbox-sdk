@@ -734,3 +734,110 @@ def test_deploy_at_exit(tmp_path, ending, env, calls, exit_code, stderr):
         assert completed.stderr == ""
     if "FAIL" in env:
         assert "bad spec" in completed.stderr
+
+
+def _schedule_of(server) -> pb.WorkflowScheduleConfig | None:
+    (request,) = server.ensures
+    assert request.config is not None
+    return request.config.schedule
+
+
+def test_a_string_schedule_is_sent_with_the_workflows_name(server):
+    version = _define(schedule=" 0 6 * * * ").deploy()
+
+    schedule = _schedule_of(server)
+    assert schedule is not None
+    assert schedule.name == "nightly"
+    assert schedule.schedule == "0 6 * * *"
+    assert schedule.inputs is None
+    assert schedule.execution_timeout is None
+    assert schedule.overlap_policy == pb.WorkflowScheduleOverlapPolicy.SKIP
+    # The fake server reports no active schedule.
+    assert version.schedule is None
+
+
+def test_a_schedule_object_sends_inputs_timeout_and_overlap(server):
+    _define(
+        schedule=cc.Schedule(
+            "6h", inputs={"day": "monday"}, timeout="2h", overlap="allow"
+        )
+    ).deploy()
+
+    schedule = _schedule_of(server)
+    assert schedule is not None
+    assert schedule.schedule == "6h"
+    assert schedule.inputs is not None
+    assert schedule.inputs.to_python() == {"day": "monday"}
+    assert schedule.execution_timeout is not None
+    assert schedule.execution_timeout.to_timedelta().total_seconds() == 7200
+    assert schedule.overlap_policy == pb.WorkflowScheduleOverlapPolicy.ALLOW_ALL
+
+
+def test_a_workflow_without_a_schedule_sends_none(server):
+    _define().deploy()
+    assert _schedule_of(server) is None
+
+
+def test_the_deploy_reports_the_active_schedule(server):
+    server.replies.append(
+        _complete(
+            workflow=pb.Workflow(
+                name="nightly",
+                active_schedule=pb.ActiveWorkflowSchedule(
+                    name="nightly", cron="0 6 * * *"
+                ),
+            )
+        )
+    )
+    assert _define(schedule="0 6 * * *").deploy().schedule == "0 6 * * *"
+
+
+def test_a_schedule_whose_inputs_cannot_start_the_workflow_fails_when_defined(server):
+    def define(schedule: Any) -> None:
+        @cc.workflow(schedule=schedule)
+        async def needs_region(region: str, day: str = "") -> str:
+            return region + day
+
+    # A string schedule has no inputs, so every parameter needs a default.
+    with pytest.raises(ValueError, match=r"missing a required argument: 'region'"):
+        define("0 6 * * *")
+    with pytest.raises(ValueError, match=r"unexpected keyword argument 'dya'"):
+        define(cc.Schedule("0 6 * * *", inputs={"region": "eu", "dya": "monday"}))
+    with pytest.raises(ValueError, match=r"parameters \(region, day\)"):
+        define(cc.Schedule("0 6 * * *", inputs={"day": "monday"}))
+    # Nothing was registered or queued to deploy.
+    assert "needs_region" not in WORKFLOW_REGISTRY
+    assert server.ensures == []
+
+    define(cc.Schedule("0 6 * * *", inputs={"region": "eu"}))
+    assert "needs_region" in WORKFLOW_REGISTRY
+
+
+@pytest.mark.parametrize(
+    ("build", "error", "message"),
+    [
+        (lambda: cc.Schedule(""), ValueError, "non-empty string"),
+        (lambda: cc.Schedule(6), TypeError, "must be a string"),
+        (lambda: cc.Schedule("6h", overlap="queue"), ValueError, "'skip' or 'allow'"),
+        (lambda: cc.Schedule("6h", timeout="soon"), ValueError, "timeout must be"),
+        (lambda: cc.Schedule("6h", inputs=["eu"]), TypeError, "inputs must be a dict"),
+        (lambda: cc.Schedule("6h", inputs={"at": object()}), TypeError, "isn't a JSON"),
+        (lambda: _define(schedule=6), TypeError, "a string or a Schedule"),
+        (lambda: _define(schedule="  "), ValueError, "non-empty string"),
+    ],
+)
+def test_schedules_are_checked(server, build, error, message):
+    with pytest.raises(error, match=message):
+        build()
+
+
+def test_an_empty_schedule_fails_like_a_functions(server):
+    with pytest.raises(ValueError) as workflow_error:
+        _define(schedule="")
+    with pytest.raises(ValueError) as function_error:
+
+        @cc.function(schedule="")
+        def scheduled() -> None: ...
+
+    assert "must be a non-empty string" in str(workflow_error.value)
+    assert "must be a non-empty string" in str(function_error.value)
