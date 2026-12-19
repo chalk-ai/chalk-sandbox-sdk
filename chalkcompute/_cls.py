@@ -72,8 +72,6 @@ from chalkcompute._env import normalize_env
 from chalkcompute._deployment_proto import function_config, scaling_spec
 from chalkcompute._function_deployment import (
     ensure_external_function,
-    function_group_name,
-    use_catalog_group_names,
     resolve_function_volumes,
     function_source_root,
 )
@@ -1287,18 +1285,13 @@ class RemoteClass:
             pythonpath = deploy_image._env.get("PYTHONPATH", "/app")
 
             # 3. Register each method as a function version
-            automatic = use_catalog_group_names(self._client)
-            pending: list[FunctionVersionInfo] = []
+            pending: list[RemoteFunction] = []
             for method_info in self._methods.values():
                 input_schema, output_schema = _build_method_schemas(method_info.func)
 
                 func_name = (
                     f"{self._explicit_name or self._class_name}.{method_info.name}"
                 )
-                sg_name = function_group_name(
-                    func_name, self._client._env_id, automatic=automatic
-                )
-
                 mkey = f"method:{func_name}"
                 progress_add(mkey, "method", f".{method_info.name}()", parent=ckey)
 
@@ -1309,7 +1302,6 @@ class RemoteClass:
                 ]
 
                 container_spec = ContainerSpec(
-                    name=sg_name,
                     image="",
                     entrypoint=_local_install_entrypoint(
                         handler_cmd, image=self._image, pythonpath=pythonpath
@@ -1433,13 +1425,15 @@ class RemoteClass:
                         require_ready_replicas=self._min_replicas > 0,
                     )
                 ):
-                    pending.append(version_info)
+                    pending.append(rf)
 
             # 5. Poll scaling groups until their backing pods can serve.
             if pending:
                 progress_update(ckey, detail="Waiting for readiness")
-            for version in pending:
-                self._poll_until_ready(
+            for method in pending:
+                version = method.version_info
+                assert version is not None
+                method._web_url = self._poll_until_ready(
                     sg_name=version.scaling_group_name,
                     group_id=version.scaling_group_id,
                     poll_interval=poll_interval,
@@ -1467,7 +1461,7 @@ class RemoteClass:
         poll_interval: float,
         timeout: float,
         require_ready_replicas: bool = True,
-    ) -> None:
+    ) -> str | None:
         deadline = time.monotonic() + timeout
         status = "unknown"
         status_log = _StatusLogger(
@@ -1481,21 +1475,6 @@ class RemoteClass:
             ready_replicas = sg.ready_replicas
             available_replicas = sg.available_replicas
 
-            # Update the web_url on the corresponding RemoteFunction
-            web_url = sg.web_url or None
-            for method_info in self._methods.values():
-                rf = method_info.remote_function
-                if (
-                    rf is not None
-                    and rf._version_info is not None
-                    and (
-                        rf._version_info.scaling_group_id == group_id
-                        if group_id
-                        else rf._version_info.scaling_group_name == sg_name
-                    )
-                ):
-                    rf._web_url = web_url
-
             status_log.update(
                 status,
                 ready=ready_replicas,
@@ -1505,7 +1484,7 @@ class RemoteClass:
             if _scaling_group_is_ready(
                 sg, require_ready_replicas=require_ready_replicas
             ):
-                return
+                return sg.web_url or None
             if status in ("Failed", "Error"):
                 raise ClassError(f"Scaling group {sg_name} entered {status} state")
             time.sleep(poll_interval)

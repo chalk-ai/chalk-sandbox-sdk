@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import re
 from collections.abc import Mapping, Sequence
 
@@ -25,20 +24,6 @@ def validate_registered_name(name: str) -> None:
         raise ValueError(
             f"Invalid registered name {name!r}. Use a Python identifier or a hyphenated alias."
         )
-
-
-def distinct_function_label(name: str, environment_id: str | None) -> str:
-    """Build a deterministic alternate for servers that require a group name."""
-    suffix = hashlib.sha256(name.encode()).hexdigest()[:8]
-    budget = 63 - (len(environment_id) + 1 if environment_id else 0)
-    limit = budget - len(suffix) - 1
-    if limit < 1:
-        raise ValueError("Environment ID is too long for a function hostname")
-    try:
-        prefix = sanitize_dns_label(name, limit)
-    except ValueError:
-        prefix = "fn"[:limit]
-    return f"{prefix}-{suffix}"
 
 
 def validate_dns_label(name: str, environment_id: str | None = None) -> None:

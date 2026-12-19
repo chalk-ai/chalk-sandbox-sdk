@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import posixpath
 import time
 import uuid
@@ -24,11 +23,6 @@ from chalkcompute._gen.chalk.externalfunctioncatalog.v1 import (
     service_pb,
 )
 from chalkcompute._image import Image
-from chalkcompute._naming import (
-    distinct_function_label,
-    sanitize_dns_label,
-    validate_dns_label,
-)
 from chalkcompute._quota_error import QuotaExceededError, _translate_quota_error
 from chalkcompute._volume import (
     VolumeClient,
@@ -222,52 +216,6 @@ def _wait_for_pending_build(
         # can resolve the finished image or submit a replacement build.
 
 
-def use_catalog_group_names(client: ConnectClient) -> bool:
-    """Opt in only authenticated environments verified by the operator."""
-    supported = os.environ.get("CHALK_FUNCTION_GROUP_ALLOCATION_ENVIRONMENTS", "")
-    if not supported:
-        return False
-    client._ensure_auth()
-    return bool(client._env_id) and client._env_id in {
-        env.strip() for env in supported.split(",")
-    }
-
-
-def function_group_name(
-    name: str, environment_id: str | None, *, automatic: bool
-) -> str | None:
-    if automatic:
-        return None
-    try:
-        label = sanitize_dns_label(name)
-    except ValueError:
-        return distinct_function_label(name, environment_id)
-    if len(label) < 3:
-        return distinct_function_label(name, environment_id)
-    validate_dns_label(label, environment_id)
-    return label
-
-
-def _resolve_group_conflict(
-    client: ConnectClient, function_name: str, proposed: str
-) -> str | None:
-    stub = client.stub(service_connect.ExternalFunctionCatalogServiceClientSync)
-    try:
-        response = client.call(
-            stub.get_external_function,
-            service_pb.GetExternalFunctionRequest(function_name=function_name),
-        )
-    except ConnectRpcError as exc:
-        if exc.code not in (Code.NOT_FOUND, Code.FAILED_PRECONDITION):
-            raise
-        return distinct_function_label(function_name, client._env_id)
-    parent = response.external_function
-    if parent is None or parent.current_version is None:
-        return None
-    stored = parent.current_version.scaling_group_name
-    return stored if stored and stored != proposed else None
-
-
 def ensure_external_function(
     client: ConnectClient,
     *,
@@ -298,10 +246,6 @@ def ensure_external_function(
         spec=spec,
         force_new_version=force_new_version,
     )
-    container = (
-        version_spec.spec.container_spec if version_spec.spec is not None else None
-    )
-    can_retry_name = container is not None and bool(container.name)
     while time.monotonic() < deadline:
         try:
             with _translate_quota_error(QuotaExceededError):
@@ -313,33 +257,6 @@ def ensure_external_function(
                     timeout=max(0.1, deadline - time.monotonic()),
                 )
         except ConnectRpcError as exc:
-            if (
-                can_retry_name
-                and container is not None
-                and exc.code == Code.FAILED_PRECONDITION
-                and (
-                    "is already bound to external function" in str(exc)
-                    or "is standalone and cannot be adopted" in str(exc)
-                    or "is bound to scaling group" in str(exc)
-                )
-            ):
-                can_retry_name = False
-                alternate = _resolve_group_conflict(
-                    client, function_name, container.name
-                )
-                if alternate and alternate != container.name:
-                    # A new explicit group changes legacy request identity.
-                    spec = service_pb.DesiredFunctionSpec.from_binary(spec.to_binary())
-                    assert (
-                        spec.version_spec
-                        and spec.version_spec.spec
-                        and spec.version_spec.spec.container_spec
-                    )
-                    spec.version_spec.spec.container_spec.name = alternate
-                    request.spec = spec
-                    request.request_id = str(uuid.uuid4())
-                    request.supplied_inputs = None
-                    continue
             if exc.code not in (Code.UNAVAILABLE, Code.DEADLINE_EXCEEDED):
                 raise
             time.sleep(poll_interval)

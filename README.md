@@ -794,16 +794,9 @@ does not rename the existing deployment. Explicit names accept Python identifier
 and hyphenated aliases. Names such as `add__2`, `add_2`, `Add_2`, and `add-2`
 are distinct. Each class method registers as `ClassName.method`.
 
-On servers with catalog allocation, the function keeps its exact name and the
-server chooses a routable scaling group. Redeployments keep their existing
-group and URL. Use `function.version_info.scaling_group_id` and `function.web_url`
+The catalog assigns the backing scaling group and preserves its name and URL
+on redeploy. Use `function.version_info.scaling_group_id` and `function.web_url`
 after deployment. Standalone scaling groups still require DNS labels.
-
-For a staged rollout, set `CHALK_FUNCTION_GROUP_ALLOCATION_ENVIRONMENTS` to a
-comma-separated list of environment IDs only after verifying that their API
-servers support empty container names on Ensure. Other environments use legacy
-group names and hostname limits. Remove the IDs to disable the opt-in. The SDK
-never changes modes in response to a deployment error.
 
 ## Evaluations
 

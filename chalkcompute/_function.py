@@ -105,8 +105,6 @@ from chalkcompute._env import normalize_env
 from chalkcompute._deployment_proto import function_config, scaling_spec
 from chalkcompute._function_deployment import (
     ensure_external_function,
-    function_group_name,
-    use_catalog_group_names,
     resolve_function_volumes,
     function_source_root,
 )
@@ -2100,6 +2098,7 @@ def _apply_function_version(
     efv: catalog_pb.ExternalFunctionVersion,
     *,
     is_current: bool,
+    scaling_group: sg_pb.ScalingGroupResponse | None = None,
 ) -> None:
     if efv.config is not None:
         function._retries = (
@@ -2109,6 +2108,10 @@ def _apply_function_version(
         )
     function._function_id = efv.function_id or None
     function._version_info = _parse_function_version(efv, is_current=is_current)
+    if scaling_group is not None:
+        function._version_info.scaling_group_id = scaling_group.id or None
+    function._web_url = None if scaling_group is None else scaling_group.web_url or None
+    function._port = 6666
     # A locally defined handle keeps its Python name, signature (including
     # defaults), and Arrow serializers. Catalog names need not be valid Python
     # identifiers, and replacing the callable name changes the next deploy's
@@ -2152,12 +2155,9 @@ def _apply_external_function(
         function,
         external_function.current_version,
         is_current=True,
+        scaling_group=scaling_group,
     )
     function._function_id = external_function.id
-    if scaling_group is not None and function._version_info is not None:
-        function._version_info.scaling_group_id = scaling_group.id or None
-    function._web_url = None if scaling_group is None else scaling_group.web_url or None
-    function._port = 6666
 
 
 def _get_external_function(
@@ -2675,12 +2675,9 @@ class RemoteFunction:
         efv = response.external_function_version
         if efv is None:
             raise FunctionError("GetExternalFunctionVersion returned no version")
-        _apply_function_version(f, efv, is_current=False)
-        if response.scaling_group is not None:
-            assert f._version_info is not None
-            f._version_info.scaling_group_id = response.scaling_group.id or None
-            f._web_url = response.scaling_group.web_url or None
-            f._port = 6666
+        _apply_function_version(
+            f, efv, is_current=False, scaling_group=response.scaling_group
+        )
         return f
 
     @classmethod
@@ -3126,10 +3123,6 @@ class RemoteFunction:
         progress_add(fkey, "function", f'Function "{self._func_name}"')
 
         try:
-            automatic = use_catalog_group_names(self._client)
-            sg_name = function_group_name(
-                registered_name, self._client._env_id, automatic=automatic
-            )
             # 1. Build deploy image
             deploy_image = self._build_deploy_image()
 
@@ -3157,7 +3150,6 @@ class RemoteFunction:
 
             pythonpath = deploy_image._env.get("PYTHONPATH", "/app")
             container_spec = ContainerSpec(
-                name=sg_name,
                 image="",
                 entrypoint=_local_install_entrypoint(
                     handler_cmd, image=self._image, pythonpath=pythonpath

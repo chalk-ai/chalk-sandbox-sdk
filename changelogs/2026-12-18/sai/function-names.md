@@ -1,2 +1,2 @@
-- Preserve exact function and class names for both explicit and inferred registrations.
-- Opt verified environments into catalog allocation with `CHALK_FUNCTION_GROUP_ALLOCATION_ENVIRONMENTS` and use returned scaling group IDs for readiness and diagnostics.
+- Preserve exact function and class names and let the catalog assign each backing scaling group.
+- Use the returned scaling group ID for readiness and diagnostics.

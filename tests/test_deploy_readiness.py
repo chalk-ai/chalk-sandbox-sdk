@@ -22,7 +22,7 @@ from tests._fakes import FakeMethod, StubbedConnectClient
 
 class _RemoteFunctionReadinessClient(StubbedConnectClient):
     create_status = "Running"
-    allocated_id = ""
+    allocated_id = "group-id"
 
     def __init__(self) -> None:
         self.methods: list[str] = []
@@ -65,9 +65,7 @@ class _RemoteFunctionReadinessClient(StubbedConnectClient):
                                 function_id="fn-1",
                                 function_name=request.function_name,
                                 version=1,
-                                scaling_group_name=request.spec.version_spec.spec.container_spec.name
-                                or "allocated-12345678",
-                                scaling_group_revision_id="revision-1",
+                                scaling_group_name="assigned-group",
                             ),
                         ),
                         scaling_group=sg_pb.ScalingGroupResponse(
@@ -81,7 +79,7 @@ class _RemoteFunctionReadinessClient(StubbedConnectClient):
         if method.name == "get_scaling_group":
             assert isinstance(request, sg_pb.GetScalingGroupRequest)
             sg = self.polls.pop(0)
-            sg.name = request.name or "allocated-12345678"
+            sg.name = "assigned-group"
             sg.id = request.id
             sg.web_url = "http://127.0.0.1"
             return sg_pb.GetScalingGroupResponse(scaling_group=sg)
@@ -185,6 +183,8 @@ def test_remote_function_deploy_waits_for_ready_replicas(
     ]
     request = client.requests["ensure_external_function"]
     spec = request.spec.version_spec.spec.container_spec
+    assert spec.name == ""
+    assert client.requests["get_scaling_group"].id == "group-id"
     assert spec.has_field("network_policy") == (network_policy is not None)
     if network_policy is not None:
         assert spec.network_policy == container_pb.NetworkPolicy(
@@ -296,7 +296,7 @@ def test_remote_class_deploy_waits_for_ready_replicas(
     client = _RemoteClassReadinessClient()
     rc = RemoteClass(
         Adder,
-        name="cls-ready",
+        name="My__Class",
         compute_class=compute_class,
         network_policy=network_policy,
     )
@@ -315,12 +315,16 @@ def test_remote_class_deploy_waits_for_ready_replicas(
         "get_scaling_group",
     ]
     request = client.requests["ensure_external_function"]
+    assert request.function_name == "My__Class.add"
+    assert rc.add.version_info.scaling_group_id == "group-id"
     metadata = request.spec.version_spec.output_arrow_schema.metadata
     assert (
         metadata["chalk.function.description"]
         == "Return the input.\n\nPreserve its value."
     )
     spec = request.spec.version_spec.spec.container_spec
+    assert spec.name == ""
+    assert client.requests["get_scaling_group"].id == "group-id"
     assert spec.has_field("network_policy") == (network_policy is not None)
     if network_policy is not None:
         assert spec.network_policy == container_pb.NetworkPolicy(
@@ -623,78 +627,25 @@ def test_container_readiness_logs_transitions_instead_of_each_poll(
     assert output.count("› Running") == 1
 
 
-@pytest.mark.parametrize("alias", [None, "add__2", "Add_2", "add-2", "预测", "x" * 150])
-@pytest.mark.parametrize("group_id", ["group-123", ""])
-def test_automatic_function_binding(monkeypatch, alias, group_id):
+@pytest.mark.parametrize("name", [None, "add__2", "预测" * 70])
+def test_function_registration_preserves_name(monkeypatch, name):
     def add__2(x: int) -> int:
         return x
 
     client = _RemoteFunctionReadinessClient()
-    client._env_id = "test-env"
-    client.allocated_id = group_id
-    monkeypatch.setenv(
-        "CHALK_FUNCTION_GROUP_ALLOCATION_ENVIRONMENTS", "other, test-env"
-    )
-    monkeypatch.setattr(
-        RemoteFunction, "_build_deploy_image", lambda _: Image("image:test")
-    )
-    fn = RemoteFunction(add__2, name=alias)
+    client.allocated_id = ""
+    fn = RemoteFunction(add__2, name=name)
     fn._client = client
-    fn.deploy(poll_interval=0, ready_timeout=10)
-    req = client.requests["ensure_external_function"]
-    assert req.function_name == (alias or "add__2")
-    assert req.spec.version_spec.spec.container_spec.name == ""
-    assert fn.version_info.function_name == req.function_name
-    assert fn.version_info.scaling_group_id == (group_id or None)
-    assert fn.web_url == "http://127.0.0.1"
-    poll = client.requests["get_scaling_group"]
-    assert poll.id == group_id
-    assert poll.name == ("" if group_id else "allocated-12345678")
-
-
-def test_automatic_method_binding(monkeypatch):
-    class HTTPServer:
-        @method
-        def predict_v2(self, x: int) -> int:
-            return x
-
-    client = _RemoteClassReadinessClient()
-    client._env_id = "test-env"
-    client.allocated_id = "group-456"
-    monkeypatch.setenv("CHALK_FUNCTION_GROUP_ALLOCATION_ENVIRONMENTS", "test-env")
-    monkeypatch.setattr(
-        RemoteClass, "_build_deploy_image", lambda _: (Image("image:test"), [])
-    )
-    name = "HTTPServer__" + "v" * 90
-    cls = RemoteClass(HTTPServer, name=name)
-    cls._client = client
-    cls.deploy(poll_interval=0, ready_timeout=10)
-    req = client.requests["ensure_external_function"]
-    assert req.function_name == name + ".predict_v2"
-    assert req.spec.version_spec.spec.container_spec.name == ""
-    assert client.requests["get_scaling_group"].id == "group-456"
-    assert cls.predict_v2.version_info.scaling_group_id == "group-456"
-    assert cls.predict_v2.web_url == "http://127.0.0.1"
-
-
-def test_legacy_group_name_preserves_registered_spelling(monkeypatch):
-    def add__2(x: int) -> int:
-        return x
-
-    monkeypatch.setenv("CHALK_FUNCTION_GROUP_ALLOCATION_ENVIRONMENTS", "another-env")
     monkeypatch.setattr(
         RemoteFunction, "_build_deploy_image", lambda _: Image("image:test")
     )
-    for name in (None, "add__2"):
-        client = _RemoteFunctionReadinessClient()
-        client._env_id = "test-env"
-        fn = RemoteFunction(add__2, name=name)
-        fn._client = client
-        fn.deploy(poll_interval=0, ready_timeout=10)
-        req = client.requests["ensure_external_function"]
-        assert req.function_name == "add__2"
-        assert req.spec.version_spec.spec.container_spec.name == "add-2"
-        assert client.requests["get_scaling_group"].name == "add-2"
+    fn.deploy(poll_interval=0, ready_timeout=10)
+
+    request = client.requests["ensure_external_function"]
+    assert request.function_name == (name or "add__2")
+    assert request.spec.version_spec.spec.container_spec.name == ""
+    assert client.requests["get_scaling_group"].name == "assigned-group"
+    assert fn.web_url == "http://127.0.0.1"
 
 
 def test_standalone_names_still_require_dns_labels():
