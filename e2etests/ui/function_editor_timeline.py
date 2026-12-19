@@ -239,9 +239,15 @@ def _login_buildkite_oidc(context: BrowserContext, base_url: str, email: str) ->
         headers={"Authorization": f"Bearer {token}"},
     )
     if not issued.ok:
+        if '"protection"' in issued.text():
+            raise RuntimeError(
+                f"Vercel's password wall rejected login issuance (HTTP {issued.status}); "
+                "check CHALK_STAGING_SITE_PASSWORD."
+            )
         raise RuntimeError(
             f"Playwright login issuance failed with HTTP {issued.status}. The frontend must "
-            "allowlist this pipeline, branch, and step key (frontend/utils/playwright-auth.ts)."
+            "allowlist this pipeline, branch, step key, and user "
+            "(chalk-private frontend/utils/playwright-auth.ts)."
         )
     code = issued.json().get("code")
     if not isinstance(code, str) or not code:
