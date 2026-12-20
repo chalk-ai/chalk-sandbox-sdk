@@ -736,35 +736,44 @@ def test_deploy_at_exit(tmp_path, ending, env, calls, exit_code, stderr):
         assert "bad spec" in completed.stderr
 
 
-def _schedule_of(server) -> pb.WorkflowScheduleConfig | None:
+def _schedules_of(server) -> list[pb.WorkflowScheduleConfig]:
     (request,) = server.ensures
     assert request.config is not None
-    return request.config.schedule
+    return list(request.config.schedules)
 
 
-def test_a_schedule_is_sent_with_the_workflows_name(server):
-    version = _define(schedule=cc.Schedule(" 0 6 * * * ")).deploy()
+def _define_scheduled(**options: Any) -> Any:
+    """A workflow without parameters, so a schedule needs no inputs."""
 
-    schedule = _schedule_of(server)
-    assert schedule is not None
-    assert schedule.name == "nightly"
+    @cc.workflow(**options)
+    async def nightly() -> None: ...
+
+    return nightly
+
+
+def test_a_string_schedule_is_sent_as_the_default_schedule(server):
+    version = _define_scheduled(schedule=" 0 6 * * * ").deploy()
+
+    (schedule,) = _schedules_of(server)
+    assert schedule.name == "default"
     assert schedule.schedule == "0 6 * * *"
     assert schedule.inputs is None
     assert schedule.execution_timeout is None
-    assert schedule.overlap_policy == pb.WorkflowScheduleOverlapPolicy.SKIP
-    # The fake server reports no active schedule.
-    assert version.schedule is None
+    # Unset, so the server applies its default, SKIP.
+    assert schedule.overlap_policy == pb.WorkflowScheduleOverlapPolicy.UNSPECIFIED
+    # The fake server reports no active schedules.
+    assert version.schedules == {}
 
 
 def test_a_schedule_object_sends_inputs_timeout_and_overlap(server):
     _define(
         schedule=cc.Schedule(
-            "6h", inputs={"day": "monday"}, timeout="2h", overlap="allow"
+            "6h", inputs={"day": "monday"}, timeout="2h", overlap="allow_all"
         )
     ).deploy()
 
-    schedule = _schedule_of(server)
-    assert schedule is not None
+    (schedule,) = _schedules_of(server)
+    assert schedule.name == "default"
     assert schedule.schedule == "6h"
     assert schedule.inputs is not None
     assert schedule.inputs.to_python() == {"day": "monday"}
@@ -773,24 +782,48 @@ def test_a_schedule_object_sends_inputs_timeout_and_overlap(server):
     assert schedule.overlap_policy == pb.WorkflowScheduleOverlapPolicy.ALLOW_ALL
 
 
-def test_a_workflow_without_a_schedule_sends_none(server):
+def test_several_named_schedules_are_sent(server):
+    _define(
+        schedules=[
+            cc.Schedule("3h", name="incremental", inputs={"day": "today"}),
+            cc.Schedule(
+                "0 0 * * *", name="full", inputs={"day": "all"}, overlap="skip"
+            ),
+        ]
+    ).deploy()
+
+    incremental, full = _schedules_of(server)
+    assert (incremental.name, incremental.schedule) == ("incremental", "3h")
+    assert incremental.inputs is not None
+    assert incremental.inputs.to_python() == {"day": "today"}
+    assert (full.name, full.schedule) == ("full", "0 0 * * *")
+    assert full.overlap_policy == pb.WorkflowScheduleOverlapPolicy.SKIP
+
+
+def test_a_workflow_without_schedules_sends_none(server):
     _define().deploy()
-    assert _schedule_of(server) is None
+    assert _schedules_of(server) == []
 
 
-def test_the_deploy_reports_the_active_schedule(server):
+def test_the_deploy_reports_the_active_schedules(server):
     server.replies.append(
         _complete(
             workflow=pb.Workflow(
                 name="nightly",
-                active_schedule=pb.ActiveWorkflowSchedule(
-                    name="nightly", cron="0 6 * * *"
-                ),
+                active_schedules=[
+                    pb.ActiveWorkflowSchedule(name="incremental", cron="0 */3 * * *"),
+                    pb.ActiveWorkflowSchedule(name="full", cron="0 0 * * *"),
+                ],
             )
         )
     )
-    deployed = _define(schedule=cc.Schedule("0 6 * * *")).deploy()
-    assert deployed.schedule == "0 6 * * *"
+    deployed = _define_scheduled(
+        schedules=[
+            cc.Schedule("3h", name="incremental"),
+            cc.Schedule("0 0 * * *", name="full"),
+        ]
+    ).deploy()
+    assert deployed.schedules == {"incremental": "0 */3 * * *", "full": "0 0 * * *"}
 
 
 def test_a_schedule_whose_inputs_cannot_start_the_workflow_fails_when_defined(server):
@@ -799,13 +832,10 @@ def test_a_schedule_whose_inputs_cannot_start_the_workflow_fails_when_defined(se
         async def needs_region(region: str, day: str = "") -> str:
             return region + day
 
-    # Without inputs, every parameter needs a default.
     with pytest.raises(ValueError, match=r"missing a required argument: 'region'"):
-        define(cc.Schedule("0 6 * * *"))
+        define(cc.Schedule("0 6 * * *", inputs={"day": "monday"}))
     with pytest.raises(ValueError, match=r"unexpected keyword argument 'dya'"):
         define(cc.Schedule("0 6 * * *", inputs={"region": "eu", "dya": "monday"}))
-    with pytest.raises(ValueError, match=r"parameters \(region, day\)"):
-        define(cc.Schedule("0 6 * * *", inputs={"day": "monday"}))
     # Nothing was registered or queued to deploy.
     assert "needs_region" not in WORKFLOW_REGISTRY
     assert server.ensures == []
@@ -814,20 +844,71 @@ def test_a_schedule_whose_inputs_cannot_start_the_workflow_fails_when_defined(se
     assert "needs_region" in WORKFLOW_REGISTRY
 
 
+def test_a_schedule_without_inputs_needs_a_workflow_without_parameters(server):
+    # Even a parameter with a default: a schedule without inputs runs a workflow
+    # that takes none, as a scheduled function does.
+    with pytest.raises(
+        ValueError,
+        match=r"takes parameters \(day\), so its schedule 'default' needs inputs",
+    ):
+        _define(schedule="0 6 * * *")
+    with pytest.raises(ValueError, match=r"so its schedule 'full' needs inputs"):
+        _define(
+            schedules=[
+                cc.Schedule("3h", name="incremental", inputs={"day": "today"}),
+                cc.Schedule("0 0 * * *", name="full"),
+            ]
+        )
+    _define_scheduled(schedule="0 6 * * *")
+
+
 @pytest.mark.parametrize(
     ("build", "error", "message"),
     [
         (lambda: cc.Schedule(""), ValueError, "non-empty string"),
         (lambda: cc.Schedule(6), TypeError, "must be a string"),
-        (lambda: cc.Schedule("6h", overlap="queue"), ValueError, "'skip' or 'allow'"),
+        (
+            lambda: cc.Schedule("6h", overlap="allow"),
+            ValueError,
+            "'skip' or 'allow_all'",
+        ),
         (lambda: cc.Schedule("6h", timeout="soon"), ValueError, "timeout must be"),
         (lambda: cc.Schedule("6h", inputs=["eu"]), TypeError, "inputs must be a dict"),
         (lambda: cc.Schedule("6h", inputs={"at": object()}), TypeError, "isn't a JSON"),
-        (lambda: _define(schedule=6), TypeError, "must be a Schedule, got int"),
         (
-            lambda: _define(schedule="0 6 * * *"),
+            lambda: cc.Schedule("6h", name=""),
+            ValueError,
+            "name must be a non-empty string",
+        ),
+        (
+            lambda: cc.Schedule("6h", name="n" * 201),
+            ValueError,
+            "at most 200 characters",
+        ),
+        (
+            lambda: _define_scheduled(schedule=6),
             TypeError,
-            r"got str.*schedule=chalkcompute\.Schedule\('0 6 \* \* \*'\)",
+            "a string or a Schedule, got int",
+        ),
+        (
+            lambda: _define_scheduled(schedule="6h", schedules=[cc.Schedule("1h")]),
+            TypeError,
+            "sets both schedule= and schedules=",
+        ),
+        (
+            lambda: _define_scheduled(schedules=cc.Schedule("6h")),
+            TypeError,
+            "schedules must be a list of Schedule",
+        ),
+        (
+            lambda: _define_scheduled(schedules=["6h"]),
+            TypeError,
+            r"chalkcompute\.Schedule\('6h', name=\.\.\.\)",
+        ),
+        (
+            lambda: _define_scheduled(schedules=[cc.Schedule("6h"), cc.Schedule("1h")]),
+            ValueError,
+            "two schedules named 'default'.*Give each schedule its own name=",
         ),
     ],
 )

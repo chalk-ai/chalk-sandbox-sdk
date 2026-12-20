@@ -15,9 +15,10 @@ import os
 import sys
 import threading
 import weakref
-from collections.abc import Callable, Coroutine, Mapping
+from collections.abc import Callable, Coroutine, Mapping, Sequence
 from concurrent.futures import Future, wait
-from dataclasses import KW_ONLY, dataclass
+import dataclasses
+from dataclasses import KW_ONLY, dataclass, field
 from datetime import timedelta
 from typing import Any, Generic, Literal, ParamSpec, TypeVar, overload
 
@@ -51,25 +52,35 @@ R = TypeVar("R")
 _WORKER_ENV_VAR = "CHALK_WORKFLOW_WORKER"
 
 
+# Matches the workflow catalog's limit, which keeps the IDs of a schedule's runs short enough.
+_MAX_SCHEDULE_NAME_LENGTH = 200
+# The name of a workflow's schedule given without one.
+_DEFAULT_SCHEDULE_NAME = "default"
+
+
 @dataclass(frozen=True)
 class Schedule:
     """When a workflow runs by itself, and with what.
 
-    Pass it as ``@workflow(schedule=...)``.
+    Pass one as ``@workflow(schedule=...)``, or several as ``@workflow(schedules=[...])``.
 
     Parameters
     ----------
     schedule
         A five-field crontab, evaluated in UTC, such as ``"0 6 * * *"``, or a
         duration such as ``"6h"`` or ``"1d"``.
+    name
+        Names the schedule within the workflow, and labels its runs. Defaults to
+        ``"default"``; a workflow's schedules need different names.
     inputs
         The workflow's keyword arguments for every scheduled run. They must be
-        JSON values.
+        JSON values. Without inputs, the workflow must take no parameters.
     timeout
-        Maximum duration of each scheduled run, such as ``"2h"``.
+        Maximum duration of each scheduled run, such as ``"2h"``. Defaults to the
+        workflow's timeout.
     overlap
-        What a firing does while the schedule's previous run is still open:
-        ``"skip"`` (the default) starts nothing, ``"allow"`` starts another run.
+        What a firing does while this schedule's previous run is still open:
+        ``"skip"`` (the default) starts nothing, ``"allow_all"`` starts another run.
 
     Examples
     --------
@@ -82,15 +93,24 @@ class Schedule:
 
     schedule: str
     _: KW_ONLY
+    name: str | None = None
     inputs: Mapping[str, Any] | None = None
     timeout: str | timedelta | None = None
-    overlap: Literal["skip", "allow"] = "skip"
+    overlap: Literal["skip", "allow_all"] | None = None
 
     def __post_init__(self) -> None:
         normalized = _normalize_schedule(self.schedule, owner="schedule")
         if normalized is None:
             raise TypeError("schedule must be a string")
         object.__setattr__(self, "schedule", normalized)
+        if self.name is not None:
+            if not isinstance(self.name, str) or not self.name.strip():
+                raise ValueError(f"name must be a non-empty string, got {self.name!r}")
+            if len(self.name) > _MAX_SCHEDULE_NAME_LENGTH:
+                raise ValueError(
+                    f"name must be at most {_MAX_SCHEDULE_NAME_LENGTH} characters, got "
+                    + f"{len(self.name)}"
+                )
         if self.inputs is not None:
             if not isinstance(self.inputs, Mapping) or not all(
                 isinstance(key, str) for key in self.inputs
@@ -102,41 +122,94 @@ class Schedule:
             object.__setattr__(self, "inputs", _json_input(self.inputs))
         if self.timeout is not None:
             object.__setattr__(self, "timeout", parse_duration("timeout", self.timeout))
-        if self.overlap not in ("skip", "allow"):
-            raise ValueError(f"overlap must be 'skip' or 'allow', got {self.overlap!r}")
+        if self.overlap not in (None, "skip", "allow_all"):
+            raise ValueError(
+                f"overlap must be 'skip' or 'allow_all', got {self.overlap!r}"
+            )
 
 
-def _resolve_schedule(
-    schedule: Schedule | None, fn: Callable[..., Any]
-) -> Schedule | None:
-    """Check that ``schedule``'s inputs can start ``fn``.
+def _resolve_schedules(
+    schedule: str | Schedule | None,
+    schedules: Sequence[Schedule] | None,
+    fn: Callable[..., Any],
+) -> tuple[Schedule, ...]:
+    """Name ``fn``'s schedules and check that each can start it.
 
     Checked when the workflow is defined, so a schedule that could never start a
     run fails at import and not at its first firing.
     """
-    if schedule is None:
-        return None
     name = getattr(fn, "__name__", "workflow")
-    if not isinstance(schedule, Schedule):
-        example = (
-            f"Schedule({schedule!r})" if isinstance(schedule, str) else "Schedule(...)"
-        )
+    if schedule is not None and schedules is not None:
         raise TypeError(
-            f"Workflow {name!r} schedule must be a Schedule, got "
-            + f"{type(schedule).__name__}. The workflow was not defined. Pass "
-            + f"schedule=chalkcompute.{example}."
+            f"Workflow {name!r} sets both schedule= and schedules=. The workflow was "
+            + "not defined. Pass one schedule as schedule=, or all of them as schedules=."
         )
+    if schedule is not None:
+        if isinstance(schedule, str):
+            schedule = Schedule(schedule)
+        if not isinstance(schedule, Schedule):
+            raise TypeError(
+                f"Workflow {name!r} schedule must be a string or a Schedule, got "
+                + f"{type(schedule).__name__}. The workflow was not defined."
+            )
+        declared: Sequence[Schedule] = [schedule]
+    elif schedules is not None:
+        if isinstance(schedules, (str, Schedule)) or not isinstance(
+            schedules, Sequence
+        ):
+            raise TypeError(
+                f"Workflow {name!r} schedules must be a list of Schedule, got "
+                + f"{type(schedules).__name__}. The workflow was not defined. Pass a "
+                + "single schedule as schedule=."
+            )
+        for item in schedules:
+            if not isinstance(item, Schedule):
+                example = (
+                    f"Schedule({item!r}, name=...)"
+                    if isinstance(item, str)
+                    else "Schedule(...)"
+                )
+                raise TypeError(
+                    f"Workflow {name!r} schedules must each be a Schedule, got "
+                    + f"{type(item).__name__}. The workflow was not defined. Pass "
+                    + f"chalkcompute.{example}."
+                )
+        declared = schedules
+    else:
+        return ()
+
     signature = inspect.signature(fn)
-    try:
-        signature.bind(**(schedule.inputs or {}))
-    except TypeError as e:
-        parameters = ", ".join(signature.parameters) or "none"
-        raise ValueError(
-            f"Workflow {name!r} can't run on its schedule: {e}. The workflow was not "
-            + "defined. Set schedule=Schedule(..., inputs={...}) to match its "
-            + f"parameters ({parameters}), or give the missing parameters defaults."
-        ) from None
-    return schedule
+    resolved: list[Schedule] = []
+    seen: set[str] = set()
+    for item in declared:
+        item = dataclasses.replace(item, name=item.name or _DEFAULT_SCHEDULE_NAME)
+        assert item.name is not None
+        if item.name in seen:
+            raise ValueError(
+                f"Workflow {name!r} has two schedules named {item.name!r}. The workflow "
+                + "was not defined. Give each schedule its own name=."
+            )
+        seen.add(item.name)
+        if item.inputs is None:
+            if signature.parameters:
+                parameters = ", ".join(signature.parameters)
+                raise ValueError(
+                    f"Workflow {name!r} takes parameters ({parameters}), so its schedule "
+                    + f"{item.name!r} needs inputs. The workflow was not defined. Set "
+                    + "inputs={...} on the Schedule."
+                )
+        else:
+            try:
+                signature.bind(**item.inputs)
+            except TypeError as e:
+                parameters = ", ".join(signature.parameters) or "none"
+                raise ValueError(
+                    f"Workflow {name!r} can't run on its schedule {item.name!r}: {e}. "
+                    + "The workflow was not defined. Set the Schedule's inputs to match "
+                    + f"its parameters ({parameters})."
+                ) from None
+        resolved.append(item)
+    return tuple(resolved)
 
 
 @dataclass(frozen=True)
@@ -155,8 +228,9 @@ class WorkflowVersionInfo:
     reused_version: bool
     """Whether nothing had changed, so the current version was kept."""
 
-    schedule: str | None = None
-    """The five-field crontab, in UTC, the workflow now fires on. None without a schedule."""
+    schedules: Mapping[str, str] = field(default_factory=dict)
+    """The workflow's schedules after the deploy: each name and the five-field crontab, in UTC,
+    it fires on. Empty without schedules."""
 
 
 class _DeployState(enum.Enum):
@@ -187,11 +261,11 @@ class Workflow(Generic[P, R]):
         self,
         definition: WorkflowDefinition[P, R],
         resources: Resources,
-        schedule: Schedule | None = None,
+        schedules: Sequence[Schedule] = (),
     ) -> None:
         self._definition = definition
         self._resources = resources
-        self._schedule = schedule
+        self._schedules = tuple(schedules)
         self._client = ConnectClient()
         self._lock = threading.Lock()
         self._state = _DeployState.PENDING
@@ -299,7 +373,7 @@ class Workflow(Generic[P, R]):
                 self._definition,
                 self._resources,
                 [(task, _task_resources.get(task, Resources())) for task in tasks],
-                schedule=self._schedule,
+                schedules=self._schedules,
             ),
             poll_interval=poll_interval,
             timeout=build_timeout,
@@ -307,13 +381,17 @@ class Workflow(Generic[P, R]):
         version = ensured.version
         if version is None:
             raise ConnectError("GetOrCreateWorkflow response omitted the version")
-        active = ensured.workflow.active_schedule if ensured.workflow else None
         return WorkflowVersionInfo(
             id=version.id,
             workflow_name=version.workflow_name,
             version=version.version,
             reused_version=ensured.reused_version,
-            schedule=active.cron if active else None,
+            schedules={
+                active.name: active.cron
+                for active in (
+                    ensured.workflow.active_schedules if ensured.workflow else []
+                )
+            },
         )
 
     def with_options(
@@ -428,7 +506,8 @@ def workflow(
     cpu: str | int | float | None = None,
     memory: str | None = None,
     gpu: str | None = None,
-    schedule: Schedule | None = None,
+    schedule: str | Schedule | None = None,
+    schedules: Sequence[Schedule] | None = None,
 ) -> Callable[[Callable[P, Coroutine[Any, Any, R]]], Workflow[P, R]]: ...
 
 
@@ -440,7 +519,8 @@ def workflow(
     cpu: str | int | float | None = None,
     memory: str | None = None,
     gpu: str | None = None,
-    schedule: Schedule | None = None,
+    schedule: str | Schedule | None = None,
+    schedules: Sequence[Schedule] | None = None,
 ) -> Any:
     """Mark an async function as a durable workflow that calls ``@task`` functions.
 
@@ -456,12 +536,16 @@ def workflow(
     gpu
         GPU for the workflow's workers, such as ``"nvidia-l4"``.
     schedule
-        Run the workflow on a schedule, as a :class:`Schedule`: when it fires,
-        and the inputs, timeout and overlap policy of the runs it starts. Its
-        inputs must cover every parameter that has no default.
+        Run the workflow on a schedule: a crontab or duration such as ``"3h"``, or
+        a :class:`Schedule` with the inputs, timeout and overlap policy of the runs
+        it starts. A schedule without inputs needs a workflow that takes no
+        parameters; inputs must match the workflow's parameters.
+    schedules
+        Several schedules, each a :class:`Schedule` with its own ``name=``. Pass
+        ``schedule=`` or ``schedules=``, not both.
 
-        The schedule comes from the code: each deploy sets it, and deploying
-        without ``schedule=`` removes it. A workflow has one schedule.
+        Schedules come from the code: each deploy sets them, and a schedule
+        removed from the code is removed on the next deploy.
 
     Examples
     --------
@@ -475,17 +559,23 @@ def workflow(
     >>> if __name__ == "__main__":
     ...     nightly.run(day="2026-11-03")
 
-    Run it every day at 06:00 UTC:
+    Run it every three hours, or on two schedules with their own inputs:
 
-    >>> @cc.workflow(schedule=cc.Schedule("0 6 * * *", inputs={"region": "us"}))
-    ... async def daily(region: str) -> int:
-    ...     return len(await fetch(region))
+    >>> @cc.workflow(schedule="3h")
+    ... async def refresh_features() -> None: ...
+    >>> @cc.workflow(
+    ...     schedules=[
+    ...         cc.Schedule("3h", name="incremental", inputs={"mode": "incremental"}),
+    ...         cc.Schedule("0 0 * * *", name="full", inputs={"mode": "full"}),
+    ...     ],
+    ... )
+    ... async def refresh(mode: str) -> None: ...
     """
     resources = Resources.create(image=image, cpu=cpu, memory=memory, gpu=gpu)
 
     def decorator(f: Callable[..., Coroutine[Any, Any, Any]]) -> Workflow[Any, Any]:
         # Checked before registering, so a rejected workflow leaves nothing behind.
-        resolved = _resolve_schedule(schedule, f)
+        resolved = _resolve_schedules(schedule, schedules, f)
         result = Workflow(define_workflow(f), resources, resolved)
         if not result._in_container:
             _exit_workflows[result.name] = result

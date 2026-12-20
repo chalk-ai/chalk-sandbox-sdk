@@ -348,25 +348,30 @@ def _with_runtime(image: Image, wheel: str | None) -> Image:
 
 
 _OVERLAP_POLICIES = {
+    None: service_pb.WorkflowScheduleOverlapPolicy.UNSPECIFIED,
     "skip": service_pb.WorkflowScheduleOverlapPolicy.SKIP,
-    "allow": service_pb.WorkflowScheduleOverlapPolicy.ALLOW_ALL,
+    "allow_all": service_pb.WorkflowScheduleOverlapPolicy.ALLOW_ALL,
 }
 
 
-def _schedule_config(
-    workflow_name: str, schedule: Schedule | None
-) -> service_pb.WorkflowScheduleConfig | None:
-    if schedule is None:
-        return None
-    return service_pb.WorkflowScheduleConfig(
-        # A workflow has one schedule, so the workflow's name labels its firings.
-        name=workflow_name,
-        schedule=schedule.schedule,
-        inputs=Struct.from_python(dict(schedule.inputs)) if schedule.inputs else None,
-        # Schedule parses its timeout into a timedelta.
-        execution_timeout=_duration(cast("timedelta | None", schedule.timeout)),
-        overlap_policy=_OVERLAP_POLICIES[schedule.overlap],
-    )
+def _schedule_configs(
+    schedules: Sequence[Schedule],
+) -> list[service_pb.WorkflowScheduleConfig]:
+    """The version's schedules. Each has its name by now; see ``_resolve_schedules``."""
+    return [
+        service_pb.WorkflowScheduleConfig(
+            # _resolve_schedules names every schedule; an unnamed one is "default".
+            name=schedule.name or "default",
+            schedule=schedule.schedule,
+            inputs=Struct.from_python(dict(schedule.inputs))
+            if schedule.inputs
+            else None,
+            # Schedule parses its timeout into a timedelta.
+            execution_timeout=_duration(cast("timedelta | None", schedule.timeout)),
+            overlap_policy=_OVERLAP_POLICIES[schedule.overlap],
+        )
+        for schedule in schedules
+    ]
 
 
 def prepare_workflow_deployment(
@@ -374,7 +379,7 @@ def prepare_workflow_deployment(
     resources: Resources,
     tasks: Sequence[tuple[TaskDefinition[Any, Any], Resources]],
     *,
-    schedule: Schedule | None = None,
+    schedules: Sequence[Schedule] = (),
 ) -> WorkflowDeployment:
     """Build the request that deploys ``definition`` with ``tasks``."""
     resources = resources.inherit(Resources(image=Image.debian_slim()))
@@ -461,7 +466,7 @@ def prepare_workflow_deployment(
             workflow_name=definition.name,
             config=service_pb.WorkflowConfig(
                 description=definition.description,
-                schedule=_schedule_config(definition.name, schedule),
+                schedules=_schedule_configs(schedules),
             ),
             tasks=[
                 service_pb.WorkflowTaskConfig(

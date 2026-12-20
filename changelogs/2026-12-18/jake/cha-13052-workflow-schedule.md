@@ -1,3 +1,3 @@
-- `@cc.workflow(schedule=cc.Schedule(...))` runs a workflow on a schedule. The new `cc.Schedule` takes a crontab or duration, and optional inputs, a timeout and an overlap policy. The schedule is part of the workflow's code, so deploying without it removes it.
-- A schedule whose inputs can't start the workflow fails when the workflow is defined.
-- `WorkflowVersionInfo.schedule` reports the crontab a deployed workflow fires on.
+- add `schedule=` and `schedules=` to `@cc.workflow`: a crontab or duration string, or `cc.Schedule(..., name=, inputs=, timeout=, overlap=)`, sent with the deploy as the version's named schedules
+- check each schedule when the workflow is defined: inputs must match the workflow's parameters, a schedule without inputs needs a workflow that takes none, and names must be unique
+- report the deployed workflow's active schedules as `WorkflowVersionInfo.schedules`

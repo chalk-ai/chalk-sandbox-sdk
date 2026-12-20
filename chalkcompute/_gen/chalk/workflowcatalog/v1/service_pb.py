@@ -32,12 +32,12 @@ if TYPE_CHECKING:
     from ...scalinggroup.v1.service_pb import ScalingGroupResponse, ScalingGroupSpec
 
 
-_WorkflowScheduleConfigFields: TypeAlias = Literal["name", "description", "schedule", "inputs", "execution_timeout", "overlap_policy"]
+_WorkflowScheduleConfigFields: TypeAlias = Literal["name", "schedule", "inputs", "execution_timeout", "overlap_policy"]
 
 class WorkflowScheduleConfig(Message[_WorkflowScheduleConfigFields]):
     """
     A schedule declared in the workflow's code. Each firing starts a run of the workflow's current
-    version.
+    version. A workflow's schedules fire independently of each other.
 
     ```proto
     message chalk.workflowcatalog.v1.WorkflowScheduleConfig
@@ -45,40 +45,38 @@ class WorkflowScheduleConfig(Message[_WorkflowScheduleConfigFields]):
 
     Attributes:
         name:
-            Labels the schedule's firings and the runs they start.
+            Unique within the workflow. Labels the schedule's firings and the runs they start.
 
             ```proto
             string name = 1;
             ```
-        description:
-            ```proto
-            optional string description = 2;
-            ```
         schedule:
-            A five-field crontab, evaluated in UTC, or a Chalk duration such as "6h" or "1d".
+            A Chalk duration such as "6h" or "1d", or a five-field crontab evaluated in UTC.
 
             ```proto
             string schedule = 3;
             ```
         inputs:
-            The workflow's keyword arguments for every firing. Empty when unset.
+            The workflow's keyword arguments for every firing, at most 256 KiB serialized. Empty when unset.
 
             ```proto
             optional google.protobuf.Struct inputs = 4;
             ```
         execution_timeout:
-            Bounds each run. Unset uses the workflow's execution_timeout.
+            Bounds each run, overriding the workflow's execution_timeout. Unset uses the workflow's.
 
             ```proto
             optional google.protobuf.Duration execution_timeout = 5;
             ```
         overlap_policy:
+            Applies to this schedule's own runs. Defaults to SKIP.
+
             ```proto
             chalk.workflowcatalog.v1.WorkflowScheduleOverlapPolicy overlap_policy = 6;
             ```
     """
 
-    __slots__ = ("name", "description", "schedule", "inputs", "execution_timeout", "overlap_policy")
+    __slots__ = ("name", "schedule", "inputs", "execution_timeout", "overlap_policy")
 
     if TYPE_CHECKING:
 
@@ -86,7 +84,6 @@ class WorkflowScheduleConfig(Message[_WorkflowScheduleConfigFields]):
             self,
             *,
             name: str = "",
-            description: str | None = None,
             schedule: str = "",
             inputs: Struct | None = None,
             execution_timeout: Duration | None = None,
@@ -95,13 +92,12 @@ class WorkflowScheduleConfig(Message[_WorkflowScheduleConfigFields]):
             pass
 
         name: str
-        description: str
         schedule: str
         inputs: Struct | None
         execution_timeout: Duration | None
         overlap_policy: WorkflowScheduleOverlapPolicy
 
-_WorkflowConfigFields: TypeAlias = Literal["description", "owner", "options", "execution_timeout", "schedule"]
+_WorkflowConfigFields: TypeAlias = Literal["description", "owner", "options", "execution_timeout", "schedules"]
 
 class WorkflowConfig(Message[_WorkflowConfigFields]):
     """
@@ -126,16 +122,17 @@ class WorkflowConfig(Message[_WorkflowConfigFields]):
             ```proto
             optional google.protobuf.Duration execution_timeout = 4;
             ```
-        schedule:
-            The schedule that fires the workflow while this version is current. A workflow has at most one;
-            a later version without one removes it when that version becomes current.
+        schedules:
+            The schedules that fire the workflow while this version is current, the complete set: a
+            schedule a later version leaves out is removed when that version becomes current. Their order
+            doesn't matter.
 
             ```proto
-            optional chalk.workflowcatalog.v1.WorkflowScheduleConfig schedule = 5;
+            repeated chalk.workflowcatalog.v1.WorkflowScheduleConfig schedules = 5;
             ```
     """
 
-    __slots__ = ("description", "owner", "options", "execution_timeout", "schedule")
+    __slots__ = ("description", "owner", "options", "execution_timeout", "schedules")
 
     if TYPE_CHECKING:
 
@@ -146,7 +143,7 @@ class WorkflowConfig(Message[_WorkflowConfigFields]):
             owner: str | None = None,
             options: dict[str, str] | None = None,
             execution_timeout: Duration | None = None,
-            schedule: WorkflowScheduleConfig | None = None,
+            schedules: list[WorkflowScheduleConfig] | None = None,
         ) -> None:
             pass
 
@@ -154,7 +151,7 @@ class WorkflowConfig(Message[_WorkflowConfigFields]):
         owner: str
         options: dict[str, str]
         execution_timeout: Duration | None
-        schedule: WorkflowScheduleConfig | None
+        schedules: list[WorkflowScheduleConfig]
 
 _WorkflowTaskConfigFields: TypeAlias = Literal["name", "description", "timeout", "max_retries", "retry_delay"]
 
@@ -565,7 +562,7 @@ class WorkflowVersion(Message[_WorkflowVersionFields]):
         archived_at: Timestamp | None
         content_hash: str
 
-_WorkflowFields: TypeAlias = Literal["id", "name", "created_at", "created_by", "current_version", "deleted_at", "active_schedule"]
+_WorkflowFields: TypeAlias = Literal["id", "name", "created_at", "created_by", "current_version", "deleted_at", "active_schedules"]
 
 class Workflow(Message[_WorkflowFields]):
     """
@@ -602,16 +599,16 @@ class Workflow(Message[_WorkflowFields]):
             ```proto
             optional google.protobuf.Timestamp deleted_at = 6;
             ```
-        active_schedule:
+        active_schedules:
             The schedule firing for the current version, read from the scheduler. Absent when the current
             version declares none.
 
             ```proto
-            optional chalk.workflowcatalog.v1.ActiveWorkflowSchedule active_schedule = 7;
+            repeated chalk.workflowcatalog.v1.ActiveWorkflowSchedule active_schedules = 7;
             ```
     """
 
-    __slots__ = ("id", "name", "created_at", "created_by", "current_version", "deleted_at", "active_schedule")
+    __slots__ = ("id", "name", "created_at", "created_by", "current_version", "deleted_at", "active_schedules")
 
     if TYPE_CHECKING:
 
@@ -624,7 +621,7 @@ class Workflow(Message[_WorkflowFields]):
             created_by: str | None = None,
             current_version: WorkflowVersionSummary | None = None,
             deleted_at: Timestamp | None = None,
-            active_schedule: ActiveWorkflowSchedule | None = None,
+            active_schedules: list[ActiveWorkflowSchedule] | None = None,
         ) -> None:
             pass
 
@@ -634,13 +631,13 @@ class Workflow(Message[_WorkflowFields]):
         created_by: str
         current_version: WorkflowVersionSummary | None
         deleted_at: Timestamp | None
-        active_schedule: ActiveWorkflowSchedule | None
+        active_schedules: list[ActiveWorkflowSchedule]
 
 _ActiveWorkflowScheduleFields: TypeAlias = Literal["name", "cron"]
 
 class ActiveWorkflowSchedule(Message[_ActiveWorkflowScheduleFields]):
     """
-    The declared schedule registered with the scheduler.
+    A declared schedule registered with the scheduler.
 
     ```proto
     message chalk.workflowcatalog.v1.ActiveWorkflowSchedule
@@ -1099,7 +1096,43 @@ class ListWorkflowVersionsResponse(Message[_ListWorkflowVersionsResponseFields])
         versions: list[WorkflowVersionSummary]
         next_cursor: str
 
-_ListWorkflowScheduledRunsRequestFields: TypeAlias = Literal["workflow_id", "workflow_name", "schedule_name", "cursor", "limit"]
+_ListWorkflowScheduledRunsFiltersFields: TypeAlias = Literal["schedule_name", "status"]
+
+class ListWorkflowScheduledRunsFilters(Message[_ListWorkflowScheduledRunsFiltersFields]):
+    """
+    ```proto
+    message chalk.workflowcatalog.v1.ListWorkflowScheduledRunsFilters
+    ```
+
+    Attributes:
+        schedule_name:
+            Only this schedule's firings.
+
+            ```proto
+            optional string schedule_name = 1;
+            ```
+        status:
+            ```proto
+            optional chalk.workflowcatalog.v1.WorkflowScheduledRunStatus status = 2;
+            ```
+    """
+
+    __slots__ = ("schedule_name", "status")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            schedule_name: str | None = None,
+            status: WorkflowScheduledRunStatus | None = None,
+        ) -> None:
+            pass
+
+        schedule_name: str
+        status: WorkflowScheduledRunStatus
+
+_ListWorkflowScheduledRunsRequestFields: TypeAlias = Literal["workflow_id", "workflow_name", "filters", "cursor", "limit"]
 
 class ListWorkflowScheduledRunsRequest(Message[_ListWorkflowScheduledRunsRequestFields]):
     """
@@ -1112,11 +1145,9 @@ class ListWorkflowScheduledRunsRequest(Message[_ListWorkflowScheduledRunsRequest
             ```proto
             oneof workflow
             ```
-        schedule_name:
-            Only this schedule's firings.
-
+        filters:
             ```proto
-            optional string schedule_name = 3;
+            optional chalk.workflowcatalog.v1.ListWorkflowScheduledRunsFilters filters = 3;
             ```
         cursor:
             ```proto
@@ -1128,7 +1159,7 @@ class ListWorkflowScheduledRunsRequest(Message[_ListWorkflowScheduledRunsRequest
             ```
     """
 
-    __slots__ = ("schedule_name", "cursor", "limit", "workflow")
+    __slots__ = ("filters", "cursor", "limit", "workflow")
 
     if TYPE_CHECKING:
 
@@ -1136,18 +1167,18 @@ class ListWorkflowScheduledRunsRequest(Message[_ListWorkflowScheduledRunsRequest
             self,
             *,
             workflow: Oneof[Literal["workflow_id"], str] | Oneof[Literal["workflow_name"], str] | None = None,
-            schedule_name: str | None = None,
+            filters: ListWorkflowScheduledRunsFilters | None = None,
             cursor: str | None = None,
             limit: int | None = None,
         ) -> None:
             pass
 
         workflow: Oneof[Literal["workflow_id"], str] | Oneof[Literal["workflow_name"], str] | None
-        schedule_name: str
+        filters: ListWorkflowScheduledRunsFilters | None
         cursor: str
         limit: int
 
-_WorkflowScheduledRunFields: TypeAlias = Literal["schedule_name", "status", "scheduled_at", "status_message", "run_workflow_id", "run_id", "workflow_version_id", "workflow_version"]
+_WorkflowScheduledRunFields: TypeAlias = Literal["id", "schedule_name", "status", "scheduled_at", "status_message", "run_workflow_id", "run_id", "workflow_version_id", "workflow_version"]
 
 class WorkflowScheduledRun(Message[_WorkflowScheduledRunFields]):
     """
@@ -1158,6 +1189,12 @@ class WorkflowScheduledRun(Message[_WorkflowScheduledRunFields]):
     ```
 
     Attributes:
+        id:
+            Identifies the firing. Every attempt at it starts the same run.
+
+            ```proto
+            string id = 9;
+            ```
         schedule_name:
             ```proto
             string schedule_name = 1;
@@ -1198,13 +1235,14 @@ class WorkflowScheduledRun(Message[_WorkflowScheduledRunFields]):
             ```
     """
 
-    __slots__ = ("schedule_name", "status", "scheduled_at", "status_message", "run_workflow_id", "run_id", "workflow_version_id", "workflow_version")
+    __slots__ = ("id", "schedule_name", "status", "scheduled_at", "status_message", "run_workflow_id", "run_id", "workflow_version_id", "workflow_version")
 
     if TYPE_CHECKING:
 
         def __init__(
             self,
             *,
+            id: str = "",
             schedule_name: str = "",
             status: WorkflowScheduledRunStatus | None = None,
             scheduled_at: Timestamp | None = None,
@@ -1216,6 +1254,7 @@ class WorkflowScheduledRun(Message[_WorkflowScheduledRunFields]):
         ) -> None:
             pass
 
+        id: str
         schedule_name: str
         status: WorkflowScheduledRunStatus
         scheduled_at: Timestamp | None
@@ -1672,7 +1711,7 @@ class WorkflowScheduledRunStatus(Enum):
 
 
 _DESC = file_desc(
-    b'\n&chalk/workflowcatalog/v1/service.proto\x12\x18chalk.workflowcatalog.v1\x1a\x1fchalk/auth/v1/permissions.proto\x1a chalk/container/v1/service.proto\x1a.chalk/externalfunctioncatalog/v1/service.proto\x1a\x1achalk/flags/v1/flags.proto\x1a\x1echalk/sandbox/v1/service.proto\x1a#chalk/scalinggroup/v1/service.proto\x1a\x1fgoogle/api/field_behavior.proto\x1a\x1egoogle/protobuf/duration.proto\x1a\x1cgoogle/protobuf/struct.proto\x1a\x1fgoogle/protobuf/timestamp.proto"\xf3\x02\n\x16WorkflowScheduleConfig\x12\x12\n\x04name\x18\x01 \x01(\tR\x04name\x12%\n\x0bdescription\x18\x02 \x01(\tH\x00R\x0bdescription\x88\x01\x01\x12\x1a\n\x08schedule\x18\x03 \x01(\tR\x08schedule\x12/\n\x06inputs\x18\x04 \x01(\x0b2\x17.google.protobuf.StructR\x06inputs\x12K\n\x11execution_timeout\x18\x05 \x01(\x0b2\x19.google.protobuf.DurationH\x01R\x10executionTimeout\x88\x01\x01\x12^\n\x0eoverlap_policy\x18\x06 \x01(\x0e27.chalk.workflowcatalog.v1.WorkflowScheduleOverlapPolicyR\roverlapPolicyB\x0e\n\x0c_descriptionB\x14\n\x12_execution_timeout"\xaa\x03\n\x0eWorkflowConfig\x12%\n\x0bdescription\x18\x01 \x01(\tH\x00R\x0bdescription\x88\x01\x01\x12\x19\n\x05owner\x18\x02 \x01(\tH\x01R\x05owner\x88\x01\x01\x12O\n\x07options\x18\x03 \x03(\x0b25.chalk.workflowcatalog.v1.WorkflowConfig.OptionsEntryR\x07options\x12K\n\x11execution_timeout\x18\x04 \x01(\x0b2\x19.google.protobuf.DurationH\x02R\x10executionTimeout\x88\x01\x01\x12L\n\x08schedule\x18\x05 \x01(\x0b20.chalk.workflowcatalog.v1.WorkflowScheduleConfigR\x08schedule\x1a:\n\x0cOptionsEntry\x12\x10\n\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B\x0e\n\x0c_descriptionB\x08\n\x06_ownerB\x14\n\x12_execution_timeout"\xac\x02\n\x12WorkflowTaskConfig\x12\x12\n\x04name\x18\x01 \x01(\tR\x04name\x12%\n\x0bdescription\x18\x02 \x01(\tH\x00R\x0bdescription\x88\x01\x01\x128\n\x07timeout\x18\x03 \x01(\x0b2\x19.google.protobuf.DurationH\x01R\x07timeout\x88\x01\x01\x12$\n\x0bmax_retries\x18\x04 \x01(\x05H\x02R\nmaxRetries\x88\x01\x01\x12?\n\x0bretry_delay\x18\x05 \x01(\x0b2\x19.google.protobuf.DurationH\x03R\nretryDelay\x88\x01\x01B\x0e\n\x0c_descriptionB\n\n\x08_timeoutB\x0e\n\x0c_max_retriesB\x0e\n\x0c_retry_delay"f\n\x0cWorkflowSpec\x12\x14\n\x05image\x18\x01 \x01(\tR\x05image\x12@\n\tresources\x18\x02 \x01(\x0b2".chalk.container.v1.ResourceLimitsR\tresources"{\n\x16WorkflowTaskDefinition\x12D\n\x06config\x18\x01 \x01(\x0b2,.chalk.workflowcatalog.v1.WorkflowTaskConfigR\x06config\x12\x1b\n\tspec_hash\x18\x02 \x01(\tR\x08specHash"\xfd\x02\n\x12WorkflowDefinition\x12@\n\x06config\x18\x01 \x01(\x0b2(.chalk.workflowcatalog.v1.WorkflowConfigR\x06config\x12,\n\x12workflow_spec_hash\x18\x02 \x01(\tR\x10workflowSpecHash\x12F\n\x05tasks\x18\x03 \x03(\x0b20.chalk.workflowcatalog.v1.WorkflowTaskDefinitionR\x05tasks\x12M\n\x05specs\x18\x04 \x03(\x0b27.chalk.workflowcatalog.v1.WorkflowDefinition.SpecsEntryR\x05specs\x1a`\n\nSpecsEntry\x12\x10\n\x03key\x18\x01 \x01(\tR\x03key\x12<\n\x05value\x18\x02 \x01(\x0b2&.chalk.workflowcatalog.v1.WorkflowSpecR\x05value:\x028\x01"\x94\x03\n\x14WorkflowVersionGroup\x12\x1b\n\tspec_hash\x18\x01 \x01(\tR\x08specHash\x12(\n\x10scaling_group_id\x18\x02 \x01(\tR\x0escalingGroupId\x129\n\x19scaling_group_revision_id\x18\x03 \x01(\tR\x16scalingGroupRevisionId\x12D\n\x04kind\x18\x04 \x01(\x0e2+.chalk.workflowcatalog.v1.WorkflowGroupKindR\x04kindB\x03\xe0A\x03\x12"\n\ntask_names\x18\x05 \x03(\tR\ttaskNamesB\x03\xe0A\x03\x12"\n\ntask_queue\x18\x06 \x01(\tR\ttaskQueueB\x03\xe0A\x03\x12Z\n\rscaling_group\x18\x07 \x01(\x0b2+.chalk.scalinggroup.v1.ScalingGroupResponseH\x00R\x0cscalingGroupB\x03\xe0A\x03\x88\x01\x01B\x10\n\x0e_scaling_group"\xb3\x02\n\x16WorkflowVersionSummary\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id\x12\x18\n\x07version\x18\x02 \x01(\x05R\x07version\x12D\n\x05state\x18\x03 \x01(\x0e2..chalk.workflowcatalog.v1.WorkflowVersionStateR\x05state\x129\n\ncreated_at\x18\x04 \x01(\x0b2\x1a.google.protobuf.TimestampR\tcreatedAt\x12!\n\x0ccontent_hash\x18\x05 \x01(\tR\x0bcontentHash\x12K\n\x06groups\x18\x06 \x03(\x0b2..chalk.workflowcatalog.v1.WorkflowVersionGroupR\x06groupsB\x03\xe0A\x03"\xc0\x04\n\x0fWorkflowVersion\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id\x12\x1f\n\x0bworkflow_id\x18\x02 \x01(\tR\nworkflowId\x12#\n\rworkflow_name\x18\x03 \x01(\tR\x0cworkflowName\x12\x18\n\x07version\x18\x04 \x01(\x05R\x07version\x12D\n\x05state\x18\x05 \x01(\x0e2..chalk.workflowcatalog.v1.WorkflowVersionStateR\x05state\x12L\n\ndefinition\x18\x06 \x01(\x0b2,.chalk.workflowcatalog.v1.WorkflowDefinitionR\ndefinition\x12F\n\x06groups\x18\x07 \x03(\x0b2..chalk.workflowcatalog.v1.WorkflowVersionGroupR\x06groups\x129\n\ncreated_at\x18\x08 \x01(\x0b2\x1a.google.protobuf.TimestampR\tcreatedAt\x12"\n\ncreated_by\x18\t \x01(\tH\x00R\tcreatedBy\x88\x01\x01\x12@\n\x0barchived_at\x18\n \x01(\x0b2\x1a.google.protobuf.TimestampH\x01R\narchivedAt\x88\x01\x01\x12!\n\x0ccontent_hash\x18\x0b \x01(\tR\x0bcontentHashB\r\n\x0b_created_byB\x0e\n\x0c_archived_at"\xa6\x03\n\x08Workflow\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n\x04name\x18\x02 \x01(\tR\x04name\x129\n\ncreated_at\x18\x03 \x01(\x0b2\x1a.google.protobuf.TimestampR\tcreatedAt\x12"\n\ncreated_by\x18\x04 \x01(\tH\x00R\tcreatedBy\x88\x01\x01\x12Y\n\x0fcurrent_version\x18\x05 \x01(\x0b20.chalk.workflowcatalog.v1.WorkflowVersionSummaryR\x0ecurrentVersion\x12>\n\ndeleted_at\x18\x06 \x01(\x0b2\x1a.google.protobuf.TimestampH\x01R\tdeletedAt\x88\x01\x01\x12^\n\x0factive_schedule\x18\x07 \x01(\x0b20.chalk.workflowcatalog.v1.ActiveWorkflowScheduleR\x0eactiveScheduleB\x03\xe0A\x03B\r\n\x0b_created_byB\r\n\x0b_deleted_at"@\n\x16ActiveWorkflowSchedule\x12\x12\n\x04name\x18\x01 \x01(\tR\x04name\x12\x12\n\x04cron\x18\x02 \x01(\tR\x04cron"\xbf\x01\n\x12GetWorkflowRequest\x12!\n\x0bworkflow_id\x18\x01 \x01(\tH\x00R\nworkflowId\x12%\n\rworkflow_name\x18\x02 \x01(\tH\x00R\x0cworkflowName\x127\n\x15include_scaling_group\x18\x03 \x01(\x08H\x01R\x13includeScalingGroup\x88\x01\x01B\x0c\n\nidentifierB\x18\n\x16_include_scaling_group"U\n\x13GetWorkflowResponse\x12>\n\x08workflow\x18\x01 \x01(\x0b2".chalk.workflowcatalog.v1.WorkflowR\x08workflow",\n\x14ListWorkflowsFilters\x12\x14\n\x05names\x18\x01 \x03(\tR\x05names"\x80\x02\n\x14ListWorkflowsRequest\x12H\n\x07filters\x18\x01 \x01(\x0b2..chalk.workflowcatalog.v1.ListWorkflowsFiltersR\x07filters\x12\x1b\n\x06cursor\x18\x02 \x01(\tH\x00R\x06cursor\x88\x01\x01\x12\x19\n\x05limit\x18\x03 \x01(\x05H\x01R\x05limit\x88\x01\x01\x127\n\x15include_scaling_group\x18\x04 \x01(\x08H\x02R\x13includeScalingGroup\x88\x01\x01B\t\n\x07_cursorB\x08\n\x06_limitB\x18\n\x16_include_scaling_group"\x8f\x01\n\x15ListWorkflowsResponse\x12@\n\tworkflows\x18\x01 \x03(\x0b2".chalk.workflowcatalog.v1.WorkflowR\tworkflows\x12$\n\x0bnext_cursor\x18\x02 \x01(\tH\x00R\nnextCursor\x88\x01\x01B\x0e\n\x0c_next_cursor"\x84\x01\n\x12WorkflowVersionRef\x12!\n\x0bworkflow_id\x18\x01 \x01(\tH\x00R\nworkflowId\x12%\n\rworkflow_name\x18\x02 \x01(\tH\x00R\x0cworkflowName\x12\x18\n\x07version\x18\x03 \x01(\x05R\x07versionB\n\n\x08workflow"\xd0\x01\n\x19GetWorkflowVersionRequest\x12\x10\n\x02id\x18\x01 \x01(\tH\x00R\x02id\x12@\n\x03ref\x18\x02 \x01(\x0b2,.chalk.workflowcatalog.v1.WorkflowVersionRefH\x00R\x03ref\x127\n\x15include_scaling_group\x18\x03 \x01(\x08H\x01R\x13includeScalingGroup\x88\x01\x01B\x0c\n\nidentifierB\x18\n\x16_include_scaling_group"r\n\x1aGetWorkflowVersionResponse\x12T\n\x10workflow_version\x18\x01 \x01(\x0b2).chalk.workflowcatalog.v1.WorkflowVersionR\x0fworkflowVersion"\x97\x01\n\x1dArchiveWorkflowVersionRequest\x12\x10\n\x02id\x18\x01 \x01(\tH\x00R\x02id\x12@\n\x03ref\x18\x02 \x01(\x0b2,.chalk.workflowcatalog.v1.WorkflowVersionRefH\x00R\x03ref\x12\x14\n\x05force\x18\x03 \x01(\x08R\x05forceB\x0c\n\nidentifier"v\n\x1eArchiveWorkflowVersionResponse\x12T\n\x10workflow_version\x18\x01 \x01(\x0b2).chalk.workflowcatalog.v1.WorkflowVersionR\x0fworkflowVersion"\xde\x01\n\x1bListWorkflowVersionsRequest\x12\x1f\n\x0bworkflow_id\x18\x01 \x01(\tR\nworkflowId\x12\x1b\n\x06cursor\x18\x02 \x01(\tH\x00R\x06cursor\x88\x01\x01\x12\x19\n\x05limit\x18\x03 \x01(\x05H\x01R\x05limit\x88\x01\x01\x127\n\x15include_scaling_group\x18\x04 \x01(\x08H\x02R\x13includeScalingGroup\x88\x01\x01B\t\n\x07_cursorB\x08\n\x06_limitB\x18\n\x16_include_scaling_group"\xa2\x01\n\x1cListWorkflowVersionsResponse\x12L\n\x08versions\x18\x01 \x03(\x0b20.chalk.workflowcatalog.v1.WorkflowVersionSummaryR\x08versions\x12$\n\x0bnext_cursor\x18\x02 \x01(\tH\x00R\nnextCursor\x88\x01\x01B\x0e\n\x0c_next_cursor"\x81\x02\n ListWorkflowScheduledRunsRequest\x12!\n\x0bworkflow_id\x18\x01 \x01(\tH\x00R\nworkflowId\x12%\n\rworkflow_name\x18\x02 \x01(\tH\x00R\x0cworkflowName\x12(\n\rschedule_name\x18\x03 \x01(\tH\x01R\x0cscheduleName\x88\x01\x01\x12\x1b\n\x06cursor\x18\x04 \x01(\tH\x02R\x06cursor\x88\x01\x01\x12\x19\n\x05limit\x18\x05 \x01(\x05H\x03R\x05limit\x88\x01\x01B\n\n\x08workflowB\x10\n\x0e_schedule_nameB\t\n\x07_cursorB\x08\n\x06_limit"\x81\x04\n\x14WorkflowScheduledRun\x12#\n\rschedule_name\x18\x01 \x01(\tR\x0cscheduleName\x12L\n\x06status\x18\x02 \x01(\x0e24.chalk.workflowcatalog.v1.WorkflowScheduledRunStatusR\x06status\x12=\n\x0cscheduled_at\x18\x03 \x01(\x0b2\x1a.google.protobuf.TimestampR\x0bscheduledAt\x12*\n\x0estatus_message\x18\x04 \x01(\tH\x00R\rstatusMessage\x88\x01\x01\x12+\n\x0frun_workflow_id\x18\x05 \x01(\tH\x01R\rrunWorkflowId\x88\x01\x01\x12\x1a\n\x06run_id\x18\x06 \x01(\tH\x02R\x05runId\x88\x01\x01\x123\n\x13workflow_version_id\x18\x07 \x01(\tH\x03R\x11workflowVersionId\x88\x01\x01\x12.\n\x10workflow_version\x18\x08 \x01(\x05H\x04R\x0fworkflowVersion\x88\x01\x01B\x11\n\x0f_status_messageB\x12\n\x10_run_workflow_idB\t\n\x07_run_idB\x16\n\x14_workflow_version_idB\x13\n\x11_workflow_version"\x9d\x01\n!ListWorkflowScheduledRunsResponse\x12B\n\x04runs\x18\x01 \x03(\x0b2..chalk.workflowcatalog.v1.WorkflowScheduledRunR\x04runs\x12$\n\x0bnext_cursor\x18\x02 \x01(\tH\x00R\nnextCursor\x88\x01\x01B\x0e\n\x0c_next_cursor"\xb7\x02\n\x14DesiredWorkflowGroup\x12?\n\x04kind\x18\x01 \x01(\x0e2+.chalk.workflowcatalog.v1.WorkflowGroupKindR\x04kind\x12\x1d\n\ntask_names\x18\x02 \x03(\tR\ttaskNames\x121\n\x05image\x18\x03 \x01(\x0b2\x1b.chalk.sandbox.v1.ImageSpecR\x05image\x12;\n\x04spec\x18\x04 \x01(\x0b2\'.chalk.scalinggroup.v1.ScalingGroupSpecR\x04spec\x12O\n\x07sources\x18\x05 \x03(\x0b25.chalk.externalfunctioncatalog.v1.FunctionSourceMountR\x07sources"\xe4\x03\n\x1aGetOrCreateWorkflowRequest\x12\x1d\n\nrequest_id\x18\x01 \x01(\tR\trequestId\x12#\n\rworkflow_name\x18\x02 \x01(\tR\x0cworkflowName\x12@\n\x06config\x18\x03 \x01(\x0b2(.chalk.workflowcatalog.v1.WorkflowConfigR\x06config\x12B\n\x05tasks\x18\x04 \x03(\x0b2,.chalk.workflowcatalog.v1.WorkflowTaskConfigR\x05tasks\x12F\n\x06groups\x18\x05 \x03(\x0b2..chalk.workflowcatalog.v1.DesiredWorkflowGroupR\x06groups\x12O\n\x07sources\x18\x06 \x03(\x0b25.chalk.externalfunctioncatalog.v1.FunctionSourceMountR\x07sources\x12c\n\x0fsupplied_inputs\x18\x07 \x01(\x0b2:.chalk.externalfunctioncatalog.v1.FunctionDeploymentInputsR\x0esuppliedInputs"\xc7\x01\n\x19GetOrCreateWorkflowResult\x12>\n\x08workflow\x18\x01 \x01(\x0b2".chalk.workflowcatalog.v1.WorkflowR\x08workflow\x12C\n\x07version\x18\x02 \x01(\x0b2).chalk.workflowcatalog.v1.WorkflowVersionR\x07version\x12%\n\x0ereused_version\x18\x03 \x01(\x08R\rreusedVersion"\x7f\n\x19PendingWorkflowImageBuild\x12\x1b\n\tspec_hash\x18\x01 \x01(\tR\x08specHash\x12E\n\x05build\x18\x02 \x01(\x0b2/.chalk.sandbox.v1.GetOrBuildCustomImageResponseR\x05build"i\n\x1aPendingWorkflowImageBuilds\x12K\n\x06builds\x18\x01 \x03(\x0b23.chalk.workflowcatalog.v1.PendingWorkflowImageBuildR\x06builds"\xd0\x02\n\x1bGetOrCreateWorkflowResponse\x12Q\n\x08complete\x18\x01 \x01(\x0b23.chalk.workflowcatalog.v1.GetOrCreateWorkflowResultH\x00R\x08complete\x12j\n\x0emissing_inputs\x18\x02 \x01(\x0b2A.chalk.externalfunctioncatalog.v1.MissingFunctionDeploymentInputsH\x00R\rmissingInputs\x12h\n\x14pending_image_builds\x18\x03 \x01(\x0b24.chalk.workflowcatalog.v1.PendingWorkflowImageBuildsH\x00R\x12pendingImageBuildsB\x08\n\x06result*\xac\x01\n\x1dWorkflowScheduleOverlapPolicy\x120\n,WORKFLOW_SCHEDULE_OVERLAP_POLICY_UNSPECIFIED\x10\x00\x12)\n%WORKFLOW_SCHEDULE_OVERLAP_POLICY_SKIP\x10\x01\x12.\n*WORKFLOW_SCHEDULE_OVERLAP_POLICY_ALLOW_ALL\x10\x02*\xab\x01\n\x14WorkflowVersionState\x12&\n"WORKFLOW_VERSION_STATE_UNSPECIFIED\x10\x00\x12"\n\x1eWORKFLOW_VERSION_STATE_CURRENT\x10\x01\x12"\n\x1eWORKFLOW_VERSION_STATE_SERVING\x10\x02\x12#\n\x1fWORKFLOW_VERSION_STATE_ARCHIVED\x10\x03*x\n\x11WorkflowGroupKind\x12#\n\x1fWORKFLOW_GROUP_KIND_UNSPECIFIED\x10\x00\x12 \n\x1cWORKFLOW_GROUP_KIND_WORKFLOW\x10\x01\x12\x1c\n\x18WORKFLOW_GROUP_KIND_TASK\x10\x02*\xf6\x01\n\x1aWorkflowScheduledRunStatus\x12-\n)WORKFLOW_SCHEDULED_RUN_STATUS_UNSPECIFIED\x10\x00\x12)\n%WORKFLOW_SCHEDULED_RUN_STATUS_PENDING\x10\x01\x12)\n%WORKFLOW_SCHEDULED_RUN_STATUS_STARTED\x10\x02\x12)\n%WORKFLOW_SCHEDULED_RUN_STATUS_SKIPPED\x10\x03\x12(\n$WORKFLOW_SCHEDULED_RUN_STATUS_FAILED\x10\x042\x8a\t\n\x16WorkflowCatalogService\x12\xde\x01\n\x13GetOrCreateWorkflow\x124.chalk.workflowcatalog.v1.GetOrCreateWorkflowRequest\x1a5.chalk.workflowcatalog.v1.GetOrCreateWorkflowResponse"Z\x80}H\x92\xd3\x0eS\n\x16scaling_groups_enabled\x129This action is not enabled. Please contact Chalk Support.\x12r\n\x0bGetWorkflow\x12,.chalk.workflowcatalog.v1.GetWorkflowRequest\x1a-.chalk.workflowcatalog.v1.GetWorkflowResponse"\x06\x90\x02\x01\x80}F\x12x\n\rListWorkflows\x12..chalk.workflowcatalog.v1.ListWorkflowsRequest\x1a/.chalk.workflowcatalog.v1.ListWorkflowsResponse"\x06\x90\x02\x01\x80}F\x12\x87\x01\n\x12GetWorkflowVersion\x123.chalk.workflowcatalog.v1.GetWorkflowVersionRequest\x1a4.chalk.workflowcatalog.v1.GetWorkflowVersionResponse"\x06\x90\x02\x01\x80}F\x12\x8d\x01\n\x14ListWorkflowVersions\x125.chalk.workflowcatalog.v1.ListWorkflowVersionsRequest\x1a6.chalk.workflowcatalog.v1.ListWorkflowVersionsResponse"\x06\x90\x02\x01\x80}F\x12\x9c\x01\n\x19ListWorkflowScheduledRuns\x12:.chalk.workflowcatalog.v1.ListWorkflowScheduledRunsRequest\x1a;.chalk.workflowcatalog.v1.ListWorkflowScheduledRunsResponse"\x06\x90\x02\x01\x80}F\x12\xe7\x01\n\x16ArchiveWorkflowVersion\x127.chalk.workflowcatalog.v1.ArchiveWorkflowVersionRequest\x1a8.chalk.workflowcatalog.v1.ArchiveWorkflowVersionResponse"Z\x80}H\x92\xd3\x0eS\n\x16scaling_groups_enabled\x129This action is not enabled. Please contact Chalk Support.B\xd4\x01\n\x1ccom.chalk.workflowcatalog.v1B\x0cServiceProtoP\x01Z$workflowcatalog/v1;workflowcatalogv1\xa2\x02\x03CWX\xaa\x02\x18Chalk.Workflowcatalog.V1\xca\x02\x18Chalk\\Workflowcatalog\\V1\xe2\x02$Chalk\\Workflowcatalog\\V1\\GPBMetadata\xea\x02\x1aChalk::Workflowcatalog::V1b\x06proto3',
+    b'\n&chalk/workflowcatalog/v1/service.proto\x12\x18chalk.workflowcatalog.v1\x1a\x1fchalk/auth/v1/permissions.proto\x1a chalk/container/v1/service.proto\x1a.chalk/externalfunctioncatalog/v1/service.proto\x1a\x1achalk/flags/v1/flags.proto\x1a\x1echalk/sandbox/v1/service.proto\x1a#chalk/scalinggroup/v1/service.proto\x1a\x1fgoogle/api/field_behavior.proto\x1a\x1egoogle/protobuf/duration.proto\x1a\x1cgoogle/protobuf/struct.proto\x1a\x1fgoogle/protobuf/timestamp.proto"\xcf\x02\n\x16WorkflowScheduleConfig\x12\x12\n\x04name\x18\x01 \x01(\tR\x04name\x12\x1a\n\x08schedule\x18\x03 \x01(\tR\x08schedule\x12/\n\x06inputs\x18\x04 \x01(\x0b2\x17.google.protobuf.StructR\x06inputs\x12K\n\x11execution_timeout\x18\x05 \x01(\x0b2\x19.google.protobuf.DurationH\x00R\x10executionTimeout\x88\x01\x01\x12^\n\x0eoverlap_policy\x18\x06 \x01(\x0e27.chalk.workflowcatalog.v1.WorkflowScheduleOverlapPolicyR\roverlapPolicyB\x14\n\x12_execution_timeoutJ\x04\x08\x02\x10\x03R\x0bdescription"\xac\x03\n\x0eWorkflowConfig\x12%\n\x0bdescription\x18\x01 \x01(\tH\x00R\x0bdescription\x88\x01\x01\x12\x19\n\x05owner\x18\x02 \x01(\tH\x01R\x05owner\x88\x01\x01\x12O\n\x07options\x18\x03 \x03(\x0b25.chalk.workflowcatalog.v1.WorkflowConfig.OptionsEntryR\x07options\x12K\n\x11execution_timeout\x18\x04 \x01(\x0b2\x19.google.protobuf.DurationH\x02R\x10executionTimeout\x88\x01\x01\x12N\n\tschedules\x18\x05 \x03(\x0b20.chalk.workflowcatalog.v1.WorkflowScheduleConfigR\tschedules\x1a:\n\x0cOptionsEntry\x12\x10\n\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B\x0e\n\x0c_descriptionB\x08\n\x06_ownerB\x14\n\x12_execution_timeout"\xac\x02\n\x12WorkflowTaskConfig\x12\x12\n\x04name\x18\x01 \x01(\tR\x04name\x12%\n\x0bdescription\x18\x02 \x01(\tH\x00R\x0bdescription\x88\x01\x01\x128\n\x07timeout\x18\x03 \x01(\x0b2\x19.google.protobuf.DurationH\x01R\x07timeout\x88\x01\x01\x12$\n\x0bmax_retries\x18\x04 \x01(\x05H\x02R\nmaxRetries\x88\x01\x01\x12?\n\x0bretry_delay\x18\x05 \x01(\x0b2\x19.google.protobuf.DurationH\x03R\nretryDelay\x88\x01\x01B\x0e\n\x0c_descriptionB\n\n\x08_timeoutB\x0e\n\x0c_max_retriesB\x0e\n\x0c_retry_delay"f\n\x0cWorkflowSpec\x12\x14\n\x05image\x18\x01 \x01(\tR\x05image\x12@\n\tresources\x18\x02 \x01(\x0b2".chalk.container.v1.ResourceLimitsR\tresources"{\n\x16WorkflowTaskDefinition\x12D\n\x06config\x18\x01 \x01(\x0b2,.chalk.workflowcatalog.v1.WorkflowTaskConfigR\x06config\x12\x1b\n\tspec_hash\x18\x02 \x01(\tR\x08specHash"\xfd\x02\n\x12WorkflowDefinition\x12@\n\x06config\x18\x01 \x01(\x0b2(.chalk.workflowcatalog.v1.WorkflowConfigR\x06config\x12,\n\x12workflow_spec_hash\x18\x02 \x01(\tR\x10workflowSpecHash\x12F\n\x05tasks\x18\x03 \x03(\x0b20.chalk.workflowcatalog.v1.WorkflowTaskDefinitionR\x05tasks\x12M\n\x05specs\x18\x04 \x03(\x0b27.chalk.workflowcatalog.v1.WorkflowDefinition.SpecsEntryR\x05specs\x1a`\n\nSpecsEntry\x12\x10\n\x03key\x18\x01 \x01(\tR\x03key\x12<\n\x05value\x18\x02 \x01(\x0b2&.chalk.workflowcatalog.v1.WorkflowSpecR\x05value:\x028\x01"\x94\x03\n\x14WorkflowVersionGroup\x12\x1b\n\tspec_hash\x18\x01 \x01(\tR\x08specHash\x12(\n\x10scaling_group_id\x18\x02 \x01(\tR\x0escalingGroupId\x129\n\x19scaling_group_revision_id\x18\x03 \x01(\tR\x16scalingGroupRevisionId\x12D\n\x04kind\x18\x04 \x01(\x0e2+.chalk.workflowcatalog.v1.WorkflowGroupKindR\x04kindB\x03\xe0A\x03\x12"\n\ntask_names\x18\x05 \x03(\tR\ttaskNamesB\x03\xe0A\x03\x12"\n\ntask_queue\x18\x06 \x01(\tR\ttaskQueueB\x03\xe0A\x03\x12Z\n\rscaling_group\x18\x07 \x01(\x0b2+.chalk.scalinggroup.v1.ScalingGroupResponseH\x00R\x0cscalingGroupB\x03\xe0A\x03\x88\x01\x01B\x10\n\x0e_scaling_group"\xb3\x02\n\x16WorkflowVersionSummary\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id\x12\x18\n\x07version\x18\x02 \x01(\x05R\x07version\x12D\n\x05state\x18\x03 \x01(\x0e2..chalk.workflowcatalog.v1.WorkflowVersionStateR\x05state\x129\n\ncreated_at\x18\x04 \x01(\x0b2\x1a.google.protobuf.TimestampR\tcreatedAt\x12!\n\x0ccontent_hash\x18\x05 \x01(\tR\x0bcontentHash\x12K\n\x06groups\x18\x06 \x03(\x0b2..chalk.workflowcatalog.v1.WorkflowVersionGroupR\x06groupsB\x03\xe0A\x03"\xc0\x04\n\x0fWorkflowVersion\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id\x12\x1f\n\x0bworkflow_id\x18\x02 \x01(\tR\nworkflowId\x12#\n\rworkflow_name\x18\x03 \x01(\tR\x0cworkflowName\x12\x18\n\x07version\x18\x04 \x01(\x05R\x07version\x12D\n\x05state\x18\x05 \x01(\x0e2..chalk.workflowcatalog.v1.WorkflowVersionStateR\x05state\x12L\n\ndefinition\x18\x06 \x01(\x0b2,.chalk.workflowcatalog.v1.WorkflowDefinitionR\ndefinition\x12F\n\x06groups\x18\x07 \x03(\x0b2..chalk.workflowcatalog.v1.WorkflowVersionGroupR\x06groups\x129\n\ncreated_at\x18\x08 \x01(\x0b2\x1a.google.protobuf.TimestampR\tcreatedAt\x12"\n\ncreated_by\x18\t \x01(\tH\x00R\tcreatedBy\x88\x01\x01\x12@\n\x0barchived_at\x18\n \x01(\x0b2\x1a.google.protobuf.TimestampH\x01R\narchivedAt\x88\x01\x01\x12!\n\x0ccontent_hash\x18\x0b \x01(\tR\x0bcontentHashB\r\n\x0b_created_byB\x0e\n\x0c_archived_at"\xa8\x03\n\x08Workflow\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n\x04name\x18\x02 \x01(\tR\x04name\x129\n\ncreated_at\x18\x03 \x01(\x0b2\x1a.google.protobuf.TimestampR\tcreatedAt\x12"\n\ncreated_by\x18\x04 \x01(\tH\x00R\tcreatedBy\x88\x01\x01\x12Y\n\x0fcurrent_version\x18\x05 \x01(\x0b20.chalk.workflowcatalog.v1.WorkflowVersionSummaryR\x0ecurrentVersion\x12>\n\ndeleted_at\x18\x06 \x01(\x0b2\x1a.google.protobuf.TimestampH\x01R\tdeletedAt\x88\x01\x01\x12`\n\x10active_schedules\x18\x07 \x03(\x0b20.chalk.workflowcatalog.v1.ActiveWorkflowScheduleR\x0factiveSchedulesB\x03\xe0A\x03B\r\n\x0b_created_byB\r\n\x0b_deleted_at"@\n\x16ActiveWorkflowSchedule\x12\x12\n\x04name\x18\x01 \x01(\tR\x04name\x12\x12\n\x04cron\x18\x02 \x01(\tR\x04cron"\xbf\x01\n\x12GetWorkflowRequest\x12!\n\x0bworkflow_id\x18\x01 \x01(\tH\x00R\nworkflowId\x12%\n\rworkflow_name\x18\x02 \x01(\tH\x00R\x0cworkflowName\x127\n\x15include_scaling_group\x18\x03 \x01(\x08H\x01R\x13includeScalingGroup\x88\x01\x01B\x0c\n\nidentifierB\x18\n\x16_include_scaling_group"U\n\x13GetWorkflowResponse\x12>\n\x08workflow\x18\x01 \x01(\x0b2".chalk.workflowcatalog.v1.WorkflowR\x08workflow",\n\x14ListWorkflowsFilters\x12\x14\n\x05names\x18\x01 \x03(\tR\x05names"\x80\x02\n\x14ListWorkflowsRequest\x12H\n\x07filters\x18\x01 \x01(\x0b2..chalk.workflowcatalog.v1.ListWorkflowsFiltersR\x07filters\x12\x1b\n\x06cursor\x18\x02 \x01(\tH\x00R\x06cursor\x88\x01\x01\x12\x19\n\x05limit\x18\x03 \x01(\x05H\x01R\x05limit\x88\x01\x01\x127\n\x15include_scaling_group\x18\x04 \x01(\x08H\x02R\x13includeScalingGroup\x88\x01\x01B\t\n\x07_cursorB\x08\n\x06_limitB\x18\n\x16_include_scaling_group"\x8f\x01\n\x15ListWorkflowsResponse\x12@\n\tworkflows\x18\x01 \x03(\x0b2".chalk.workflowcatalog.v1.WorkflowR\tworkflows\x12$\n\x0bnext_cursor\x18\x02 \x01(\tH\x00R\nnextCursor\x88\x01\x01B\x0e\n\x0c_next_cursor"\x84\x01\n\x12WorkflowVersionRef\x12!\n\x0bworkflow_id\x18\x01 \x01(\tH\x00R\nworkflowId\x12%\n\rworkflow_name\x18\x02 \x01(\tH\x00R\x0cworkflowName\x12\x18\n\x07version\x18\x03 \x01(\x05R\x07versionB\n\n\x08workflow"\xd0\x01\n\x19GetWorkflowVersionRequest\x12\x10\n\x02id\x18\x01 \x01(\tH\x00R\x02id\x12@\n\x03ref\x18\x02 \x01(\x0b2,.chalk.workflowcatalog.v1.WorkflowVersionRefH\x00R\x03ref\x127\n\x15include_scaling_group\x18\x03 \x01(\x08H\x01R\x13includeScalingGroup\x88\x01\x01B\x0c\n\nidentifierB\x18\n\x16_include_scaling_group"r\n\x1aGetWorkflowVersionResponse\x12T\n\x10workflow_version\x18\x01 \x01(\x0b2).chalk.workflowcatalog.v1.WorkflowVersionR\x0fworkflowVersion"\x97\x01\n\x1dArchiveWorkflowVersionRequest\x12\x10\n\x02id\x18\x01 \x01(\tH\x00R\x02id\x12@\n\x03ref\x18\x02 \x01(\x0b2,.chalk.workflowcatalog.v1.WorkflowVersionRefH\x00R\x03ref\x12\x14\n\x05force\x18\x03 \x01(\x08R\x05forceB\x0c\n\nidentifier"v\n\x1eArchiveWorkflowVersionResponse\x12T\n\x10workflow_version\x18\x01 \x01(\x0b2).chalk.workflowcatalog.v1.WorkflowVersionR\x0fworkflowVersion"\xde\x01\n\x1bListWorkflowVersionsRequest\x12\x1f\n\x0bworkflow_id\x18\x01 \x01(\tR\nworkflowId\x12\x1b\n\x06cursor\x18\x02 \x01(\tH\x00R\x06cursor\x88\x01\x01\x12\x19\n\x05limit\x18\x03 \x01(\x05H\x01R\x05limit\x88\x01\x01\x127\n\x15include_scaling_group\x18\x04 \x01(\x08H\x02R\x13includeScalingGroup\x88\x01\x01B\t\n\x07_cursorB\x08\n\x06_limitB\x18\n\x16_include_scaling_group"\xa2\x01\n\x1cListWorkflowVersionsResponse\x12L\n\x08versions\x18\x01 \x03(\x0b20.chalk.workflowcatalog.v1.WorkflowVersionSummaryR\x08versions\x12$\n\x0bnext_cursor\x18\x02 \x01(\tH\x00R\nnextCursor\x88\x01\x01B\x0e\n\x0c_next_cursor"\xbc\x01\n ListWorkflowScheduledRunsFilters\x12(\n\rschedule_name\x18\x01 \x01(\tH\x00R\x0cscheduleName\x88\x01\x01\x12Q\n\x06status\x18\x02 \x01(\x0e24.chalk.workflowcatalog.v1.WorkflowScheduledRunStatusH\x01R\x06status\x88\x01\x01B\x10\n\x0e_schedule_nameB\t\n\x07_status"\x9b\x02\n ListWorkflowScheduledRunsRequest\x12!\n\x0bworkflow_id\x18\x01 \x01(\tH\x00R\nworkflowId\x12%\n\rworkflow_name\x18\x02 \x01(\tH\x00R\x0cworkflowName\x12T\n\x07filters\x18\x03 \x01(\x0b2:.chalk.workflowcatalog.v1.ListWorkflowScheduledRunsFiltersR\x07filters\x12\x1b\n\x06cursor\x18\x04 \x01(\tH\x01R\x06cursor\x88\x01\x01\x12\x19\n\x05limit\x18\x05 \x01(\x05H\x02R\x05limit\x88\x01\x01B\n\n\x08workflowB\t\n\x07_cursorB\x08\n\x06_limit"\x91\x04\n\x14WorkflowScheduledRun\x12\x0e\n\x02id\x18\t \x01(\tR\x02id\x12#\n\rschedule_name\x18\x01 \x01(\tR\x0cscheduleName\x12L\n\x06status\x18\x02 \x01(\x0e24.chalk.workflowcatalog.v1.WorkflowScheduledRunStatusR\x06status\x12=\n\x0cscheduled_at\x18\x03 \x01(\x0b2\x1a.google.protobuf.TimestampR\x0bscheduledAt\x12*\n\x0estatus_message\x18\x04 \x01(\tH\x00R\rstatusMessage\x88\x01\x01\x12+\n\x0frun_workflow_id\x18\x05 \x01(\tH\x01R\rrunWorkflowId\x88\x01\x01\x12\x1a\n\x06run_id\x18\x06 \x01(\tH\x02R\x05runId\x88\x01\x01\x123\n\x13workflow_version_id\x18\x07 \x01(\tH\x03R\x11workflowVersionId\x88\x01\x01\x12.\n\x10workflow_version\x18\x08 \x01(\x05H\x04R\x0fworkflowVersion\x88\x01\x01B\x11\n\x0f_status_messageB\x12\n\x10_run_workflow_idB\t\n\x07_run_idB\x16\n\x14_workflow_version_idB\x13\n\x11_workflow_version"\x9d\x01\n!ListWorkflowScheduledRunsResponse\x12B\n\x04runs\x18\x01 \x03(\x0b2..chalk.workflowcatalog.v1.WorkflowScheduledRunR\x04runs\x12$\n\x0bnext_cursor\x18\x02 \x01(\tH\x00R\nnextCursor\x88\x01\x01B\x0e\n\x0c_next_cursor"\xb7\x02\n\x14DesiredWorkflowGroup\x12?\n\x04kind\x18\x01 \x01(\x0e2+.chalk.workflowcatalog.v1.WorkflowGroupKindR\x04kind\x12\x1d\n\ntask_names\x18\x02 \x03(\tR\ttaskNames\x121\n\x05image\x18\x03 \x01(\x0b2\x1b.chalk.sandbox.v1.ImageSpecR\x05image\x12;\n\x04spec\x18\x04 \x01(\x0b2\'.chalk.scalinggroup.v1.ScalingGroupSpecR\x04spec\x12O\n\x07sources\x18\x05 \x03(\x0b25.chalk.externalfunctioncatalog.v1.FunctionSourceMountR\x07sources"\xe4\x03\n\x1aGetOrCreateWorkflowRequest\x12\x1d\n\nrequest_id\x18\x01 \x01(\tR\trequestId\x12#\n\rworkflow_name\x18\x02 \x01(\tR\x0cworkflowName\x12@\n\x06config\x18\x03 \x01(\x0b2(.chalk.workflowcatalog.v1.WorkflowConfigR\x06config\x12B\n\x05tasks\x18\x04 \x03(\x0b2,.chalk.workflowcatalog.v1.WorkflowTaskConfigR\x05tasks\x12F\n\x06groups\x18\x05 \x03(\x0b2..chalk.workflowcatalog.v1.DesiredWorkflowGroupR\x06groups\x12O\n\x07sources\x18\x06 \x03(\x0b25.chalk.externalfunctioncatalog.v1.FunctionSourceMountR\x07sources\x12c\n\x0fsupplied_inputs\x18\x07 \x01(\x0b2:.chalk.externalfunctioncatalog.v1.FunctionDeploymentInputsR\x0esuppliedInputs"\xc7\x01\n\x19GetOrCreateWorkflowResult\x12>\n\x08workflow\x18\x01 \x01(\x0b2".chalk.workflowcatalog.v1.WorkflowR\x08workflow\x12C\n\x07version\x18\x02 \x01(\x0b2).chalk.workflowcatalog.v1.WorkflowVersionR\x07version\x12%\n\x0ereused_version\x18\x03 \x01(\x08R\rreusedVersion"\x7f\n\x19PendingWorkflowImageBuild\x12\x1b\n\tspec_hash\x18\x01 \x01(\tR\x08specHash\x12E\n\x05build\x18\x02 \x01(\x0b2/.chalk.sandbox.v1.GetOrBuildCustomImageResponseR\x05build"i\n\x1aPendingWorkflowImageBuilds\x12K\n\x06builds\x18\x01 \x03(\x0b23.chalk.workflowcatalog.v1.PendingWorkflowImageBuildR\x06builds"\xd0\x02\n\x1bGetOrCreateWorkflowResponse\x12Q\n\x08complete\x18\x01 \x01(\x0b23.chalk.workflowcatalog.v1.GetOrCreateWorkflowResultH\x00R\x08complete\x12j\n\x0emissing_inputs\x18\x02 \x01(\x0b2A.chalk.externalfunctioncatalog.v1.MissingFunctionDeploymentInputsH\x00R\rmissingInputs\x12h\n\x14pending_image_builds\x18\x03 \x01(\x0b24.chalk.workflowcatalog.v1.PendingWorkflowImageBuildsH\x00R\x12pendingImageBuildsB\x08\n\x06result*\xac\x01\n\x1dWorkflowScheduleOverlapPolicy\x120\n,WORKFLOW_SCHEDULE_OVERLAP_POLICY_UNSPECIFIED\x10\x00\x12)\n%WORKFLOW_SCHEDULE_OVERLAP_POLICY_SKIP\x10\x01\x12.\n*WORKFLOW_SCHEDULE_OVERLAP_POLICY_ALLOW_ALL\x10\x02*\xab\x01\n\x14WorkflowVersionState\x12&\n"WORKFLOW_VERSION_STATE_UNSPECIFIED\x10\x00\x12"\n\x1eWORKFLOW_VERSION_STATE_CURRENT\x10\x01\x12"\n\x1eWORKFLOW_VERSION_STATE_SERVING\x10\x02\x12#\n\x1fWORKFLOW_VERSION_STATE_ARCHIVED\x10\x03*x\n\x11WorkflowGroupKind\x12#\n\x1fWORKFLOW_GROUP_KIND_UNSPECIFIED\x10\x00\x12 \n\x1cWORKFLOW_GROUP_KIND_WORKFLOW\x10\x01\x12\x1c\n\x18WORKFLOW_GROUP_KIND_TASK\x10\x02*\xf6\x01\n\x1aWorkflowScheduledRunStatus\x12-\n)WORKFLOW_SCHEDULED_RUN_STATUS_UNSPECIFIED\x10\x00\x12)\n%WORKFLOW_SCHEDULED_RUN_STATUS_PENDING\x10\x01\x12)\n%WORKFLOW_SCHEDULED_RUN_STATUS_STARTED\x10\x02\x12)\n%WORKFLOW_SCHEDULED_RUN_STATUS_SKIPPED\x10\x03\x12(\n$WORKFLOW_SCHEDULED_RUN_STATUS_FAILED\x10\x042\x8a\t\n\x16WorkflowCatalogService\x12\xde\x01\n\x13GetOrCreateWorkflow\x124.chalk.workflowcatalog.v1.GetOrCreateWorkflowRequest\x1a5.chalk.workflowcatalog.v1.GetOrCreateWorkflowResponse"Z\x80}H\x92\xd3\x0eS\n\x16scaling_groups_enabled\x129This action is not enabled. Please contact Chalk Support.\x12r\n\x0bGetWorkflow\x12,.chalk.workflowcatalog.v1.GetWorkflowRequest\x1a-.chalk.workflowcatalog.v1.GetWorkflowResponse"\x06\x90\x02\x01\x80}F\x12x\n\rListWorkflows\x12..chalk.workflowcatalog.v1.ListWorkflowsRequest\x1a/.chalk.workflowcatalog.v1.ListWorkflowsResponse"\x06\x90\x02\x01\x80}F\x12\x87\x01\n\x12GetWorkflowVersion\x123.chalk.workflowcatalog.v1.GetWorkflowVersionRequest\x1a4.chalk.workflowcatalog.v1.GetWorkflowVersionResponse"\x06\x90\x02\x01\x80}F\x12\x8d\x01\n\x14ListWorkflowVersions\x125.chalk.workflowcatalog.v1.ListWorkflowVersionsRequest\x1a6.chalk.workflowcatalog.v1.ListWorkflowVersionsResponse"\x06\x90\x02\x01\x80}F\x12\x9c\x01\n\x19ListWorkflowScheduledRuns\x12:.chalk.workflowcatalog.v1.ListWorkflowScheduledRunsRequest\x1a;.chalk.workflowcatalog.v1.ListWorkflowScheduledRunsResponse"\x06\x90\x02\x01\x80}F\x12\xe7\x01\n\x16ArchiveWorkflowVersion\x127.chalk.workflowcatalog.v1.ArchiveWorkflowVersionRequest\x1a8.chalk.workflowcatalog.v1.ArchiveWorkflowVersionResponse"Z\x80}H\x92\xd3\x0eS\n\x16scaling_groups_enabled\x129This action is not enabled. Please contact Chalk Support.B\xd4\x01\n\x1ccom.chalk.workflowcatalog.v1B\x0cServiceProtoP\x01Z$workflowcatalog/v1;workflowcatalogv1\xa2\x02\x03CWX\xaa\x02\x18Chalk.Workflowcatalog.V1\xca\x02\x18Chalk\\Workflowcatalog\\V1\xe2\x02$Chalk\\Workflowcatalog\\V1\\GPBMetadata\xea\x02\x1aChalk::Workflowcatalog::V1b\x06proto3',
     [
         permissions_pb.desc(),
         service_pb.desc(),
@@ -1709,6 +1748,7 @@ _DESC = file_desc(
         "ArchiveWorkflowVersionResponse": ArchiveWorkflowVersionResponse,
         "ListWorkflowVersionsRequest": ListWorkflowVersionsRequest,
         "ListWorkflowVersionsResponse": ListWorkflowVersionsResponse,
+        "ListWorkflowScheduledRunsFilters": ListWorkflowScheduledRunsFilters,
         "ListWorkflowScheduledRunsRequest": ListWorkflowScheduledRunsRequest,
         "WorkflowScheduledRun": WorkflowScheduledRun,
         "ListWorkflowScheduledRunsResponse": ListWorkflowScheduledRunsResponse,
