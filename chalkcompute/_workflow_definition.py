@@ -17,8 +17,7 @@ import threading
 import weakref
 from collections.abc import Callable, Coroutine, Mapping, Sequence
 from concurrent.futures import Future, wait
-import dataclasses
-from dataclasses import KW_ONLY, dataclass, field
+from dataclasses import KW_ONLY, dataclass, field, replace
 from datetime import timedelta
 from typing import Any, Generic, Literal, ParamSpec, TypeVar, overload
 
@@ -32,6 +31,7 @@ from chalkcompute._function import (
 from chalkcompute._image import Image
 from chalkcompute._remote_workflow import RemoteWorkflow, WorkflowRunHandle, _json_input
 from chalkcompute._workflow_deployment import (
+    DEFAULT_SCHEDULE_NAME,
     Resources,
     get_or_create_workflow,
     prepare_workflow_deployment,
@@ -54,8 +54,6 @@ _WORKER_ENV_VAR = "CHALK_WORKFLOW_WORKER"
 
 # Matches the workflow catalog's limit, which keeps the IDs of a schedule's runs short enough.
 _MAX_SCHEDULE_NAME_LENGTH = 200
-# The name of a workflow's schedule given without one.
-_DEFAULT_SCHEDULE_NAME = "default"
 
 
 @dataclass(frozen=True)
@@ -77,7 +75,7 @@ class Schedule:
         JSON values. Without inputs, the workflow must take no parameters.
     timeout
         Maximum duration of each scheduled run, such as ``"2h"``. Defaults to the
-        workflow's timeout.
+        workflow's ``timeout``; with neither, scheduled runs have no time limit.
     overlap
         What a firing does while this schedule's previous run is still open:
         ``"skip"`` (the default) starts nothing, ``"allow_all"`` starts another run.
@@ -104,8 +102,14 @@ class Schedule:
             raise TypeError("schedule must be a string")
         object.__setattr__(self, "schedule", normalized)
         if self.name is not None:
-            if not isinstance(self.name, str) or not self.name.strip():
-                raise ValueError(f"name must be a non-empty string, got {self.name!r}")
+            if not isinstance(self.name, str):
+                raise TypeError(
+                    f"name must be a string, got {type(self.name).__name__}"
+                )
+            # Names that differ only in surrounding spaces would label runs alike.
+            object.__setattr__(self, "name", self.name.strip())
+            if not self.name:
+                raise ValueError("name must be a non-empty string")
             if len(self.name) > _MAX_SCHEDULE_NAME_LENGTH:
                 raise ValueError(
                     f"name must be at most {_MAX_SCHEDULE_NAME_LENGTH} characters, got "
@@ -182,7 +186,7 @@ def _resolve_schedules(
     resolved: list[Schedule] = []
     seen: set[str] = set()
     for item in declared:
-        item = dataclasses.replace(item, name=item.name or _DEFAULT_SCHEDULE_NAME)
+        item = replace(item, name=item.name or DEFAULT_SCHEDULE_NAME)
         assert item.name is not None
         if item.name in seen:
             raise ValueError(
@@ -262,10 +266,12 @@ class Workflow(Generic[P, R]):
         definition: WorkflowDefinition[P, R],
         resources: Resources,
         schedules: Sequence[Schedule] = (),
+        timeout: timedelta | None = None,
     ) -> None:
         self._definition = definition
         self._resources = resources
         self._schedules = tuple(schedules)
+        self._timeout = timeout
         self._client = ConnectClient()
         self._lock = threading.Lock()
         self._state = _DeployState.PENDING
@@ -374,6 +380,7 @@ class Workflow(Generic[P, R]):
                 self._resources,
                 [(task, _task_resources.get(task, Resources())) for task in tasks],
                 schedules=self._schedules,
+                timeout=self._timeout,
             ),
             poll_interval=poll_interval,
             timeout=build_timeout,
@@ -506,6 +513,7 @@ def workflow(
     cpu: str | int | float | None = None,
     memory: str | None = None,
     gpu: str | None = None,
+    timeout: str | timedelta | None = None,
     schedule: str | Schedule | None = None,
     schedules: Sequence[Schedule] | None = None,
 ) -> Callable[[Callable[P, Coroutine[Any, Any, R]]], Workflow[P, R]]: ...
@@ -519,6 +527,7 @@ def workflow(
     cpu: str | int | float | None = None,
     memory: str | None = None,
     gpu: str | None = None,
+    timeout: str | timedelta | None = None,
     schedule: str | Schedule | None = None,
     schedules: Sequence[Schedule] | None = None,
 ) -> Any:
@@ -535,6 +544,9 @@ def workflow(
         Memory request for the workflow's workers, such as ``"2Gi"``.
     gpu
         GPU for the workflow's workers, such as ``"nvidia-l4"``.
+    timeout
+        Maximum duration of each run, such as ``"4h"``, counted from its start and
+        including the time it waits for workers. Unset, runs have no time limit.
     schedule
         Run the workflow on a schedule: a crontab or duration such as ``"3h"``, or
         a :class:`Schedule` with the inputs, timeout and overlap policy of the runs
@@ -572,11 +584,12 @@ def workflow(
     ... async def refresh(mode: str) -> None: ...
     """
     resources = Resources.create(image=image, cpu=cpu, memory=memory, gpu=gpu)
+    run_timeout = None if timeout is None else parse_duration("timeout", timeout)
 
     def decorator(f: Callable[..., Coroutine[Any, Any, Any]]) -> Workflow[Any, Any]:
         # Checked before registering, so a rejected workflow leaves nothing behind.
         resolved = _resolve_schedules(schedule, schedules, f)
-        result = Workflow(define_workflow(f), resources, resolved)
+        result = Workflow(define_workflow(f), resources, resolved, run_timeout)
         if not result._in_container:
             _exit_workflows[result.name] = result
         return result

@@ -1,3 +1,4 @@
 - add `schedule=` and `schedules=` to `@cc.workflow`: a crontab or duration string, or `cc.Schedule(..., name=, inputs=, timeout=, overlap=)`, sent with the deploy as the version's named schedules
 - check each schedule when the workflow is defined: inputs must match the workflow's parameters, a schedule without inputs needs a workflow that takes none, and names must be unique
 - report the deployed workflow's active schedules as `WorkflowVersionInfo.schedules`
+- add `timeout=` to `@cc.workflow`, which bounds each of the workflow's runs and is the default timeout of its scheduled runs

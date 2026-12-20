@@ -800,6 +800,36 @@ def test_several_named_schedules_are_sent(server):
     assert full.overlap_policy == pb.WorkflowScheduleOverlapPolicy.SKIP
 
 
+def test_a_workflows_timeout_bounds_its_runs(server):
+    _define(timeout="4h").deploy()
+    (request,) = server.ensures
+    assert request.config is not None
+    assert request.config.execution_timeout is not None
+    assert request.config.execution_timeout.to_timedelta().total_seconds() == 4 * 3600
+
+
+def test_a_workflow_without_a_timeout_sends_none(server):
+    _define().deploy()
+    (request,) = server.ensures
+    assert request.config is not None
+    assert request.config.execution_timeout is None
+
+
+def test_explicit_empty_inputs_are_sent(server):
+    _define(schedule=cc.Schedule("3h", inputs={})).deploy()
+    (schedule,) = _schedules_of(server)
+    assert schedule.inputs is not None
+    assert schedule.inputs.to_python() == {}
+
+
+def test_a_schedule_name_is_stripped(server):
+    assert cc.Schedule("3h", name=" full ").name == "full"
+    with pytest.raises(ValueError, match="two schedules named 'default'"):
+        _define_scheduled(
+            schedules=[cc.Schedule("3h"), cc.Schedule("1h", name="default ")]
+        )
+
+
 def test_a_workflow_without_schedules_sends_none(server):
     _define().deploy()
     assert _schedules_of(server) == []
@@ -880,6 +910,17 @@ def test_a_schedule_without_inputs_needs_a_workflow_without_parameters(server):
             ValueError,
             "name must be a non-empty string",
         ),
+        (
+            lambda: cc.Schedule("6h", name="  "),
+            ValueError,
+            "name must be a non-empty string",
+        ),
+        (
+            lambda: cc.Schedule("6h", name=5),
+            TypeError,
+            "name must be a string, got int",
+        ),
+        (lambda: _define(timeout="soon"), ValueError, "timeout must be"),
         (
             lambda: cc.Schedule("6h", name="n" * 201),
             ValueError,

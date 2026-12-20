@@ -347,6 +347,9 @@ def _with_runtime(image: Image, wheel: str | None) -> Image:
     return image.pip_install([f"chalkcompute[temporal_worker]=={version}"])
 
 
+# The name of a workflow's schedule given without one.
+DEFAULT_SCHEDULE_NAME = "default"
+
 _OVERLAP_POLICIES = {
     None: service_pb.WorkflowScheduleOverlapPolicy.UNSPECIFIED,
     "skip": service_pb.WorkflowScheduleOverlapPolicy.SKIP,
@@ -360,11 +363,12 @@ def _schedule_configs(
     """The version's schedules. Each has its name by now; see ``_resolve_schedules``."""
     return [
         service_pb.WorkflowScheduleConfig(
-            # _resolve_schedules names every schedule; an unnamed one is "default".
-            name=schedule.name or "default",
+            # _resolve_schedules names every schedule.
+            name=schedule.name or DEFAULT_SCHEDULE_NAME,
             schedule=schedule.schedule,
+            # Explicit empty inputs are inputs, so only None leaves them unset.
             inputs=Struct.from_python(dict(schedule.inputs))
-            if schedule.inputs
+            if schedule.inputs is not None
             else None,
             # Schedule parses its timeout into a timedelta.
             execution_timeout=_duration(cast("timedelta | None", schedule.timeout)),
@@ -380,6 +384,7 @@ def prepare_workflow_deployment(
     tasks: Sequence[tuple[TaskDefinition[Any, Any], Resources]],
     *,
     schedules: Sequence[Schedule] = (),
+    timeout: timedelta | None = None,
 ) -> WorkflowDeployment:
     """Build the request that deploys ``definition`` with ``tasks``."""
     resources = resources.inherit(Resources(image=Image.debian_slim()))
@@ -466,6 +471,7 @@ def prepare_workflow_deployment(
             workflow_name=definition.name,
             config=service_pb.WorkflowConfig(
                 description=definition.description,
+                execution_timeout=_duration(timeout),
                 schedules=_schedule_configs(schedules),
             ),
             tasks=[
