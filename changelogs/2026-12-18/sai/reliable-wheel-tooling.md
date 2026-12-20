@@ -1,0 +1,1 @@
+- Reduce wheel release failures by using prebuilt protoc on macOS and retrying interrupted downloads of verified build tools on Linux.
