@@ -144,6 +144,13 @@ def default_worker_name(source_path: str) -> str:
 
 
 def _source_path_for(workflow: Any) -> str:
+    from chalkcompute._workflow_definition import Workflow
+
+    if isinstance(workflow, Workflow):
+        raise TypeError(
+            f"run_workflow() takes a chalk.workflows workflow. {workflow.name!r} uses "
+            + f"@chalkcompute.workflow; call {workflow.name}.run(...) instead."
+        )
     fn = getattr(workflow, "fn", None)
     if fn is None:
         raise TypeError(f"Expected a @workflow-decorated function, got {workflow!r}")

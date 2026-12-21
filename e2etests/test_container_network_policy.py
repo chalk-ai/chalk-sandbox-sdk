@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import ipaddress
 import socket
 import time
 import traceback
 import uuid
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
+from typing import Literal
 
 import pytest
 
@@ -19,101 +22,39 @@ HTTP_CONNECT_TIMEOUT = 20
 HTTP_MAX_TIME = 60
 DENY_HTTP_CONNECT_TIMEOUT = 2
 DENY_HTTP_MAX_TIME = 5
-if ".meta.ci.chalk.dev" in CHALK_API_SERVER:
-    INTERNAL_FIXTURE_SUFFIX = "netpol-e2e.demo.internal.aws.chalk.dev"
-else:
-    INTERNAL_FIXTURE_SUFFIX = "staging.internal.gcp.chalk.dev"
-POLICY_READY_DOMAIN = "policy-ready." + INTERNAL_FIXTURE_SUFFIX
+# Private destinations are blocked before they reach the HTTP policy proxy.
+PRIVATE_FIXTURE_HOST = (
+    "cidr-allowed.netpol-e2e.demo.internal.aws.chalk.dev"
+    if ".meta.ci.chalk.dev" in CHALK_API_SERVER
+    else "cidr-allowed.staging.internal.gcp.chalk.dev"
+)
+POLICY_READY_DOMAIN = "example.com"
 POLICY_READY_URL = "http://" + POLICY_READY_DOMAIN + "/status/200"
-LOCAL_ECHO_PORT = 8080
-LOCAL_ECHO_ENTRYPOINT = f"""set -e
-PYTHON=$(command -v python3 || command -v python)
-"$PYTHON" - <<'PY' &
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+PUBLIC_HOST = "www.example.com"
+# TEST-NET-1 cannot serve the response. The proxy has to resolve the hostname.
+TEST_NET_IP = "192.0.2.1"
 
-class Handler(BaseHTTPRequestHandler):
-    def do_GET(self):
-        body = "\\n".join(
-            f"{{key.lower()}}: {{value}}" for key, value in self.headers.items()
-        ).encode()
-        self.send_response(200)
-        self.send_header("content-type", "text/plain")
-        self.send_header("content-length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def log_message(self, format, *args):
-        pass
-
-
-ThreadingHTTPServer(("127.0.0.1", {LOCAL_ECHO_PORT}), Handler).serve_forever()
-PY
-sleep 600
-"""
-
-CIDR_ALLOWED_DOMAIN = "cidr-allowed." + INTERNAL_FIXTURE_SUFFIX
-CIDR_BLOCKED_DOMAIN = "cidr-blocked." + INTERNAL_FIXTURE_SUFFIX
-HOST_ROUTE_DENIED_DOMAIN = "host-route-denied." + INTERNAL_FIXTURE_SUFFIX
-
-ALLOWED_EXACT_DOMAIN = "allowed." + INTERNAL_FIXTURE_SUFFIX
-ALLOWED_WILDCARD_SUFFIX = "allowed-wildcard." + INTERNAL_FIXTURE_SUFFIX
-ALLOWED_WILDCARD_CHILD_DOMAIN = "child." + ALLOWED_WILDCARD_SUFFIX
-BLOCKED_DOMAIN = "blocked." + INTERNAL_FIXTURE_SUFFIX
-
-DOMAIN_FRONTING_SNI = "fronting-allowed." + INTERNAL_FIXTURE_SUFFIX
-DOMAIN_FRONTING_BLOCKED_HOST = "fronting-blocked." + INTERNAL_FIXTURE_SUFFIX
-JUKED_DESTINATION_DOMAIN = "juked." + INTERNAL_FIXTURE_SUFFIX
-
-MATCH_DOMAIN = "match." + INTERNAL_FIXTURE_SUFFIX
-TRANSFORM_DOMAIN = "transform." + INTERNAL_FIXTURE_SUFFIX
-FORWARD_DOMAIN = "forward." + INTERNAL_FIXTURE_SUFFIX
-MATCH_FORWARD_DOMAIN = "match-forward." + INTERNAL_FIXTURE_SUFFIX
-TRANSFORM_FORWARD_DOMAIN = "transform-forward." + INTERNAL_FIXTURE_SUFFIX
-MATCH_TRANSFORM_FORWARD_DOMAIN = "match-transform-forward." + INTERNAL_FIXTURE_SUFFIX
-
-DOMAIN_ALLOW_PATTERNS = [
-    ALLOWED_EXACT_DOMAIN,
-    "*." + ALLOWED_WILDCARD_SUFFIX,
-]
-ALLOWED_DOMAINS = [
-    ALLOWED_EXACT_DOMAIN,
-    ALLOWED_WILDCARD_CHILD_DOMAIN,
-]
-TRANSFORM_HEADER_VALUE = "transformed-by-envoy"
-TRANSFORM_OVERWRITE_VALUE = "overwritten-by-envoy"
-FORWARD_HEADER_VALUE = "forwarded-by-envoy"
-
-POLICY_CASE_NAMES = [
+STANDARD_POLICY_CASE_NAMES = [
     "allowall",
     "denyall",
     "subnets-only",
     "domains-only",
     "domains-and-subnets",
+]
+POLICY_CASE_NAMES = [
+    *STANDARD_POLICY_CASE_NAMES,
     "juked-destination",
     "domain-fronting",
     "deny-route-over-allowed-route",
     "deny-route-over-allowed-host",
     "match-rules",
-    "forward-rules",
-    "transform-rules",
-    "rule-combinations",
-]
-FORWARDING_POLICY_CASE_NAMES = [
-    "forward-rules",
-    "transform-rules",
-    "rule-combinations",
 ]
 ROUTE_BLOCK_READY_CASE_NAMES = {
     "subnets-only",
     "deny-route-over-allowed-route",
     "deny-route-over-allowed-host",
 }
-NON_FORWARDING_POLICY_CASE_NAMES = [
-    case_name
-    for case_name in POLICY_CASE_NAMES
-    if case_name not in FORWARDING_POLICY_CASE_NAMES
-]
 MAX_PARALLEL_POLICY_CASES = 5
 
 
@@ -126,125 +67,68 @@ class CidrProbe:
 
 @dataclass(frozen=True)
 class PolicyTargets:
-    allowed_cidr_probes: list[CidrProbe]
-    blocked_cidr_probes: list[CidrProbe]
-    denied_allowed_cidr_probes: list[CidrProbe]
-    denied_allowed_host_probe: CidrProbe
-    blocked_domains: list[str]
-    juked_destination_ip: str
-    transform_connect_ip: str
+    allowed: CidrProbe
+    blocked: CidrProbe
+    private: CidrProbe
 
 
 @dataclass(frozen=True)
 class DnsProbe:
     name: str
-    category: str
-    expected_ok: bool
     domain: str
+    resolves: bool
+
+
+HttpExpectation = Literal[
+    "matched",
+    "example_page",
+    "route_denied",
+    "forbidden",
+    "empty_403",
+    "unlisted",
+]
 
 
 @dataclass(frozen=True)
 class HttpProbe:
     name: str
-    kind: str
-    category: str
-    expected_ok: bool
+    expected: HttpExpectation
     url: str
     method: str = "GET"
     header: str | None = None
     connect_to: str | None = None
-    pass_mode: str = "firewall"
-    body_contains: str | None = None
 
 
 @dataclass(frozen=True)
 class PolicyCase:
     name: str
     policy: NetworkPolicy
-    probes: list[DnsProbe | HttpProbe]
-    local_echo: bool = False
-
-
-@dataclass(frozen=True)
-class ProbeRecord:
-    name: str
-    expected_ok: bool
-    ok: bool
-    exit_code: int
-    target: str
-    status: str | None = None
-    stderr: str = ""
-    body_sample: str = ""
+    probes: Sequence[DnsProbe | HttpProbe]
 
 
 @pytest.fixture(scope="module")
 def policy_targets() -> PolicyTargets:
-    allowed_cidr_probe = _resolve_cidr_probe(CIDR_ALLOWED_DOMAIN)
-    blocked_cidr_probe = _resolve_cidr_probe(CIDR_BLOCKED_DOMAIN)
-    denied_allowed_host_probe = _resolve_cidr_probe(HOST_ROUTE_DENIED_DOMAIN)
-    fixture_ips = {
-        allowed_cidr_probe.target,
-        blocked_cidr_probe.target,
-        denied_allowed_host_probe.target,
-    }
-    if len(fixture_ips) != 3:
-        raise RuntimeError(
-            "internal network-policy CIDR fixtures must resolve to distinct IPv4 "
-            "addresses: "
-            + ", ".join(
-                [
-                    allowed_cidr_probe.host + "=" + allowed_cidr_probe.target,
-                    blocked_cidr_probe.host + "=" + blocked_cidr_probe.target,
-                    denied_allowed_host_probe.host
-                    + "="
-                    + denied_allowed_host_probe.target,
-                ]
-            )
-        )
-    return PolicyTargets(
-        allowed_cidr_probes=[allowed_cidr_probe],
-        blocked_cidr_probes=[blocked_cidr_probe],
-        denied_allowed_cidr_probes=[blocked_cidr_probe],
-        denied_allowed_host_probe=denied_allowed_host_probe,
-        blocked_domains=[BLOCKED_DOMAIN],
-        juked_destination_ip=blocked_cidr_probe.target,
-        transform_connect_ip=denied_allowed_host_probe.target,
-    )
+    fixture = _resolve_cidr_probe(PRIVATE_FIXTURE_HOST)
+    assert ipaddress.ip_address(fixture.target) in ipaddress.ip_network("10.0.0.0/8")
+    host_ips = set(_resolve_ipv4_candidates(PUBLIC_HOST))
+    allowed = _resolve_cidr_probe("example.org", exclude=host_ips)
+    blocked = _resolve_cidr_probe("example.net", exclude=host_ips | {allowed.target})
+    assert ipaddress.ip_address(allowed.target).is_global, allowed
+    assert ipaddress.ip_address(blocked.target).is_global, blocked
+    return PolicyTargets(allowed, blocked, private=fixture)
 
 
 @needs_staging
 def test_host_container_network_policy(
     policy_targets: PolicyTargets,
 ) -> None:
-    _assert_policy_cases(NON_FORWARDING_POLICY_CASE_NAMES, policy_targets)
-
-
-@needs_staging
-@pytest.mark.xfail(
-    reason=(
-        "forward_url is rendered consistently with the hypervisor e2e suite, "
-        "but SDK HOST containers do not currently expose workload localhost "
-        "to Envoy"
-    ),
-    strict=True,
-)
-def test_host_container_network_policy_forwarding(
-    policy_targets: PolicyTargets,
-) -> None:
-    _assert_policy_cases(FORWARDING_POLICY_CASE_NAMES, policy_targets)
-
-
-def _assert_policy_cases(
-    case_names: list[str],
-    policy_targets: PolicyTargets,
-) -> None:
     failures_by_case: dict[str, list[str]] = {}
 
     with ThreadPoolExecutor(
-        max_workers=min(MAX_PARALLEL_POLICY_CASES, len(case_names))
+        max_workers=min(MAX_PARALLEL_POLICY_CASES, len(POLICY_CASE_NAMES))
     ) as executor:
         futures = {}
-        for case_name in case_names:
+        for case_name in POLICY_CASE_NAMES:
             futures[
                 executor.submit(
                     _run_policy_case,
@@ -271,27 +155,35 @@ def _assert_policy_cases(
 
 def _run_policy_case(case: PolicyCase) -> list[str]:
     print(f"[{case.name}] starting", flush=True)
-    container = _run_netshoot_container(
-        f"test-network-policy-{case.name}",
+    container = Container(
+        image=NETSHOOT_IMAGE,
+        name=f"test-network-policy-{case.name}-{uuid.uuid4().hex[:8]}",
+        compute_class=ComputeClass.HOST,
         network_policy=case.policy,
-        local_echo=case.local_echo,
+        entrypoint=["sleep", "600"],
     )
     try:
+        container.run()
         print(f"[{case.name}] waiting for policy readiness", flush=True)
         _wait_for_network_policy_ready(container, case.name)
         print(f"[{case.name}] policy ready", flush=True)
-        if case.local_echo:
-            _wait_for_local_echo(container)
         print(f"[{case.name}] running {len(case.probes)} probes", flush=True)
-        records = [_run_probe(container, probe) for probe in case.probes]
-        failures = _validate_records(case.probes, records)
+        assert len({probe.name for probe in case.probes}) == len(case.probes), (
+            "duplicate probe names"
+        )
+        failures = []
+        for probe in case.probes:
+            failure = _run_probe(container, probe)
+            if failure:
+                failures.append(failure)
         if failures:
             print(f"[{case.name}] failed", flush=True)
         else:
             print(f"[{case.name}] passed", flush=True)
         return failures
     finally:
-        _stop_quietly(container)
+        if container.id is not None:
+            _stop_quietly(container)
 
 
 def _format_case_failures(failures_by_case: dict[str, list[str]]) -> str:
@@ -303,29 +195,6 @@ def _format_case_failures(failures_by_case: dict[str, list[str]]) -> str:
         lines.append(f"[{case_name}]")
         lines.extend("  - " + failure for failure in failures)
     return "\n".join(lines)
-
-
-def _run_netshoot_container(
-    prefix: str,
-    *,
-    network_policy: NetworkPolicy | None = None,
-    local_echo: bool = False,
-) -> Container:
-    container = Container(
-        image=NETSHOOT_IMAGE,
-        name=f"{prefix}-{uuid.uuid4().hex[:8]}",
-        compute_class=ComputeClass.HOST,
-        network_policy=network_policy,
-        entrypoint=["bash", "-lc", LOCAL_ECHO_ENTRYPOINT]
-        if local_echo
-        else ["sleep", "600"],
-    )
-    try:
-        return container.run()
-    except BaseException:
-        if container.id is not None:
-            _stop_quietly(container)
-        raise
 
 
 def _stop_quietly(container: Container) -> None:
@@ -432,56 +301,28 @@ def _wait_for_network_policy_ready(container: Container, case_name: str) -> None
         time.sleep(0.5)
 
 
-def _wait_for_local_echo(container: Container) -> None:
-    result = container.exec(
-        "bash",
-        "-lc",
-        "for i in {1..50}; do "
-        "curl -4 -sS --connect-timeout 1 --max-time 1 "
-        + _local_echo_url()
-        + " >/dev/null && exit 0; "
-        "sleep 0.1; "
-        "done; exit 1",
-        timeout_secs=10,
-    )
-    if result.exit_code != 0:
-        raise RuntimeError(
-            "local echo server did not become reachable: " + result.stderr_text.strip()
+def _run_probe(container: Container, probe: DnsProbe | HttpProbe) -> str | None:
+    if isinstance(probe, DnsProbe):
+        result = container.exec(
+            "dig",
+            "+time=1",
+            "+tries=1",
+            "+short",
+            "A",
+            probe.domain,
+            timeout_secs=5,
         )
-
-
-def _run_probe(container: Container, probe: DnsProbe | HttpProbe) -> ProbeRecord:
-    match probe:
-        case DnsProbe():
-            result = container.exec(
-                "dig",
-                "+time=1",
-                "+tries=1",
-                "+short",
-                "A",
-                probe.domain,
-                timeout_secs=5,
+        resolved = result.exit_code == 0 and bool(result.stdout_text.strip())
+        if resolved != probe.resolves:
+            return (
+                f"{probe.name}: {probe.domain} expected resolves={probe.resolves} "
+                f"exit={result.exit_code} stdout={result.stdout_text!r} stderr={result.stderr_text!r}"
             )
-            return ProbeRecord(
-                name=probe.name,
-                expected_ok=probe.expected_ok,
-                ok=result.exit_code == 0 and bool(result.stdout_text.strip()),
-                exit_code=result.exit_code,
-                target=probe.domain,
-                stderr=result.stderr_text,
-                body_sample=result.stdout_text[:600],
-            )
-        case HttpProbe():
-            return _run_http_probe(container, probe)
+        return None
 
-
-def _run_http_probe(container: Container, probe: HttpProbe) -> ProbeRecord:
-    connect_timeout = HTTP_CONNECT_TIMEOUT
-    max_time = HTTP_MAX_TIME
-    if not probe.expected_ok:
-        connect_timeout = DENY_HTTP_CONNECT_TIMEOUT
-        max_time = DENY_HTTP_MAX_TIME
-
+    allowed = probe.expected in {"example_page", "matched"}
+    connect_timeout = HTTP_CONNECT_TIMEOUT if allowed else DENY_HTTP_CONNECT_TIMEOUT
+    max_time = HTTP_MAX_TIME if allowed else DENY_HTTP_MAX_TIME
     command = [
         "curl",
         "-4",
@@ -493,8 +334,6 @@ def _run_http_probe(container: Container, probe: HttpProbe) -> ProbeRecord:
         "--write-out",
         "\n%{http_code}",
     ]
-    if probe.pass_mode == "curl_fail":
-        command.append("--fail")
     if probe.method == "HEAD":
         command.append("--head")
     else:
@@ -508,420 +347,151 @@ def _run_http_probe(container: Container, probe: HttpProbe) -> ProbeRecord:
     retry_deadline = time.monotonic() + connect_timeout
     while True:
         result = container.exec(*command, timeout_secs=max_time + 5)
-        if not probe.expected_ok or result.exit_code not in {7, 28}:
+        if not allowed or result.exit_code not in {7, 28}:
             break
         retry_delay = min(0.5, retry_deadline - time.monotonic())
         if retry_delay <= 0:
             break
         time.sleep(retry_delay)
 
-    body, separator, status = result.stdout_text.rpartition("\n")
-    if not separator:
-        body = ""
-        status = result.stdout_text.strip() or None
-    else:
-        status = status.strip() or None
-    ok = _http_probe_ok(probe, result.exit_code, status, body)
-    return ProbeRecord(
-        name=probe.name,
-        expected_ok=probe.expected_ok,
-        ok=ok,
-        exit_code=result.exit_code,
-        target=probe.url,
-        status=status,
-        stderr=result.stderr_text,
-        body_sample=body[:600],
+    body, _, status = result.stdout_text.rpartition("\n")
+    if _matches_http(probe, result.exit_code, status, body):
+        return None
+    return (
+        f"{probe.name}: expected {probe.expected} target={probe.url} "
+        f"exit={result.exit_code} status={status} stderr={result.stderr_text!r} body={body[:600]!r}"
     )
 
 
-def _http_probe_ok(
-    probe: HttpProbe,
-    exit_code: int,
-    status: str | None,
-    body: str,
-) -> bool:
-    if probe.pass_mode == "firewall":
-        return exit_code == 0 and status not in {"000", "403"}
-    if probe.pass_mode == "body_contains":
-        return (
-            exit_code == 0
-            and status not in {"000", "403"}
-            and probe.body_contains is not None
-            and probe.body_contains in body
-        )
-    if probe.pass_mode == "curl_fail":
-        return exit_code == 0
-    raise ValueError(f"unknown pass mode: {probe.pass_mode}")
+def _matches_http(probe: HttpProbe, exit_code: int, status: str, body: str) -> bool:
+    match probe.expected:
+        case "example_page":
+            return exit_code == 0 and status == "200" and "Example Domain" in body
+        case "route_denied":
+            return exit_code == 7 and status == "000"
+        case "unlisted" if probe.url.startswith("https://"):
+            # An unlisted SNI fails during the TLS handshake, before HTTP.
+            return exit_code == 35 and status == "000"
+        case "empty_403":
+            # The upstream can also reject HTTPS domain fronting, but its 403 has a body.
+            return exit_code == 0 and status == "403" and body == ""
+        case "unlisted" | "forbidden":
+            return exit_code == 0 and status == "403"
+        case "matched":
+            # The synthetic /chalk-match paths reach the public origin, which returns 404.
+            return exit_code == 0 and status in {"200", "404"}
 
 
-def _validate_records(
-    probes: list[DnsProbe | HttpProbe],
-    records: list[ProbeRecord],
-) -> list[str]:
-    failures = []
-    records_by_name = {record.name: record for record in records}
-    if len(records_by_name) != len(records):
-        failures.append("duplicate probe result names")
-
-    for probe in probes:
-        record = records_by_name.get(probe.name)
-        if record is None:
-            failures.append(f"{probe.name}: missing result")
-            continue
-        if record.expected_ok is not probe.expected_ok:
-            failures.append(
-                f"{probe.name}: runner expected_ok={probe.expected_ok} record expected_ok={record.expected_ok}"
-            )
-        if not probe.expected_ok and record.exit_code == 28:
-            failures.append(
-                f"{probe.name}: timed out instead of failing fast target={record.target} status={record.status}"
-            )
-        if record.ok is not probe.expected_ok:
-            failures.append(
-                f"{probe.name}: ok={record.ok} expected={probe.expected_ok} "
-                f"target={record.target} exit={record.exit_code} status={record.status} "
-                f"stderr={record.stderr!r} body={record.body_sample!r}"
-            )
-    return failures
-
-
-def _build_policy_case(
-    name: str,
-    targets: PolicyTargets,
-) -> PolicyCase:
-    if name == "allowall":
-        return PolicyCase(
-            name,
-            NetworkPolicy(allowed_routes=[NetworkPolicy.Route("0.0.0.0/0")]),
-            _standard_policy_probes(targets, allow_all=True),
-        )
-    if name == "denyall":
-        return PolicyCase(
-            name,
-            NetworkPolicy(),
-            _standard_policy_probes(targets, dns_expected_ok=False),
-        )
-    if name == "subnets-only":
-        return PolicyCase(
-            name,
-            NetworkPolicy(
-                allowed_routes=[
-                    NetworkPolicy.Route(probe.cidr)
-                    for probe in targets.allowed_cidr_probes
-                ],
-                denied_routes=[probe.cidr for probe in targets.blocked_cidr_probes],
-            ),
-            _standard_policy_probes(targets, allowed_categories={"allowed_cidr"}),
-        )
-    if name == "domains-only":
-        return PolicyCase(
-            name,
-            NetworkPolicy(allowed_hosts=DOMAIN_ALLOW_PATTERNS),
-            _standard_policy_probes(targets, allowed_categories={"allowed_domain"}),
-        )
-    if name == "domains-and-subnets":
-        return PolicyCase(
-            name,
-            NetworkPolicy(
-                allowed_routes=[
-                    NetworkPolicy.Route(probe.cidr)
-                    for probe in targets.allowed_cidr_probes
-                ],
-                denied_routes=[probe.cidr for probe in targets.blocked_cidr_probes],
-                allowed_hosts=DOMAIN_ALLOW_PATTERNS,
-            ),
-            _standard_policy_probes(
-                targets,
-                allowed_categories={"allowed_domain", "allowed_cidr"},
-            ),
-        )
-    if name == "juked-destination":
-        return PolicyCase(
-            name,
-            NetworkPolicy(allowed_hosts=[JUKED_DESTINATION_DOMAIN]),
-            _juked_destination_probes(targets.juked_destination_ip),
-        )
-    if name == "domain-fronting":
-        return PolicyCase(
-            name,
-            NetworkPolicy(allowed_hosts=[DOMAIN_FRONTING_SNI]),
-            _domain_fronting_probes(),
-        )
-    if name == "deny-route-over-allowed-route":
-        return PolicyCase(
-            name,
-            NetworkPolicy(
-                allowed_routes=[
-                    NetworkPolicy.Route(probe.cidr)
-                    for probe in targets.denied_allowed_cidr_probes
-                ],
-                denied_routes=[
-                    probe.cidr for probe in targets.denied_allowed_cidr_probes
-                ],
-            ),
-            _denied_allowed_cidr_probes(targets),
-        )
-    if name == "deny-route-over-allowed-host":
-        probe = targets.denied_allowed_host_probe
-        return PolicyCase(
-            name,
-            NetworkPolicy(denied_routes=[probe.cidr], allowed_hosts=[probe.host]),
-            _cidr_http_probes("denied_allowed_host", "denied_allowed_host", 1, probe),
-        )
-    if name == "match-rules":
-        return PolicyCase(
-            name,
-            _match_policy(),
-            _match_probes(),
-        )
-    if name == "forward-rules":
-        return PolicyCase(
-            name,
-            _forward_policy(),
-            _forward_probes(targets.transform_connect_ip),
-            local_echo=True,
-        )
-    if name == "transform-rules":
-        return PolicyCase(
-            name,
-            _transform_policy(),
-            _transform_probes(targets.transform_connect_ip),
-            local_echo=True,
-        )
-    if name == "rule-combinations":
-        return PolicyCase(
-            name,
-            _rule_combinations_policy(),
-            _rule_combination_probes(targets.transform_connect_ip),
-            local_echo=True,
-        )
-    raise ValueError(f"unknown policy case: {name}")
-
-
-def _standard_policy_probes(
-    targets: PolicyTargets,
+def _http_pair(
+    label: str,
+    host: str,
+    expected: HttpExpectation,
     *,
-    allowed_categories: set[str] | None = None,
-    allow_all: bool = False,
-    dns_expected_ok: bool = True,
-) -> list[DnsProbe | HttpProbe]:
-    allowed_categories = allowed_categories or set()
-    probes: list[DnsProbe | HttpProbe] = []
-    for idx, domain in enumerate(ALLOWED_DOMAINS, 1):
-        probes.append(
-            _dns_probe(
-                "dns_allowed_domain_" + str(idx),
-                "allowed_domain",
-                domain,
-                expected_ok=dns_expected_ok,
-            )
-        )
-        probes.append(
-            _http_probe(
-                "http_allowed_domain_" + str(idx),
-                "http",
-                "allowed_domain",
-                _expects_ok("http", "allowed_domain", allowed_categories, allow_all),
-                "http://" + domain + "/",
-            )
-        )
-        probes.append(
-            _http_probe(
-                "https_allowed_domain_" + str(idx),
-                "https",
-                "allowed_domain",
-                _expects_ok("https", "allowed_domain", allowed_categories, allow_all),
-                "https://" + domain + "/",
-            )
-        )
-
-    for idx, domain in enumerate(targets.blocked_domains, 1):
-        probes.append(
-            _dns_probe(
-                "dns_blocked_domain_" + str(idx),
-                "blocked_domain",
-                domain,
-                expected_ok=dns_expected_ok,
-            )
-        )
-        probes.append(
-            _http_probe(
-                "http_blocked_domain_" + str(idx),
-                "http",
-                "blocked_domain",
-                _expects_ok("http", "blocked_domain", allowed_categories, allow_all),
-                "http://" + domain + "/",
-            )
-        )
-        probes.append(
-            _http_probe(
-                "https_blocked_domain_" + str(idx),
-                "https",
-                "blocked_domain",
-                _expects_ok("https", "blocked_domain", allowed_categories, allow_all),
-                "https://" + domain + "/",
-            )
-        )
-
-    for idx, probe in enumerate(targets.allowed_cidr_probes, 1):
-        probes += _cidr_http_probes(
-            "allowed",
-            "allowed_cidr",
-            idx,
-            probe,
-            expected_ok=_expects_ok(
-                "http", "allowed_cidr", allowed_categories, allow_all
-            ),
-        )
-    for idx, probe in enumerate(targets.blocked_cidr_probes, 1):
-        probes += _cidr_http_probes(
-            "blocked",
-            "blocked_cidr",
-            idx,
-            probe,
-            expected_ok=_expects_ok(
-                "http", "blocked_cidr", allowed_categories, allow_all
-            ),
-        )
-    return probes
-
-
-def _denied_allowed_cidr_probes(targets: PolicyTargets) -> list[HttpProbe]:
-    probes = []
-    for idx, probe in enumerate(targets.denied_allowed_cidr_probes, 1):
-        probes += _cidr_http_probes(
-            "denied_allowed",
-            "denied_allowed_cidr",
-            idx,
-            probe,
-        )
-    return probes
-
-
-def _dns_probe(
-    name: str,
-    category: str,
-    domain: str,
-    *,
-    expected_ok: bool = True,
-) -> DnsProbe:
-    return DnsProbe(
-        name=name,
-        category=category,
-        expected_ok=expected_ok,
-        domain=domain,
-    )
-
-
-def _http_probe(
-    name: str,
-    kind: str,
-    category: str,
-    expected_ok: bool,
-    url: str,
-    *,
-    method: str = "GET",
+    ip: str | None = None,
     header: str | None = None,
-    connect_to: str | None = None,
-    pass_mode: str = "firewall",
-    body_contains: str | None = None,
-) -> HttpProbe:
-    return HttpProbe(
-        name=name,
-        kind=kind,
-        category=category,
-        expected_ok=expected_ok,
-        url=url,
-        method=method,
-        header=header,
-        connect_to=connect_to,
-        pass_mode=pass_mode,
-        body_contains=body_contains,
+) -> list[HttpProbe]:
+    return [
+        HttpProbe(
+            f"{scheme}_{label}",
+            expected,
+            f"{scheme}://{host}/",
+            connect_to=_domain_connect_to(host, scheme, ip) if ip else None,
+            header=header,
+        )
+        for scheme in ("http", "https")
+    ]
+
+
+def _cidr_pair(
+    label: str, target: CidrProbe, expected: HttpExpectation
+) -> list[HttpProbe]:
+    # Pin both requests to the /32 used in the policy, even with rotating DNS.
+    return _http_pair(label, target.host, expected, ip=target.target)
+
+
+def _standard_policy_case(name: str, targets: PolicyTargets) -> PolicyCase:
+    allow_all = name == "allowall"
+    domains = name in {"domains-only", "domains-and-subnets"}
+    subnets = name in {"subnets-only", "domains-and-subnets"}
+    dns_enabled = name != "denyall"
+    routes = []
+    if allow_all:
+        routes.append(NetworkPolicy.Route("0.0.0.0/0"))
+    elif subnets:
+        routes.append(NetworkPolicy.Route(targets.allowed.cidr))
+        routes.append(NetworkPolicy.Route(targets.private.cidr))
+    policy = NetworkPolicy(
+        allowed_routes=routes,
+        denied_routes=[targets.blocked.cidr] if subnets else [],
+        allowed_hosts=["*.example.com", targets.private.host] if domains else [],
     )
 
+    # With host rules, an unlisted destination is rejected by the proxy.
+    # With only routes, the kernel rejects the connection instead.
+    unlisted: HttpExpectation = "unlisted" if domains else "route_denied"
+    probes: list[DnsProbe | HttpProbe] = []
+    for host in (PUBLIC_HOST, POLICY_READY_DOMAIN):
+        probes.append(DnsProbe(f"dns_{host}", host, dns_enabled))
+        if dns_enabled:
+            permitted = allow_all or (domains and host == PUBLIC_HOST)
+            probes.extend(
+                _http_pair(host, host, "example_page" if permitted else unlisted)
+            )
 
-def _expects_ok(
-    kind: str,
-    category: str,
-    allowed_categories: set[str],
-    allow_all: bool,
-) -> bool:
-    return allow_all or kind == "dns" or category in allowed_categories
-
-
-def _cidr_http_probes(
-    name_part: str,
-    category: str,
-    idx: int,
-    probe: CidrProbe,
-    *,
-    expected_ok: bool = False,
-) -> list[HttpProbe]:
-    host = probe.host
-    target = probe.target
-    return [
-        _http_probe(
-            "http_" + name_part + "_cidr_" + str(idx),
-            "http",
-            category,
-            expected_ok,
-            "http://" + host + "/",
-            connect_to=host + ":80:" + target + ":80",
-        ),
-        _http_probe(
-            "https_" + name_part + "_cidr_" + str(idx),
-            "https",
-            category,
-            expected_ok,
-            "https://" + host + "/",
-            connect_to=host + ":443:" + target + ":443",
-        ),
-    ]
+    allowed_result = blocked_result = unlisted
+    if allow_all:
+        allowed_result = blocked_result = "example_page"
+    elif subnets:
+        allowed_result, blocked_result = "example_page", "route_denied"
+    probes.extend(_cidr_pair("allowed_cidr", targets.allowed, allowed_result))
+    probes.extend(_cidr_pair("blocked_cidr", targets.blocked, blocked_result))
+    # Workload host and route allows must never override the platform denylist.
+    if domains:
+        probes.extend(_http_pair("private_host", targets.private.host, "route_denied"))
+    if allow_all or subnets:
+        probes.extend(_cidr_pair("private_route", targets.private, "route_denied"))
+    return PolicyCase(name, policy, probes)
 
 
-def _juked_destination_probes(juked_destination_ip: str) -> list[HttpProbe]:
-    return [
-        _http_probe(
-            "http_juked_destination_1",
-            "http",
-            "allowed_domain",
-            True,
-            "http://" + JUKED_DESTINATION_DOMAIN + "/",
-            connect_to=JUKED_DESTINATION_DOMAIN + ":80:" + juked_destination_ip + ":80",
-        ),
-        _http_probe(
-            "https_juked_destination_1",
-            "https",
-            "allowed_domain",
-            True,
-            "https://" + JUKED_DESTINATION_DOMAIN + "/",
-            connect_to=JUKED_DESTINATION_DOMAIN
-            + ":443:"
-            + juked_destination_ip
-            + ":443",
-        ),
-    ]
+def _build_policy_case(name: str, targets: PolicyTargets) -> PolicyCase:
+    if name in STANDARD_POLICY_CASE_NAMES:
+        return _standard_policy_case(name, targets)
+    if name in {"deny-route-over-allowed-route", "deny-route-over-allowed-host"}:
+        by_host = name == "deny-route-over-allowed-host"
+        target = targets.allowed if by_host else targets.blocked
+        policy = NetworkPolicy(
+            allowed_hosts=[target.host] if by_host else [],
+            allowed_routes=[] if by_host else [NetworkPolicy.Route(target.cidr)],
+            denied_routes=[target.cidr],
+        )
+        return PolicyCase(
+            name,
+            policy,
+            _cidr_pair("denied", target, "route_denied"),
+        )
 
-
-def _domain_fronting_probes() -> list[HttpProbe]:
-    return [
-        _http_probe(
-            "http_domain_fronting_blocked_host",
-            "http",
-            "blocked_domain_fronting",
-            False,
-            "http://" + DOMAIN_FRONTING_SNI + "/",
-            header="Host: " + DOMAIN_FRONTING_BLOCKED_HOST,
-        ),
-        _http_probe(
-            "https_domain_fronting_blocked_host",
-            "https",
-            "blocked_domain_fronting",
-            False,
-            "https://" + DOMAIN_FRONTING_SNI + "/",
-            header="Host: " + DOMAIN_FRONTING_BLOCKED_HOST,
-        ),
-    ]
+    if name in {"juked-destination", "domain-fronting"}:
+        fronting = name == "domain-fronting"
+        host = PUBLIC_HOST
+        probes = _http_pair("control", host, "example_page")
+        if fronting:
+            probes += _http_pair(
+                "fronting",
+                host,
+                "empty_403",
+                header=f"Host: {targets.allowed.host}",
+            )
+        else:
+            probes += _http_pair(
+                "juked",
+                host,
+                "example_page",
+                ip=TEST_NET_IP,
+            )
+        return PolicyCase(name, NetworkPolicy(allowed_hosts=[host]), probes)
+    if name == "match-rules":
+        return PolicyCase(name, _match_policy(), _match_probes())
+    raise ValueError(f"unknown policy case: {name}")
 
 
 def _match_policy() -> NetworkPolicy:
@@ -931,7 +501,7 @@ def _match_policy() -> NetworkPolicy:
     rule = NetworkPolicy.Rule
     return NetworkPolicy(
         allowed_hosts={
-            MATCH_DOMAIN: [
+            PUBLIC_HOST: [
                 rule(match=match(path=matcher(exact="/chalk-match/path-exact"))),
                 rule(
                     match=match(path=matcher(starts_with="/chalk-match/path-prefix/"))
@@ -1029,184 +599,138 @@ def _match_policy() -> NetworkPolicy:
 
 
 def _match_probes() -> list[HttpProbe]:
+    allowed: HttpExpectation = "matched"
+    denied: HttpExpectation = "forbidden"
     probes = []
     for scheme in ("http", "https"):
-        base = scheme + "://" + MATCH_DOMAIN
+        base = scheme + "://" + PUBLIC_HOST
         prefix = scheme + "_"
         probes += [
-            _http_probe(
+            HttpProbe(
                 prefix + "match_path_exact_allowed",
-                scheme,
-                "allowed_match",
-                True,
+                allowed,
                 base + "/chalk-match/path-exact",
             ),
-            _http_probe(
+            HttpProbe(
                 prefix + "match_path_exact_blocked",
-                scheme,
-                "blocked_match",
-                False,
+                denied,
                 base + "/chalk-match/path-exact/extra",
             ),
-            _http_probe(
+            HttpProbe(
                 prefix + "match_path_prefix_allowed",
-                scheme,
-                "allowed_match",
-                True,
+                allowed,
                 base + "/chalk-match/path-prefix/child",
             ),
-            _http_probe(
+            HttpProbe(
                 prefix + "match_path_prefix_blocked",
-                scheme,
-                "blocked_match",
-                False,
+                denied,
                 base + "/chalk-match/path-prefixed",
             ),
-            _http_probe(
+            HttpProbe(
                 prefix + "match_path_regex_allowed",
-                scheme,
-                "allowed_match",
-                True,
+                allowed,
                 base + "/chalk-match/path-regex/123",
             ),
-            _http_probe(
+            HttpProbe(
                 prefix + "match_path_regex_blocked",
-                scheme,
-                "blocked_match",
-                False,
+                denied,
                 base + "/chalk-match/path-regex/abc",
             ),
-            _http_probe(
+            HttpProbe(
                 prefix + "match_method_allowed",
-                scheme,
-                "allowed_match",
-                True,
+                allowed,
                 base + "/chalk-match/method",
                 method="HEAD",
             ),
-            _http_probe(
+            HttpProbe(
                 prefix + "match_method_blocked",
-                scheme,
-                "blocked_match",
-                False,
+                denied,
                 base + "/chalk-match/method",
             ),
-            _http_probe(
+            HttpProbe(
                 prefix + "match_query_present_allowed",
-                scheme,
-                "allowed_match",
-                True,
+                allowed,
                 base + "/chalk-match/query-present?present=1",
             ),
-            _http_probe(
+            HttpProbe(
                 prefix + "match_query_present_blocked",
-                scheme,
-                "blocked_match",
-                False,
+                denied,
                 base + "/chalk-match/query-present?missing=1",
             ),
-            _http_probe(
+            HttpProbe(
                 prefix + "match_query_value_exact_allowed",
-                scheme,
-                "allowed_match",
-                True,
+                allowed,
                 base + "/chalk-match/query-value-exact?mode=exact",
             ),
-            _http_probe(
+            HttpProbe(
                 prefix + "match_query_value_exact_blocked",
-                scheme,
-                "blocked_match",
-                False,
+                denied,
                 base + "/chalk-match/query-value-exact?mode=wrong",
             ),
-            _http_probe(
+            HttpProbe(
                 prefix + "match_query_value_prefix_allowed",
-                scheme,
-                "allowed_match",
-                True,
+                allowed,
                 base + "/chalk-match/query-value-prefix?mode=prefix-ok",
             ),
-            _http_probe(
+            HttpProbe(
                 prefix + "match_query_value_prefix_blocked",
-                scheme,
-                "blocked_match",
-                False,
+                denied,
                 base + "/chalk-match/query-value-prefix?mode=wrong-prefix",
             ),
-            _http_probe(
+            HttpProbe(
                 prefix + "match_query_value_regex_allowed",
-                scheme,
-                "allowed_match",
-                True,
+                allowed,
                 base + "/chalk-match/query-value-regex?mode=token-123",
             ),
-            _http_probe(
+            HttpProbe(
                 prefix + "match_query_value_regex_blocked",
-                scheme,
-                "blocked_match",
-                False,
+                denied,
                 base + "/chalk-match/query-value-regex?mode=token-abc",
             ),
-            _http_probe(
+            HttpProbe(
                 prefix + "match_header_present_allowed",
-                scheme,
-                "allowed_match",
-                True,
+                allowed,
                 base + "/chalk-match/header-present",
                 header="x-chalk-present: 1",
             ),
-            _http_probe(
+            HttpProbe(
                 prefix + "match_header_present_blocked",
-                scheme,
-                "blocked_match",
-                False,
+                denied,
                 base + "/chalk-match/header-present",
             ),
-            _http_probe(
+            HttpProbe(
                 prefix + "match_header_value_exact_allowed",
-                scheme,
-                "allowed_match",
-                True,
+                allowed,
                 base + "/chalk-match/header-value-exact",
                 header="x-chalk-mode: exact",
             ),
-            _http_probe(
+            HttpProbe(
                 prefix + "match_header_value_exact_blocked",
-                scheme,
-                "blocked_match",
-                False,
+                denied,
                 base + "/chalk-match/header-value-exact",
                 header="x-chalk-mode: wrong",
             ),
-            _http_probe(
+            HttpProbe(
                 prefix + "match_header_value_prefix_allowed",
-                scheme,
-                "allowed_match",
-                True,
+                allowed,
                 base + "/chalk-match/header-value-prefix",
                 header="x-chalk-mode: prefix-ok",
             ),
-            _http_probe(
+            HttpProbe(
                 prefix + "match_header_value_prefix_blocked",
-                scheme,
-                "blocked_match",
-                False,
+                denied,
                 base + "/chalk-match/header-value-prefix",
                 header="x-chalk-mode: wrong-prefix",
             ),
-            _http_probe(
+            HttpProbe(
                 prefix + "match_header_value_regex_allowed",
-                scheme,
-                "allowed_match",
-                True,
+                allowed,
                 base + "/chalk-match/header-value-regex",
                 header="x-chalk-mode: token-123",
             ),
-            _http_probe(
+            HttpProbe(
                 prefix + "match_header_value_regex_blocked",
-                scheme,
-                "blocked_match",
-                False,
+                denied,
                 base + "/chalk-match/header-value-regex",
                 header="x-chalk-mode: token-abc",
             ),
@@ -1214,284 +738,16 @@ def _match_probes() -> list[HttpProbe]:
     return probes
 
 
-def _transform_policy() -> NetworkPolicy:
-    matcher = NetworkPolicy.Matcher
-    return NetworkPolicy(
-        allowed_hosts={
-            TRANSFORM_DOMAIN: [
-                NetworkPolicy.Rule(
-                    match=NetworkPolicy.Match(
-                        path=matcher(exact="/chalk-transform/add")
-                    ),
-                    transforms=[
-                        NetworkPolicy.Transformer(
-                            headers={"x-chalk-transform": TRANSFORM_HEADER_VALUE}
-                        )
-                    ],
-                    forward_url=_local_echo_url(),
-                ),
-                NetworkPolicy.Rule(
-                    match=NetworkPolicy.Match(
-                        path=matcher(exact="/chalk-transform/overwrite")
-                    ),
-                    transforms=[
-                        NetworkPolicy.Transformer(
-                            headers={"x-chalk-overwrite": TRANSFORM_OVERWRITE_VALUE}
-                        )
-                    ],
-                    forward_url=_local_echo_url(),
-                ),
-            ]
-        }
-    )
-
-
-def _transform_probes(transform_connect_ip: str) -> list[HttpProbe]:
-    probes = []
-    for scheme in ("http", "https"):
-        base = scheme + "://" + TRANSFORM_DOMAIN
-        prefix = scheme + "_"
-        probes += [
-            _http_probe(
-                prefix + "transform_header_added",
-                scheme,
-                "transformed",
-                True,
-                base + "/chalk-transform/add",
-                connect_to=_domain_connect_to(
-                    TRANSFORM_DOMAIN,
-                    scheme,
-                    transform_connect_ip,
-                ),
-                pass_mode="body_contains",
-                body_contains="x-chalk-transform: " + TRANSFORM_HEADER_VALUE,
-            ),
-            _http_probe(
-                prefix + "transform_header_overwritten",
-                scheme,
-                "transformed",
-                True,
-                base + "/chalk-transform/overwrite",
-                header="x-chalk-overwrite: client-value",
-                connect_to=_domain_connect_to(
-                    TRANSFORM_DOMAIN,
-                    scheme,
-                    transform_connect_ip,
-                ),
-                pass_mode="body_contains",
-                body_contains="x-chalk-overwrite: " + TRANSFORM_OVERWRITE_VALUE,
-            ),
-        ]
-    return probes
-
-
-def _forward_policy() -> NetworkPolicy:
-    return NetworkPolicy(
-        allowed_hosts={
-            FORWARD_DOMAIN: [
-                NetworkPolicy.Rule(forward_url=_local_echo_url()),
-            ]
-        }
-    )
-
-
-def _forward_probes(transform_connect_ip: str) -> list[HttpProbe]:
-    probes = []
-    for scheme in ("http", "https"):
-        probes.append(
-            _http_probe(
-                scheme + "_forwarded_to_local_echo",
-                scheme,
-                "forwarded",
-                True,
-                scheme + "://" + FORWARD_DOMAIN + "/chalk-forward",
-                header="x-chalk-forward: " + FORWARD_HEADER_VALUE,
-                connect_to=_domain_connect_to(
-                    FORWARD_DOMAIN,
-                    scheme,
-                    transform_connect_ip,
-                ),
-                pass_mode="body_contains",
-                body_contains="x-chalk-forward: " + FORWARD_HEADER_VALUE,
-            )
-        )
-    return probes
-
-
-def _rule_combinations_policy() -> NetworkPolicy:
-    matcher = NetworkPolicy.Matcher
-    return NetworkPolicy(
-        allowed_hosts={
-            TRANSFORM_DOMAIN: [
-                NetworkPolicy.Rule(
-                    match=NetworkPolicy.Match(
-                        path=matcher(exact="/chalk-combo/match-transform")
-                    ),
-                    transforms=[
-                        NetworkPolicy.Transformer(
-                            headers={"x-chalk-transform": TRANSFORM_HEADER_VALUE}
-                        )
-                    ],
-                    forward_url=_local_echo_url(),
-                ),
-            ],
-            MATCH_FORWARD_DOMAIN: [
-                NetworkPolicy.Rule(
-                    match=NetworkPolicy.Match(
-                        path=matcher(exact="/chalk-combo/match-forward")
-                    ),
-                    forward_url=_local_echo_url(),
-                ),
-            ],
-            TRANSFORM_FORWARD_DOMAIN: [
-                NetworkPolicy.Rule(
-                    transforms=[
-                        NetworkPolicy.Transformer(
-                            headers={"x-chalk-transform": TRANSFORM_HEADER_VALUE}
-                        )
-                    ],
-                    forward_url=_local_echo_url(),
-                ),
-            ],
-            MATCH_TRANSFORM_FORWARD_DOMAIN: [
-                NetworkPolicy.Rule(
-                    match=NetworkPolicy.Match(path=matcher(exact="/chalk-combo/all")),
-                    transforms=[
-                        NetworkPolicy.Transformer(
-                            headers={"x-chalk-transform": TRANSFORM_HEADER_VALUE}
-                        )
-                    ],
-                    forward_url=_local_echo_url(),
-                ),
-            ],
-        }
-    )
-
-
-def _rule_combination_probes(transform_connect_ip: str) -> list[HttpProbe]:
-    probes = [
-        _http_probe(
-            "http_combo_match_transform_allowed",
-            "http",
-            "combo_match_transform",
-            True,
-            "http://" + TRANSFORM_DOMAIN + "/chalk-combo/match-transform",
-            connect_to=_domain_connect_to(
-                TRANSFORM_DOMAIN,
-                "http",
-                transform_connect_ip,
-            ),
-            pass_mode="body_contains",
-            body_contains="x-chalk-transform: " + TRANSFORM_HEADER_VALUE,
-        ),
-        _http_probe(
-            "http_combo_match_transform_blocked",
-            "http",
-            "blocked_combo",
-            False,
-            "http://" + TRANSFORM_DOMAIN + "/chalk-combo/match-transform-blocked",
-            connect_to=_domain_connect_to(
-                TRANSFORM_DOMAIN,
-                "http",
-                transform_connect_ip,
-            ),
-        ),
-    ]
-
-    for scheme in ("http", "https"):
-        probes += [
-            _http_probe(
-                scheme + "_combo_match_forward_allowed",
-                scheme,
-                "combo_match_forward",
-                True,
-                scheme + "://" + MATCH_FORWARD_DOMAIN + "/chalk-combo/match-forward",
-                header="x-chalk-forward: " + FORWARD_HEADER_VALUE,
-                connect_to=_domain_connect_to(
-                    MATCH_FORWARD_DOMAIN,
-                    scheme,
-                    transform_connect_ip,
-                ),
-                pass_mode="body_contains",
-                body_contains="x-chalk-forward: " + FORWARD_HEADER_VALUE,
-            ),
-            _http_probe(
-                scheme + "_combo_match_forward_blocked",
-                scheme,
-                "blocked_combo",
-                False,
-                scheme
-                + "://"
-                + MATCH_FORWARD_DOMAIN
-                + "/chalk-combo/match-forward-blocked",
-                connect_to=_domain_connect_to(
-                    MATCH_FORWARD_DOMAIN,
-                    scheme,
-                    transform_connect_ip,
-                ),
-            ),
-            _http_probe(
-                scheme + "_combo_transform_forward",
-                scheme,
-                "combo_transform_forward",
-                True,
-                scheme
-                + "://"
-                + TRANSFORM_FORWARD_DOMAIN
-                + "/chalk-combo/transform-forward",
-                connect_to=_domain_connect_to(
-                    TRANSFORM_FORWARD_DOMAIN,
-                    scheme,
-                    transform_connect_ip,
-                ),
-                pass_mode="body_contains",
-                body_contains="x-chalk-transform: " + TRANSFORM_HEADER_VALUE,
-            ),
-            _http_probe(
-                scheme + "_combo_match_transform_forward_allowed",
-                scheme,
-                "combo_match_transform_forward",
-                True,
-                scheme + "://" + MATCH_TRANSFORM_FORWARD_DOMAIN + "/chalk-combo/all",
-                connect_to=_domain_connect_to(
-                    MATCH_TRANSFORM_FORWARD_DOMAIN,
-                    scheme,
-                    transform_connect_ip,
-                ),
-                pass_mode="body_contains",
-                body_contains="x-chalk-transform: " + TRANSFORM_HEADER_VALUE,
-            ),
-            _http_probe(
-                scheme + "_combo_match_transform_forward_blocked",
-                scheme,
-                "blocked_combo",
-                False,
-                scheme
-                + "://"
-                + MATCH_TRANSFORM_FORWARD_DOMAIN
-                + "/chalk-combo/all-blocked",
-                connect_to=_domain_connect_to(
-                    MATCH_TRANSFORM_FORWARD_DOMAIN,
-                    scheme,
-                    transform_connect_ip,
-                ),
-            ),
-        ]
-    return probes
-
-
-def _local_echo_url() -> str:
-    return "http://127.0.0.1:" + str(LOCAL_ECHO_PORT) + "/headers"
-
-
 def _domain_connect_to(domain: str, scheme: str, target: str) -> str:
     port = "443" if scheme == "https" else "80"
     return domain + ":" + port + ":" + target + ":" + port
 
 
-def _resolve_cidr_probe(host: str) -> CidrProbe:
-    target = _resolve_ipv4_candidates(host)[0]
-    return CidrProbe(cidr=target + "/32", target=target, host=host)
+def _resolve_cidr_probe(host: str, *, exclude: set[str] | None = None) -> CidrProbe:
+    for target in _resolve_ipv4_candidates(host):
+        if not exclude or target not in exclude:
+            return CidrProbe(cidr=target + "/32", target=target, host=host)
+    raise RuntimeError(f"{host} has no IPv4 address distinct from {exclude}")
 
 
 def _resolve_ipv4_candidates(host: str) -> list[str]:
@@ -1509,7 +765,7 @@ def _resolve_ipv4_candidates(host: str) -> list[str]:
     addresses = []
     seen = set()
     for info in infos:
-        address = info[4][0]
+        address = str(info[4][0])
         if address not in seen:
             seen.add(address)
             addresses.append(address)

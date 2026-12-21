@@ -51,6 +51,7 @@ from chalkcompute._containerspec import (
     NetworkPolicy,
     ExecutionBackend,
     validate_replica_and_utilization,
+    authentication_to_proto,
 )
 from chalkcompute._env import normalize_env
 from chalkcompute._deployment_proto import scaling_spec as build_scaling_spec
@@ -394,7 +395,7 @@ class ScalingGroup:
         entrypoint: list[str] | None = None,
         port: int | None = 8080,
         protocol: str = "http",
-        authenticated: bool = False,
+        authenticated: bool | None = None,
         min_replicas: int = 1,
         max_replicas: int = 1,
         readiness_probe: ReadinessProbe | None = None,
@@ -474,7 +475,8 @@ class ScalingGroup:
         self._entrypoint = list(entrypoint) if entrypoint is not None else None
         self._port = port
         self._protocol = protocol
-        self._authenticated = authenticated
+        self._requested_authentication = authenticated
+        self._authenticated = bool(authenticated)
         self._min_replicas = min_replicas
         self._max_replicas = max_replicas
         self._readiness_probe = readiness_probe
@@ -547,9 +549,7 @@ class ScalingGroup:
         data = response.scaling_group
         if data is None:
             raise ScalingGroupError("GetScalingGroup returned no scaling group")
-        sg._scaling_group_info = _parse_scaling_group_response(data)
-        sg._authenticated = _scaling_group_response_is_authenticated(data)
-        sg._scaling_group_id = sg._scaling_group_info.id
+        sg._scaling_group_id = sg._apply_response(data).id
         return sg
 
     @classmethod
@@ -576,9 +576,7 @@ class ScalingGroup:
         data = response.scaling_group
         if data is None:
             raise ScalingGroupError("GetScalingGroup returned no scaling group")
-        sg._scaling_group_info = _parse_scaling_group_response(data)
-        sg._authenticated = _scaling_group_response_is_authenticated(data)
-        sg._scaling_group_id = sg._scaling_group_info.id
+        sg._scaling_group_id = sg._apply_response(data).id
         sg._name = name
         return sg
 
@@ -602,6 +600,7 @@ class ScalingGroup:
         sg._entrypoint = None
         sg._port = None
         sg._protocol = "http"
+        sg._requested_authentication = None
         sg._authenticated = False
         sg._min_replicas = 1
         sg._max_replicas = 1
@@ -768,7 +767,7 @@ class ScalingGroup:
             secret_refs=resolved_secrets,
             port=self._port,
             protocol=self._protocol,
-            authentication="AUTHENTICATED" if self._authenticated else None,
+            authentication=authentication_to_proto(self._requested_authentication),
             readiness_probe=(
                 self._readiness_probe.to_dict()
                 if self._readiness_probe is not None
@@ -838,17 +837,17 @@ class ScalingGroup:
             raise ScalingGroupError(f"{operation} failed: {exc}") from exc
         if response.scaling_group is None:
             raise ScalingGroupError(f"{operation} returned no scaling group")
-        self._scaling_group_info = _parse_scaling_group_response(response.scaling_group)
-        self._scaling_group_id = self._scaling_group_info.id
+        info = self._apply_response(response.scaling_group)
+        self._scaling_group_id = info.id
         logger.info(
             "Scaling group deployed: %s (status=%s)",
             self._scaling_group_id,
-            self._scaling_group_info.status,
+            info.status,
         )
 
         # 4. Poll until the backing pod is actually ready to serve.
         if not _scaling_group_info_is_ready(
-            self._scaling_group_info,
+            info,
             require_ready_replicas=self._min_replicas > 0,
         ):
             progress_update(key, detail="Waiting for readiness")
@@ -862,6 +861,7 @@ class ScalingGroup:
             self._min_replicas > 0
             and self._protocol != "grpc"
             and self._startup_probe is None
+            and self._scaling_group_info is not None
             and self._scaling_group_info.web_url is not None
         ):
             progress_update(key, detail="Waiting for route")
@@ -1016,7 +1016,7 @@ class ScalingGroup:
             raise ScalingGroupError(f"UpdateScalingGroup failed: {exc}") from exc
         if response.scaling_group is None:
             raise ScalingGroupError("UpdateScalingGroup returned no scaling group")
-        self._scaling_group_info = _parse_scaling_group_response(response.scaling_group)
+        self._apply_response(response.scaling_group)
         if wait_ready:
             self._poll_until_ready(
                 poll_interval=poll_interval,
@@ -1051,8 +1051,7 @@ class ScalingGroup:
                 raise ScalingGroupError(f"get_scaling_group failed: {exc}") from exc
             if response.scaling_group is None:
                 raise ScalingGroupError("GetScalingGroup returned no scaling group")
-            info = _parse_scaling_group_response(response.scaling_group)
-            self._scaling_group_info = info
+            info = self._apply_response(response.scaling_group)
             status_log.update(
                 info.status,
                 ready=info.ready_replicas,
@@ -1179,6 +1178,8 @@ class ScalingGroup:
                 **(request_headers or {}),
                 "Authorization": f"Bearer {self._client._access_token}",
             }
+        if not path.startswith("/"):
+            path = "/" + path
         return f"{self._scaling_group_info.web_url}{path}", request_headers
 
     def _has_failed(self) -> bool:
@@ -1322,6 +1323,14 @@ class ScalingGroup:
             if cursor is None:
                 return result
 
+    def _apply_response(self, data: sg_pb.ScalingGroupResponse) -> ScalingGroupInfo:
+        # Use the effective mode for HTTP calls without changing future deploy requests.
+        spec = data.spec.container_spec if data.spec is not None else None
+        if spec is not None:
+            self._authenticated = spec.authentication.lower() == "authenticated"
+        self._scaling_group_info = _parse_scaling_group_response(data)
+        return self._scaling_group_info
+
     def refresh(self) -> ScalingGroupInfo:
         """Fetch latest scaling-group status from the server.
 
@@ -1340,8 +1349,7 @@ class ScalingGroup:
         response = _get_scaling_group(self._client, id=self._scaling_group_id)
         if response.scaling_group is None:
             raise ScalingGroupError("GetScalingGroup returned no scaling group")
-        self._scaling_group_info = _parse_scaling_group_response(response.scaling_group)
-        return self._scaling_group_info
+        return self._apply_response(response.scaling_group)
 
     @property
     def id(self) -> str | None:
@@ -1420,14 +1428,6 @@ def _parse_scaling_group_revision(
         created_at=None if data.created_at is None else data.created_at.to_datetime(),
         deleted_at=None if data.deleted_at is None else data.deleted_at.to_datetime(),
         is_current=data.latest,
-    )
-
-
-def _scaling_group_response_is_authenticated(data: sg_pb.ScalingGroupResponse) -> bool:
-    return (
-        data.spec is not None
-        and data.spec.container_spec is not None
-        and data.spec.container_spec.authentication == "AUTHENTICATED"
     )
 
 

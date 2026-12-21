@@ -5,7 +5,7 @@ description = "SDK for Chalk sandboxes, containers, and volumes"
 readme = "README.md"
 requires-python = ">=3.11,<3.15"
 dependencies = [
-    "chalk-remote-call-python==1.11.1",
+    "chalk-remote-call-python==1.11.4",
     "pyyaml>=6.0.0",
     "opentelemetry-api>=1.20.0",
     "opentelemetry-sdk>=1.20.0",
@@ -42,6 +42,7 @@ serving = ["aiohttp>=3.12.14,<4", "torch>=2.7", "numpy>=1.26", "safetensors>=0.5
 weights = ["torch>=2.5", "numpy>=1.26", "safetensors>=0.5", "zstandard>=0.23", "xxhash>=3.5", "huggingface-hub>=0.28"]
 sql = ["pyarrow>=14.0.0"]
 workflows = ["chalkpy[workflows]>=2.154.27"]
+temporal_worker = ["temporalio>=1.7,<2"]
 dev = [
     "attrs>=23.0.0",
     "chalkdf>=3.31.87",
@@ -49,6 +50,7 @@ dev = [
     "python-dotenv>=1.1.0",
     "pytest>=9.0.2",
     "rapidfuzz>=3.0.0",
+    "temporalio>=1.7,<2",
 ]
 
 [tool.ruff]

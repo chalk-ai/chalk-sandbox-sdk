@@ -99,6 +99,7 @@ from chalkcompute._containerspec import (
     NetworkPolicy,
     ExecutionBackend,
     validate_replica_and_utilization,
+    authentication_to_proto,
 )
 from chalkcompute._env import normalize_env
 from chalkcompute._deployment_proto import function_config, scaling_spec
@@ -146,6 +147,7 @@ from chalkcompute._volume import (
     VolumeClient,
     VolumeMount,
 )
+from chalkcompute._workflow import WorkflowError
 
 logger = logging.getLogger(__name__)
 
@@ -219,6 +221,26 @@ def _remote_call_container_env(
     return env
 
 
+def _validate_startup_snapshot_opt_in(
+    tags: dict[str, str], enable_snapshots: bool
+) -> None:
+    if _FUNCTION_STARTUP_SNAPSHOT_REQUEST_TAG in tags:
+        raise ValueError(
+            f"Tag {_FUNCTION_STARTUP_SNAPSHOT_REQUEST_TAG!r} is reserved. "
+            "Use enable_snapshots=True to enable function startup snapshots."
+        )
+    if not isinstance(enable_snapshots, bool):
+        raise TypeError("enable_snapshots must be a bool")
+
+
+def _startup_snapshot_tags(
+    tags: dict[str, str], enable_snapshots: bool
+) -> dict[str, str]:
+    if enable_snapshots:
+        return {**tags, _FUNCTION_STARTUP_SNAPSHOT_REQUEST_TAG: "true"}
+    return tags
+
+
 def _remote_function_startup_probe() -> dict[str, dict[str, object]]:
     return {"grpc": {}}
 
@@ -233,6 +255,10 @@ _background_deploy_executor_lock = threading.Lock()
 _background_deployments_lock = threading.Lock()
 _background_deployment_tails: dict[str, Future[None]] = {}
 _unobserved_background_deployments: dict[Future[None], RemoteFunction] = {}
+# Workflows deployed at exit that failed: (name, function, error).
+_failed_exit_workflow_deployments: list[
+    tuple[str, Callable[..., Any], BaseException]
+] = []
 
 
 def _get_background_deploy_executor() -> ThreadPoolExecutor:
@@ -347,7 +373,7 @@ def _shutdown_background_deploy_executor() -> None:
 def _report_unobserved_background_deployments() -> None:
     """Report failures from definition-only deploy scripts and fail the process.
 
-    A script that only defines functions never touches a handle, so nothing
+    A script that only defines functions or workflows never touches a handle, so nothing
     would otherwise surface a failed deployment and the process would exit
     successfully on code that cannot serve.
     """
@@ -355,27 +381,35 @@ def _report_unobserved_background_deployments() -> None:
         deployments = list(_unobserved_background_deployments.items())
         _unobserved_background_deployments.clear()
 
-    failed = False
+    failures = []
     for future, function in deployments:
         if not future.done() or future.cancelled():
             continue
         error = future.exception()
-        if error is None:
-            continue
-        failed = True
-        registered_name = function._explicit_name or function._func_name
+        if error is not None:
+            name = function._explicit_name or function._func_name
+            failures.append(
+                (f"Background deployment for function {name!r}", function._func, error)
+            )
+    for name, func, error in _failed_exit_workflow_deployments:
+        failures.append((f"Deployment of workflow {name!r}", func, error))
+
+    for description, func, error in failures:
         status = f" [{error.code.name}]" if isinstance(error, ConnectRpcError) else ""
         details = ""
         color = supports_color(sys.stderr)
         # The worker's traceback has no user call site. Look up the definition
         # only when reporting a failure, avoiding source reads on success.
-        code = getattr(inspect.unwrap(function._func), "__code__", None)
+        func = inspect.unwrap(func)
+        code = getattr(func, "__code__", None)
         if code is not None:
             source = traceback.FrameSummary(
-                code.co_filename, code.co_firstlineno, function._func_name
+                code.co_filename, code.co_firstlineno, func.__name__
             )
             details = format_frame(source, color=color)
-        if isinstance(error, (ConnectRpcError, ConnectError, FunctionError)):
+        if isinstance(
+            error, (ConnectRpcError, ConnectError, FunctionError, WorkflowError)
+        ):
             # These exceptions already describe an actionable deployment
             # failure. Keep messages, notes, and causes, without RPC plumbing.
             details += format_exception(
@@ -386,14 +420,12 @@ def _report_unobserved_background_deployments() -> None:
             details += format_exception(error, error.__traceback__, color=color)
         # This is the only explanation for the nonzero exit of a definition-only
         # script. Report it independently of logging filters and progress settings.
-        heading = (
-            f"Background deployment for function {registered_name!r} failed{status}:"
-        )
+        heading = f"{description} failed{status}:"
         sys.stderr.write(
             styled(heading, "1;31", color=color) + f"\n{details.rstrip()}\n"
         )
 
-    if not failed:
+    if not failures:
         return
 
     # An atexit callback cannot set the exit status the ordinary way: SystemExit
@@ -717,6 +749,7 @@ def _generate_handler_shim(
                 # would not follow them. The context also differs per caller, since the
                 # server coalesces several callers into one handler call.
                 work = []
+                rows_by_caller = []
                 for ci, event in enumerate(events):
                     context = contexts[ci] if ci < len(contexts) else None
                     row_metadata = event.get(_ROW_METADATA_COLUMN)
@@ -728,7 +761,8 @@ def _generate_handler_shim(
                         for k, v in event.items()
                         if k not in _RESERVED_COLUMNS
                     }}
-                    n = len(next(iter(columns.values()))) if columns else 1
+                    n = _chalk_row_count(event, context)
+                    rows_by_caller.append([None] * n)
                     for ri in range(n):
                         work.append((
                             ci,
@@ -737,15 +771,7 @@ def _generate_handler_shim(
                             context,
                             row_metadata[ri] if row_metadata is not None else None,
                         ))
-                return work
-
-
-            def _regroup(work, flat_results, n_callers):
-                bucket = {{}}
-                for (ci, ri, _, _, _), val in zip(work, flat_results):
-                    bucket.setdefault(ci, {{}})[ri] = val
-                return [_output_rows([bucket[ci][ri] for ri in sorted(bucket[ci])])
-                        for ci in range(n_callers)]
+                return work, rows_by_caller
 
 
             def _scope(context, row_metadata):
@@ -789,36 +815,28 @@ def _generate_handler_shim(
 
             def handler(events, contexts):
                 contexts = contexts or []
-                work = _flatten_events(events, contexts)
+                work, rows_by_caller = _flatten_events(events, contexts)
                 if _is_coroutine:
                     import asyncio
                     async def _run_all():
                         coros = [_acall_one(kw, cx, rm) for _, _, kw, cx, rm in work]
-                        raw = await asyncio.gather(*coros)
-                        flat = (
-                            raw
-                            if _output_encoder is None
-                            else [_output_encoder(value) for value in raw]
-                        )
-                        return _regroup(work, flat, len(events))
-                    return asyncio.run(_run_all())
-                bucket = {{}}
-                with ThreadPoolExecutor(max_workers=max(1, len(work))) as ex:
-                    # Pool threads start with an empty context, so each row runs in a copy of
-                    # the caller's: it carries the invocation span the runtime made current,
-                    # which spans opened in the function body must parent to.
-                    futures = {{
-                        ex.submit(contextvars.copy_context().run, _call_one, kw, cx, rm): (ci, ri)
-                        for ci, ri, kw, cx, rm in work
-                    }}
-                    for fut in as_completed(futures):
-                        ci, ri = futures[fut]
-                        value = fut.result()
-                        if _output_encoder is not None:
-                            value = _output_encoder(value)
-                        bucket.setdefault(ci, {{}})[ri] = value
-                return [_output_rows([bucket[ci][ri] for ri in sorted(bucket[ci])])
-                        for ci in range(len(events))]
+                        values = await asyncio.gather(*coros)
+                        for (ci, ri, _, _, _), value in zip(work, values):
+                            rows_by_caller[ci][ri] = value if _output_encoder is None else _output_encoder(value)
+                    asyncio.run(_run_all())
+                else:
+                    with ThreadPoolExecutor(max_workers=max(1, len(work))) as ex:
+                        # Pool threads start with an empty context. Copy the caller's
+                        # invocation span into each row's execution context.
+                        futures = {{
+                            ex.submit(contextvars.copy_context().run, _call_one, kw, cx, rm): (ci, ri)
+                            for ci, ri, kw, cx, rm in work
+                        }}
+                        for fut in as_completed(futures):
+                            ci, ri = futures[fut]
+                            value = fut.result()
+                            rows_by_caller[ci][ri] = value if _output_encoder is None else _output_encoder(value)
+                return [_output_rows(rows) for rows in rows_by_caller]
             """)
         )
     return (
@@ -889,7 +907,7 @@ def _generate_handler_shim(
                 for k, v in event.items()
                 if k not in _RESERVED_COLUMNS
             }}
-            n = len(next(iter(columns.values()))) if columns else 1
+            n = _chalk_row_count(event, context)
             if _is_sync_gen:
                 def _gen():
                     for i in range(n):
@@ -1402,7 +1420,9 @@ def _ancestor_package_names(source_file: str) -> set[str]:
     return packages
 
 
-def _check_direct_run_from_package(func: Callable[..., Any], func_name: str) -> None:
+def _check_direct_run_from_package(
+    func: Callable[..., Any], func_name: str, *, kind: str = "Function"
+) -> None:
     """Raise when a directly-run package file imports its own package.
 
     The file executed as ``__main__`` with no module spec, so its package
@@ -1432,7 +1452,7 @@ def _check_direct_run_from_package(func: Callable[..., Any], func_name: str) -> 
         for name in names:
             if name.split(".")[0] in packages:
                 raise FunctionError(
-                    f"Function {func_name!r} is defined in {source_file}, which "
+                    f"{kind} {func_name!r} is defined in {source_file}, which "
                     f"imports its own package via {name!r}, but the file was run "
                     f"directly, so the package cannot be shipped and this import "
                     f"would fail remotely. Run it with 'python -m <pkg>.<module>' "
@@ -2374,7 +2394,7 @@ class RemoteFunction:
         tags: dict[str, str] | None = None,
         enable_snapshots: bool = False,
         chalk_identity: bool | ChalkIdentity = False,
-        authenticated: bool = False,
+        authenticated: bool | None = None,
         readiness_probe: _ReadinessProbe | None = None,
         min_replicas: int | None = None,
         max_replicas: int | None = None,
@@ -2491,13 +2511,7 @@ class RemoteFunction:
         # uploaded volumes.
         self._volumes: list[VolumeMount] = []
         self._tags = dict(tags or {})
-        if _FUNCTION_STARTUP_SNAPSHOT_REQUEST_TAG in self._tags:
-            raise ValueError(
-                f"Tag {_FUNCTION_STARTUP_SNAPSHOT_REQUEST_TAG!r} is reserved. "
-                "Use enable_snapshots=True to enable function startup snapshots."
-            )
-        if not isinstance(enable_snapshots, bool):
-            raise TypeError("enable_snapshots must be a bool")
+        _validate_startup_snapshot_opt_in(self._tags, enable_snapshots)
         self._enable_snapshots = enable_snapshots
         self._chalk_identity = chalk_identity
         self._authenticated = authenticated
@@ -3132,9 +3146,6 @@ class RemoteFunction:
             ]
 
             resolved_secrets, local_secrets = prepare_lazy_secrets(self._secrets)
-            tags = self._tags
-            if self._enable_snapshots:
-                tags = {**tags, _FUNCTION_STARTUP_SNAPSHOT_REQUEST_TAG: "true"}
 
             pythonpath = deploy_image._env.get("PYTHONPATH", "/app")
             container_spec = ContainerSpec(
@@ -3162,8 +3173,8 @@ class RemoteFunction:
                     if self._readiness_probe is not None
                     else None
                 ),
-                authentication="AUTHENTICATED" if self._authenticated else None,
-                tags=tags,
+                authentication=authentication_to_proto(self._authenticated),
+                tags=_startup_snapshot_tags(self._tags, self._enable_snapshots),
                 chalk_identity=self._chalk_identity,
             ).to_proto()
             spec = sg_pb.ScalingGroupSpec(
@@ -4368,7 +4379,7 @@ def function(
     tags: dict[str, str] | None = None,
     enable_snapshots: bool = False,
     chalk_identity: bool | ChalkIdentity = False,
-    authenticated: bool = False,
+    authenticated: bool | None = None,
     readiness_probe: _ReadinessProbe | None = None,
     min_replicas: int | None = None,
     max_replicas: int | None = None,
@@ -4411,7 +4422,7 @@ def function(
     tags: dict[str, str] | None = None,
     enable_snapshots: bool = False,
     chalk_identity: bool | ChalkIdentity = False,
-    authenticated: bool = False,
+    authenticated: bool | None = None,
     readiness_probe: _ReadinessProbe | None = None,
     min_replicas: int | None = None,
     max_replicas: int | None = None,
@@ -4455,7 +4466,7 @@ def function(
     tags: dict[str, str] | None = None,
     enable_snapshots: bool = False,
     chalk_identity: bool | ChalkIdentity = False,
-    authenticated: bool = False,
+    authenticated: bool | None = None,
     readiness_probe: _ReadinessProbe | None = None,
     min_replicas: int | None = None,
     max_replicas: int | None = None,

@@ -339,6 +339,69 @@ def test_function_rejects_snapshot_intent_in_user_tags():
         )
 
 
+@pytest.mark.parametrize("entry_point", ["constructor", "decorator"])
+@pytest.mark.parametrize("enable_snapshots", [None, False, True])
+def test_class_startup_snapshot_opt_in(monkeypatch, entry_point, enable_snapshots):
+    import chalkcompute as cc
+    import chalkcompute._cls as cls_module
+
+    class Arithmetic:
+        @cc.method
+        def add(self, x: int) -> int:
+            return x + 1
+
+        @cc.method
+        def subtract(self, x: int) -> int:
+            return x - 1
+
+    client = Client([complete() for _ in range(4)])
+    client._env_id = None
+    monkeypatch.delenv("CHALK_REMOTE_FUNCTION", raising=False)
+    monkeypatch.setattr(cls_module, "ConnectClient", lambda **kwargs: client)
+    monkeypatch.setattr(
+        cc.RemoteClass, "_build_deploy_image", lambda _: (Image("python:3.11"), [])
+    )
+
+    tags = {"team": "inference"}
+    options = {} if enable_snapshots is None else {"enable_snapshots": enable_snapshots}
+    if entry_point == "decorator":
+        remote_class = cc.cls(tags=tags, **options)(Arithmetic)
+    else:
+        remote_class = cc.RemoteClass(Arithmetic, tags=tags, **options)
+        remote_class.deploy()
+    remote_class.deploy(force_new_version=True)
+
+    expected_tags = dict(tags)
+    if enable_snapshots:
+        expected_tags["chalk.ai/tag-function-startup-snapshot-request"] = "true"
+    assert [request.function_name for request in client.requests] == [
+        "Arithmetic.add",
+        "Arithmetic.subtract",
+    ] * 2
+    for index, request in enumerate(client.requests):
+        assert dict(request.spec.version_spec.spec.container_spec.tags) == expected_tags
+        assert request.force_new_version is (index >= 2)
+    assert tags == {"team": "inference"}
+
+
+def test_class_rejects_snapshot_intent_in_user_tags():
+    import chalkcompute as cc
+
+    class Arithmetic:
+        @cc.method
+        def add(self, x: int) -> int:
+            return x + 1
+
+    with pytest.raises(ValueError, match="Use enable_snapshots=True"):
+        cc.RemoteClass(
+            Arithmetic,
+            tags={"chalk.ai/tag-function-startup-snapshot-request": "true"},
+        )
+
+    with pytest.raises(TypeError, match="enable_snapshots must be a bool"):
+        cc.RemoteClass(Arithmetic, enable_snapshots="true")
+
+
 @pytest.mark.parametrize(
     "target", [None, ExecutionBackend.ENVIRONMENT, ExecutionBackend.SERVERLESS]
 )

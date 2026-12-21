@@ -66,6 +66,7 @@ from chalkcompute._containerspec import (
     NetworkPolicy,
     ExecutionBackend,
     validate_replica_and_utilization,
+    authentication_to_proto,
 )
 from chalkcompute._env import normalize_env
 from chalkcompute._deployment_proto import function_config, scaling_spec
@@ -77,6 +78,7 @@ from chalkcompute._function_deployment import (
 from chalkcompute._image_build import normalize_image_volumes
 from chalkcompute._secret import prepare_lazy_secrets
 from chalkcompute._function import (
+    _NO_ARGS_SENTINEL_COLUMN,
     _REMOTE_ENV_VAR,
     _ROW_METADATA_COLUMN,
     FunctionVersionInfo,
@@ -97,6 +99,8 @@ from chalkcompute._function import (
     _remote_call_runtime_package_with_extras,
     _remote_function_startup_probe,
     _scaling_group_is_ready,
+    _startup_snapshot_tags,
+    _validate_startup_snapshot_opt_in,
     _should_strip_source,
     _source_text_for_deploy,
     _write_temp,
@@ -571,6 +575,7 @@ def _generate_class_handler_shim(
     parts.append(
         textwrap.dedent(f"""\
         _ROW_METADATA_COLUMN = {_ROW_METADATA_COLUMN!r}
+        _RESERVED_COLUMNS = ({_NO_ARGS_SENTINEL_COLUMN!r}, _ROW_METADATA_COLUMN)
 
 
         @contextlib.contextmanager
@@ -621,11 +626,12 @@ def _generate_class_handler_shim(
         _output_encoder = _chalk_encoder(_chalk_result_annotation(_target), dtype=_output_dtype)
 
 
-        def _decoded_columns(event):
-            return {{
+        def _decode_event(event, context):
+            columns = {{
                 name: _input_decoders.get(name, _chalk_to_pylist)(column)
-                for name, column in event.items() if name != _ROW_METADATA_COLUMN
+                for name, column in event.items() if name not in _RESERVED_COLUMNS
             }}
+            return columns, _chalk_row_count(event, context)
 
 
         def _encoded(value):
@@ -649,8 +655,7 @@ def _generate_class_handler_shim(
                             row_metadata = (
                                 row_metadata.to_pylist() if row_metadata is not None else None
                             )
-                            columns = _decoded_columns(event)
-                            n = len(next(iter(columns.values())))
+                            columns, n = _decode_event(event, context)
                             per_caller = []
                             for i in range(n):
                                 kwargs = {{k: v[i] for k, v in columns.items()}}
@@ -666,8 +671,7 @@ def _generate_class_handler_shim(
                     row_metadata = (
                         row_metadata.to_pylist() if row_metadata is not None else None
                     )
-                    columns = _decoded_columns(event)
-                    n = len(next(iter(columns.values())))
+                    columns, n = _decode_event(event, context)
                     per_caller = []
                     for i in range(n):
                         kwargs = {{k: v[i] for k, v in columns.items()}}
@@ -687,8 +691,7 @@ def _generate_class_handler_shim(
 
             def handler(event, context):
                 row_metadata = event.get(_ROW_METADATA_COLUMN)
-                columns = _decoded_columns(event)
-                n = len(next(iter(columns.values())))
+                columns, n = _decode_event(event, context)
                 if _is_sync_gen:
                     def _gen():
                         for i in range(n):
@@ -737,6 +740,10 @@ class RemoteClass:
     Deploys each ``@method`` as a separate function version with its own
     scaling group, sharing a single container image.  Lifecycle hooks
     (``@before`` / ``@after``) run in every method's container.
+
+    Set ``enable_snapshots=True`` to request startup snapshots for each
+    supported HOST method. The runtime image must include a Chalk SDK and
+    remote-call shim that support function startup snapshots.
 
     Most users should prefer the :func:`cls` decorator.
 
@@ -792,8 +799,9 @@ class RemoteClass:
         secrets: list[_Secret] | None = None,
         volumes: list[tuple[str | Volume, str] | Volume | VolumeMount] | None = None,
         tags: dict[str, str] | None = None,
+        enable_snapshots: bool = False,
         chalk_identity: bool | ChalkIdentity = False,
-        authenticated: bool = False,
+        authenticated: bool | None = None,
         readiness_probe: _ReadinessProbe | None = None,
         min_replicas: int = 1,
         max_replicas: int = 1,
@@ -864,6 +872,8 @@ class RemoteClass:
         # uploaded volumes.
         self._volumes: list[VolumeMount] = []
         self._tags = dict(tags or {})
+        _validate_startup_snapshot_opt_in(self._tags, enable_snapshots)
+        self._enable_snapshots = enable_snapshots
         self._chalk_identity = chalk_identity
         self._authenticated = authenticated
         if readiness_probe is not None:
@@ -1076,6 +1086,7 @@ class RemoteClass:
         rc._referenced_volumes = []
         rc._volumes = []
         rc._tags = {}
+        rc._enable_snapshots = False
         rc._chalk_identity = False
         rc._authenticated = False
         rc._readiness_probe = None
@@ -1279,6 +1290,7 @@ class RemoteClass:
                 referenced=self._volumes,
             )
             resolved_secrets, local_secrets = prepare_lazy_secrets(self._secrets)
+            tags = _startup_snapshot_tags(self._tags, self._enable_snapshots)
             pythonpath = deploy_image._env.get("PYTHONPATH", "/app")
 
             # 3. Register each method as a function version
@@ -1325,8 +1337,8 @@ class RemoteClass:
                         if self._readiness_probe is not None
                         else None
                     ),
-                    authentication="AUTHENTICATED" if self._authenticated else None,
-                    tags=self._tags,
+                    authentication=authentication_to_proto(self._authenticated),
+                    tags=tags,
                     chalk_identity=self._chalk_identity,
                 ).to_proto()
 
@@ -1697,8 +1709,9 @@ def cls(
     secrets: list[_Secret] | None = None,
     volumes: list[tuple[str | Volume, str] | Volume | VolumeMount] | None = None,
     tags: dict[str, str] | None = None,
+    enable_snapshots: bool = False,
     chalk_identity: bool | ChalkIdentity = False,
-    authenticated: bool = False,
+    authenticated: bool | None = None,
     readiness_probe: _ReadinessProbe | None = None,
     min_replicas: int = 1,
     max_replicas: int = 1,
@@ -1738,8 +1751,9 @@ def cls(
     secrets: list[_Secret] | None = None,
     volumes: list[tuple[str | Volume, str] | Volume | VolumeMount] | None = None,
     tags: dict[str, str] | None = None,
+    enable_snapshots: bool = False,
     chalk_identity: bool | ChalkIdentity = False,
-    authenticated: bool = False,
+    authenticated: bool | None = None,
     readiness_probe: _ReadinessProbe | None = None,
     min_replicas: int = 1,
     max_replicas: int = 1,
@@ -1780,8 +1794,9 @@ def cls(
     secrets: list[_Secret] | None = None,
     volumes: list[tuple[str | Volume, str] | Volume | VolumeMount] | None = None,
     tags: dict[str, str] | None = None,
+    enable_snapshots: bool = False,
     chalk_identity: bool | ChalkIdentity = False,
-    authenticated: bool = False,
+    authenticated: bool | None = None,
     readiness_probe: _ReadinessProbe | None = None,
     min_replicas: int = 1,
     max_replicas: int = 1,
@@ -1862,6 +1877,11 @@ def cls(
         List of ``Volume`` handles, ``VolumeMount`` specifications, or
         ``(name_or_volume, mount_path)`` tuples for persistent storage.
         Volume handles preserve their selected ref or pinned version.
+    enable_snapshots
+        Enable startup snapshots for each supported HOST method. Later replicas
+        can start from a warm snapshot of that method. The runtime image must
+        include a Chalk SDK and remote-call shim that support function startup
+        snapshots. Defaults to False.
     min_replicas
         Minimum number of replicas per method. Defaults to 1; normally omit.
         Set to 0 only when deliberately choosing scale-to-zero behavior.
@@ -1949,6 +1969,7 @@ def cls(
             secrets=secrets,
             volumes=volumes,
             tags=tags,
+            enable_snapshots=enable_snapshots,
             chalk_identity=chalk_identity,
             authenticated=authenticated,
             readiness_probe=readiness_probe,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pyqwest import SyncClient
 import pytest
 from chalkcompute import ComputeClass, Image, ReadinessProbe, ScalingGroup, StartupProbe
 from e2etests._ci_resources import build_scoped_name
@@ -77,12 +78,14 @@ def test_http_startup_probe_blocks_availability_until_health_succeeds() -> None:
         image="python:3.12-slim",
         entrypoint=["python", "-u", "-c", HTTP_SERVER],
         port=8080,
+        authenticated=False,
         startup_probe=StartupProbe.http("/health"),
     )
     try:
         group.deploy(ready_timeout=180)
-        response = group.call("/checks", method="GET")
-        assert response.status == 200
+        assert group.web_url
+        response = SyncClient().get(f"{group.web_url}/checks", timeout=15)
+        assert response.status == 200, response.content
         assert int(response.content) >= 3
     finally:
         if group.id is not None:

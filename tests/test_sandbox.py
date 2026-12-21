@@ -999,6 +999,7 @@ def test_sandbox_client_create_forwards_container_fields() -> None:
             "python:3.14-slim",
             gpu="nvidia-l4",
             port=8080,
+            authenticated=True,
             lifetime="30s",
             tags={"team": "compute"},
             compute_class=ComputeClass.HOST,
@@ -1015,6 +1016,7 @@ def test_sandbox_client_create_forwards_container_fields() -> None:
     assert spec.resources is not None
     assert spec.resources.gpu == "nvidia-l4"
     assert spec.port == 8080
+    assert spec.authentication == "AUTHENTICATED"
     assert dict(spec.tags) == {"team": "compute"}
     assert spec.compute_class == container_pb.ComputeClass.HOST
     assert spec.security_policy is not None

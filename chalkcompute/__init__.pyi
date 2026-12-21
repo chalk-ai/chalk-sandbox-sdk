@@ -232,6 +232,23 @@ from chalkcompute._training import TrainingFunction as TrainingFunction
 from chalkcompute._training import TrainingRunHandle as TrainingRunHandle
 from chalkcompute._training import training as training
 
+from chalkcompute._remote_workflow import RemoteWorkflow as RemoteWorkflow
+from chalkcompute._remote_workflow import WorkflowRunHandle as WorkflowRunHandle
+from chalkcompute._remote_workflow import WorkflowRunStatus as WorkflowRunStatus
+from chalkcompute._remote_workflow import WorkflowRunError as WorkflowRunError
+from chalkcompute._remote_workflow import WorkflowFailedError as WorkflowFailedError
+from chalkcompute._remote_workflow import WorkflowCanceledError as WorkflowCanceledError
+from chalkcompute._remote_workflow import (
+    WorkflowTerminatedError as WorkflowTerminatedError,
+)
+from chalkcompute._remote_workflow import WorkflowTimeoutError as WorkflowTimeoutError
+from chalkcompute._remote_workflow import (
+    WorkflowAlreadyStartedError as WorkflowAlreadyStartedError,
+)
+from chalkcompute._workflow_definition import Workflow as Workflow
+from chalkcompute._workflow_definition import WorkflowVersionInfo as WorkflowVersionInfo
+from chalkcompute._workflow_definition import task as task
+from chalkcompute._workflow_definition import workflow as workflow
 from chalkcompute._workflow import WorkflowError as WorkflowError
 from chalkcompute._workflow import cancel_workflow as cancel_workflow
 from chalkcompute._workflow import trigger_workflow as trigger_workflow
@@ -444,6 +461,19 @@ __all__ = [
     "TrainingRunHandle",
     "TrainingError",
     "training",
+    "RemoteWorkflow",
+    "WorkflowRunHandle",
+    "WorkflowRunStatus",
+    "WorkflowRunError",
+    "WorkflowFailedError",
+    "WorkflowCanceledError",
+    "WorkflowTerminatedError",
+    "WorkflowTimeoutError",
+    "WorkflowAlreadyStartedError",
+    "Workflow",
+    "WorkflowVersionInfo",
+    "task",
+    "workflow",
     "WorkflowError",
     "cancel_workflow",
     "trigger_workflow",
