@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 from connectrpc.client import ConnectClientSync
 from connectrpc.method import IdempotencyLevel, MethodInfo
 
-from .service_pb import GetOrCreateWorkflowRequest, GetOrCreateWorkflowResponse, GetWorkflowRequest, GetWorkflowResponse, GetWorkflowVersionRequest, GetWorkflowVersionResponse, ListWorkflowVersionsRequest, ListWorkflowVersionsResponse, ListWorkflowsRequest, ListWorkflowsResponse
+from .service_pb import ArchiveWorkflowVersionRequest, ArchiveWorkflowVersionResponse, GetOrCreateWorkflowRequest, GetOrCreateWorkflowResponse, GetWorkflowRequest, GetWorkflowResponse, GetWorkflowVersionRequest, GetWorkflowVersionResponse, ListWorkflowScheduledRunsRequest, ListWorkflowScheduledRunsResponse, ListWorkflowVersionsRequest, ListWorkflowVersionsResponse, ListWorkflowsRequest, ListWorkflowsResponse
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -129,4 +129,51 @@ class WorkflowCatalogServiceClientSync(ConnectClientSync):
             headers=headers,
             timeout_ms=timeout_ms,
             use_get=use_get,
+        )
+    def list_workflow_scheduled_runs(
+        self,
+        request: ListWorkflowScheduledRunsRequest,
+        *,
+        headers: Headers | Mapping[str, str] | None = None,
+        timeout_ms: int | None = None,
+        use_get: bool = False,
+    ) -> ListWorkflowScheduledRunsResponse:
+        """
+        Lists a workflow's schedule firings, including deleted workflows' and removed schedules'.
+        """
+        return self.execute_unary(
+            request=request,
+            method=MethodInfo(
+                name="ListWorkflowScheduledRuns",
+                service_name="chalk.workflowcatalog.v1.WorkflowCatalogService",
+                input=ListWorkflowScheduledRunsRequest,
+                output=ListWorkflowScheduledRunsResponse,
+                idempotency_level=IdempotencyLevel.NO_SIDE_EFFECTS,
+            ),
+            headers=headers,
+            timeout_ms=timeout_ms,
+            use_get=use_get,
+        )
+    def archive_workflow_version(
+        self,
+        request: ArchiveWorkflowVersionRequest,
+        *,
+        headers: Headers | Mapping[str, str] | None = None,
+        timeout_ms: int | None = None,
+    ) -> ArchiveWorkflowVersionResponse:
+        """
+        Archives a version: removes its scaling group revisions and refuses new runs on it. Refuses
+        while the version has open runs, unless force terminates them first.
+        """
+        return self.execute_unary(
+            request=request,
+            method=MethodInfo(
+                name="ArchiveWorkflowVersion",
+                service_name="chalk.workflowcatalog.v1.WorkflowCatalogService",
+                input=ArchiveWorkflowVersionRequest,
+                output=ArchiveWorkflowVersionResponse,
+                idempotency_level=IdempotencyLevel.UNKNOWN,
+            ),
+            headers=headers,
+            timeout_ms=timeout_ms,
         )
