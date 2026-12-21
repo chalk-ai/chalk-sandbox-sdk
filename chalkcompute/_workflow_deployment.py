@@ -364,7 +364,7 @@ def _schedule_configs(
     return [
         service_pb.WorkflowScheduleConfig(
             # _resolve_schedules names every schedule.
-            name=schedule.name or DEFAULT_SCHEDULE_NAME,
+            name=DEFAULT_SCHEDULE_NAME if schedule.name is None else schedule.name,
             schedule=schedule.schedule,
             # Explicit empty inputs are inputs, so only None leaves them unset.
             inputs=Struct.from_python(dict(schedule.inputs))

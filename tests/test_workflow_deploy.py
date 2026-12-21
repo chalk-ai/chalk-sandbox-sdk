@@ -822,12 +822,14 @@ def test_explicit_empty_inputs_are_sent(server):
     assert schedule.inputs.to_python() == {}
 
 
-def test_a_schedule_name_is_stripped(server):
-    assert cc.Schedule("3h", name=" full ").name == "full"
-    with pytest.raises(ValueError, match="two schedules named 'default'"):
-        _define_scheduled(
-            schedules=[cc.Schedule("3h"), cc.Schedule("1h", name="default ")]
-        )
+def test_schedule_names_are_sent_as_given(server):
+    # The server decides which names are valid; an empty name isn't the default.
+    _define_scheduled(
+        schedules=[cc.Schedule("3h", name=" full "), cc.Schedule("1h", name="")]
+    ).deploy()
+    full, empty = _schedules_of(server)
+    assert full.name == " full "
+    assert empty.name == ""
 
 
 def test_a_workflow_without_schedules_sends_none(server):
@@ -874,22 +876,25 @@ def test_a_schedule_whose_inputs_cannot_start_the_workflow_fails_when_defined(se
     assert "needs_region" in WORKFLOW_REGISTRY
 
 
-def test_a_schedule_without_inputs_needs_a_workflow_without_parameters(server):
-    # Even a parameter with a default: a schedule without inputs runs a workflow
-    # that takes none, as a scheduled function does.
+def test_a_schedule_without_inputs_runs_with_the_parameters_defaults(server):
+    # Parameters with defaults take them, as in a call.
+    _define(schedule="0 6 * * *").deploy()
+    (schedule,) = _schedules_of(server)
+    assert schedule.inputs is None
+
+    async def needs_region(region: str) -> str:
+        return region
+
     with pytest.raises(
         ValueError,
-        match=r"takes parameters \(day\), so its schedule 'default' needs inputs",
+        match=r"can't run on its schedule 'full': missing a required argument: 'region'",
     ):
-        _define(schedule="0 6 * * *")
-    with pytest.raises(ValueError, match=r"so its schedule 'full' needs inputs"):
-        _define(
+        cc.workflow(
             schedules=[
-                cc.Schedule("3h", name="incremental", inputs={"day": "today"}),
+                cc.Schedule("3h", name="incremental", inputs={"region": "us"}),
                 cc.Schedule("0 0 * * *", name="full"),
             ]
-        )
-    _define_scheduled(schedule="0 6 * * *")
+        )(needs_region)
 
 
 @pytest.mark.parametrize(
@@ -906,26 +911,11 @@ def test_a_schedule_without_inputs_needs_a_workflow_without_parameters(server):
         (lambda: cc.Schedule("6h", inputs=["eu"]), TypeError, "inputs must be a dict"),
         (lambda: cc.Schedule("6h", inputs={"at": object()}), TypeError, "isn't a JSON"),
         (
-            lambda: cc.Schedule("6h", name=""),
-            ValueError,
-            "name must be a non-empty string",
-        ),
-        (
-            lambda: cc.Schedule("6h", name="  "),
-            ValueError,
-            "name must be a non-empty string",
-        ),
-        (
             lambda: cc.Schedule("6h", name=5),
             TypeError,
             "name must be a string, got int",
         ),
         (lambda: _define(timeout="soon"), ValueError, "timeout must be"),
-        (
-            lambda: cc.Schedule("6h", name="n" * 201),
-            ValueError,
-            "at most 200 characters",
-        ),
         (
             lambda: _define_scheduled(schedule=6),
             TypeError,

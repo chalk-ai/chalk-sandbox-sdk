@@ -52,10 +52,6 @@ R = TypeVar("R")
 _WORKER_ENV_VAR = "CHALK_WORKFLOW_WORKER"
 
 
-# Matches the workflow catalog's limit, which keeps the IDs of a schedule's runs short enough.
-_MAX_SCHEDULE_NAME_LENGTH = 200
-
-
 @dataclass(frozen=True)
 class Schedule:
     """When a workflow runs by itself, and with what.
@@ -69,10 +65,11 @@ class Schedule:
         duration such as ``"6h"`` or ``"1d"``.
     name
         Names the schedule within the workflow, and labels its runs. Defaults to
-        ``"default"``; a workflow's schedules need different names.
+        ``"default"``; a workflow's schedules need different names. Chalk checks
+        which names it accepts when the workflow is deployed.
     inputs
         The workflow's keyword arguments for every scheduled run. They must be
-        JSON values. Without inputs, the workflow must take no parameters.
+        JSON values, and cover every parameter without a default.
     timeout
         Maximum duration of each scheduled run, such as ``"2h"``. Defaults to the
         workflow's ``timeout``; with neither, scheduled runs have no time limit.
@@ -101,20 +98,9 @@ class Schedule:
         if normalized is None:
             raise TypeError("schedule must be a string")
         object.__setattr__(self, "schedule", normalized)
-        if self.name is not None:
-            if not isinstance(self.name, str):
-                raise TypeError(
-                    f"name must be a string, got {type(self.name).__name__}"
-                )
-            # Names that differ only in surrounding spaces would label runs alike.
-            object.__setattr__(self, "name", self.name.strip())
-            if not self.name:
-                raise ValueError("name must be a non-empty string")
-            if len(self.name) > _MAX_SCHEDULE_NAME_LENGTH:
-                raise ValueError(
-                    f"name must be at most {_MAX_SCHEDULE_NAME_LENGTH} characters, got "
-                    + f"{len(self.name)}"
-                )
+        # The server owns which names are valid, so they can change without an SDK release.
+        if self.name is not None and not isinstance(self.name, str):
+            raise TypeError(f"name must be a string, got {type(self.name).__name__}")
         if self.inputs is not None:
             if not isinstance(self.inputs, Mapping) or not all(
                 isinstance(key, str) for key in self.inputs
@@ -186,7 +172,8 @@ def _resolve_schedules(
     resolved: list[Schedule] = []
     seen: set[str] = set()
     for item in declared:
-        item = replace(item, name=item.name or DEFAULT_SCHEDULE_NAME)
+        if item.name is None:
+            item = replace(item, name=DEFAULT_SCHEDULE_NAME)
         assert item.name is not None
         if item.name in seen:
             raise ValueError(
@@ -194,24 +181,16 @@ def _resolve_schedules(
                 + "was not defined. Give each schedule its own name=."
             )
         seen.add(item.name)
-        if item.inputs is None:
-            if signature.parameters:
-                parameters = ", ".join(signature.parameters)
-                raise ValueError(
-                    f"Workflow {name!r} takes parameters ({parameters}), so its schedule "
-                    + f"{item.name!r} needs inputs. The workflow was not defined. Set "
-                    + "inputs={...} on the Schedule."
-                )
-        else:
-            try:
-                signature.bind(**item.inputs)
-            except TypeError as e:
-                parameters = ", ".join(signature.parameters) or "none"
-                raise ValueError(
-                    f"Workflow {name!r} can't run on its schedule {item.name!r}: {e}. "
-                    + "The workflow was not defined. Set the Schedule's inputs to match "
-                    + f"its parameters ({parameters})."
-                ) from None
+        # Parameters with defaults take them, as in a call.
+        try:
+            signature.bind(**(item.inputs or {}))
+        except TypeError as e:
+            parameters = ", ".join(signature.parameters) or "none"
+            raise ValueError(
+                f"Workflow {name!r} can't run on its schedule {item.name!r}: {e}. "
+                + "The workflow was not defined. Set the Schedule's inputs to match "
+                + f"its parameters ({parameters})."
+            ) from None
         resolved.append(item)
     return tuple(resolved)
 
@@ -550,8 +529,7 @@ def workflow(
     schedule
         Run the workflow on a schedule: a crontab or duration such as ``"3h"``, or
         a :class:`Schedule` with the inputs, timeout and overlap policy of the runs
-        it starts. A schedule without inputs needs a workflow that takes no
-        parameters; inputs must match the workflow's parameters.
+        it starts. Its inputs must cover every parameter without a default.
     schedules
         Several schedules, each a :class:`Schedule` with its own ``name=``. Pass
         ``schedule=`` or ``schedules=``, not both.
