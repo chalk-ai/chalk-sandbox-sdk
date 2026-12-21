@@ -25,6 +25,7 @@ import chalkcompute as cc
 import chalkcompute._function_deployment as function_deployment
 import chalkcompute._workflow_definition as wd
 import chalkcompute._workflow_deployment as workflow_deployment
+from chalkcompute._gen.chalk.container.v1 import service_pb as container_pb
 from chalkcompute._gen.chalk.externalfunctioncatalog.v1 import service_pb as function_pb
 from chalkcompute._gen.chalk.sandbox.v1 import service_pb as sandbox_pb
 from chalkcompute._gen.chalk.server.v1 import workflow_orchestrator_pb as wf_pb
@@ -150,6 +151,81 @@ def test_tasks_are_grouped_by_spec(server):
     config = {task.name: task for task in request.tasks}["fetch"]
     assert config.max_retries == 2
     assert config.timeout.to_timedelta().total_seconds() == 300
+
+
+def _identities(request: pb.GetOrCreateWorkflowRequest) -> list[tuple[list[str], Any]]:
+    """Each group's tasks and its workers' identity mode, or None without credentials."""
+    return [
+        (
+            list(group.task_names),
+            identity.mode
+            if (identity := group.spec.container_spec.chalk_workload_identity)
+            else None,
+        )
+        for group in request.groups
+    ]
+
+
+_CREATOR = container_pb.IdentityMode.CREATOR_IDENTITY
+
+
+def test_a_task_with_chalk_identity_gets_its_own_workers(server):
+    @cc.task
+    def plain() -> None: ...
+
+    @cc.task(chalk_identity=True)
+    def calls_chalk() -> None: ...
+
+    @cc.task(chalk_identity=cc.ChalkIdentity())
+    def also_calls_chalk() -> None: ...
+
+    _define().deploy()
+
+    # Only the tasks that asked get credentials, on workers they share.
+    assert _identities(server.ensures[0]) == [
+        ([], None),
+        (["also_calls_chalk", "calls_chalk"], _CREATOR),
+    ]
+
+
+def test_tasks_inherit_the_workflows_chalk_identity(server):
+    @cc.task
+    def plain() -> None: ...
+
+    @cc.task(cpu="4")
+    def big() -> None: ...
+
+    @cc.task(chalk_identity=False)
+    def isolated() -> None: ...
+
+    _define(chalk_identity=True).deploy()
+
+    # plain runs on the workflow's workers, big inherits the identity on its own,
+    # and isolated opts out onto workers without credentials.
+    assert _identities(server.ensures[0]) == [
+        ([], _CREATOR),
+        (["big"], _CREATOR),
+        (["isolated"], None),
+    ]
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda: cc.task(chalk_identity=cc.ChalkIdentity(mode="sandbox")),
+        lambda: _define(chalk_identity=cc.ChalkIdentity(mode="sandbox")),
+    ],
+)
+def test_workflow_workers_cant_use_sandbox_identity(server, build):
+    with pytest.raises(ValueError, match="only supported for sandboxes"):
+        build()
+
+
+def test_chalk_identity_must_be_a_bool_or_chalk_identity(server):
+    with pytest.raises(
+        TypeError, match="chalk_identity must be a bool or ChalkIdentity"
+    ):
+        cc.task(chalk_identity="yes")
 
 
 @pytest.mark.parametrize(

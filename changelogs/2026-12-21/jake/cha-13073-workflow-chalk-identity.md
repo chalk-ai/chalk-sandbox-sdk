@@ -1,0 +1,1 @@
+- add `chalk_identity=` to `@cc.workflow` and `@cc.task`, giving their workers managed Chalk credentials for the principal that deployed the workflow; tasks inherit the workflow's unless they set their own, and `False` opts a task out

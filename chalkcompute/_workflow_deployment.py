@@ -23,6 +23,7 @@ from protobuf.wkt import Duration
 from protobuf.wkt.google.protobuf.struct_pb import Struct
 
 from chalkcompute._connect import ConnectClient, ConnectError
+from chalkcompute._chalk_identity import ChalkIdentity, validate_chalk_identity
 from chalkcompute._containerspec import ContainerSpec
 from chalkcompute._deployment_proto import scaling_spec
 from chalkcompute._function import (
@@ -107,12 +108,14 @@ def normalize_memory(value: str) -> str:
 
 @dataclass(frozen=True)
 class Resources:
-    """The hardware and image a decorator asked for. None means not set."""
+    """The hardware, image and identity a decorator asked for. None means not set."""
 
     image: Image | None = None
     cpu: str | None = None
     memory: str | None = None
     gpu: str | None = None
+    # False asks for no Chalk credentials, which None would inherit.
+    chalk_identity: bool | ChalkIdentity | None = None
 
     @classmethod
     def create(
@@ -122,8 +125,11 @@ class Resources:
         cpu: str | int | float | None,
         memory: str | None,
         gpu: str | None,
+        chalk_identity: bool | ChalkIdentity | None = None,
     ) -> Resources:
         ContainerSpec.validate_fields(gpu=gpu)
+        # Workers run as the principal that deployed them, as functions do.
+        validate_chalk_identity(chalk_identity, allow_sandbox=False)
         if image is not None:
             if not isinstance(image, Image):
                 raise TypeError(f"image must be an Image, got {image!r}")
@@ -142,6 +148,7 @@ class Resources:
             cpu=None if cpu is None else normalize_cpu(cpu),
             memory=None if memory is None else normalize_memory(memory),
             gpu=gpu,
+            chalk_identity=chalk_identity,
         )
 
     def inherit(self, parent: Resources) -> Resources:
@@ -151,6 +158,9 @@ class Resources:
             cpu=self.cpu if self.cpu is not None else parent.cpu,
             memory=self.memory if self.memory is not None else parent.memory,
             gpu=self.gpu if self.gpu is not None else parent.gpu,
+            chalk_identity=self.chalk_identity
+            if self.chalk_identity is not None
+            else parent.chalk_identity,
         )
 
 
@@ -416,8 +426,14 @@ def prepare_workflow_deployment(
             image=image.to_proto(),
             sources=mounts,
             spec=sg_pb.ScalingGroupSpec(
+                # The identity is part of the spec, so a group's workers have
+                # credentials only when its tasks ask for them.
                 container_spec=ContainerSpec(
-                    image="", cpu=spec.cpu, memory=spec.memory, gpu=spec.gpu
+                    image="",
+                    cpu=spec.cpu,
+                    memory=spec.memory,
+                    gpu=spec.gpu,
+                    chalk_identity=spec.chalk_identity or False,
                 ).to_proto(),
                 # Workers start when a run is open on their queue.
                 scaling_spec=scaling_spec(
