@@ -222,6 +222,7 @@ class _RemoteCallHandle:
                     exc,
                 )
                 time.sleep(wait)
+                self._raise_if_cancelled()
                 if deadline is not None and time.monotonic() >= deadline:
                     raise self._timeout_error(self._last_status) from exc
                 delay = min(
@@ -257,6 +258,10 @@ class _RemoteCallHandle:
 
         return False
 
+    def _take_chunks(self) -> list[bytes]:
+        chunks, self._chunks = self._chunks, []
+        return chunks
+
     def _collect(self, timeout: float | None) -> list[bytes]:
         deadline = None if timeout is None else time.monotonic() + timeout
         while True:
@@ -265,8 +270,7 @@ class _RemoteCallHandle:
             # The cursor has advanced. Keep these chunks if a later read times out.
             self._chunks.extend(result.chunks)
             if self._raise_if_terminal(result, deadline):
-                chunks, self._chunks = self._chunks, []
-                return chunks
+                return self._take_chunks()
 
 
 class _ModelCallHandle(_RemoteCallHandle):
@@ -280,16 +284,11 @@ class _ModelCallHandle(_RemoteCallHandle):
         queue_name: str,
         call_id: str,
         *,
-        decode: Callable[[list[bytes]], Any],
         error_type: type[Exception],
     ) -> None:
         super().__init__(queue_name, call_id)
         self._get_queue_client = get_queue_client
-        self._decode = decode
         self._error_type = error_type
-        self._done = False
-        self._result: Any = None
-        self._error: Exception | None = None
 
     def _read_poll(
         self, deadline: float | None, *, retry_stale: bool
@@ -306,21 +305,4 @@ class _ModelCallHandle(_RemoteCallHandle):
         return self._failure("Model call results have expired")
 
     def _failure(self, message: str | None) -> Exception:
-        self._error = self._error_type(message or f"Model call {self._call_id} failed")
-        return self._error
-
-    def get(self, timeout: float | None = None) -> Any:
-        """Block for one model result, including inside a running event loop."""
-        self._raise_if_cancelled()
-        if self._error is not None:
-            raise self._error
-        if not self._done:
-            chunks = self._collect(timeout)
-            try:
-                self._result = self._decode(chunks)
-            except Exception as exc:
-                # A completed cursor cannot be read again to recover decoding failures.
-                self._error = exc
-                raise
-            self._done = True
-        return self._result
+        return self._error_type(message or f"Model call {self._call_id} failed")

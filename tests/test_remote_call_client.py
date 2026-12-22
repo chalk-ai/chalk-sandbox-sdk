@@ -3,6 +3,7 @@ import contextvars
 from concurrent.futures import ThreadPoolExecutor
 import threading
 import time
+from types import SimpleNamespace
 from datetime import datetime, timezone
 
 import pyarrow as pa
@@ -918,6 +919,56 @@ def test_deferred_collection_preserves_deadline_order(
     assert len(FakeRemoteCallClient.instances[0].enqueues) == 1
 
 
+def test_concurrent_get_shares_one_reader(monkeypatch):
+    started, joined = threading.Event(), threading.Event()
+    handle = _remote_function().defer(98)
+
+    def read(timeout):
+        started.set()
+        assert joined.wait(5)
+        return [_result_ipc([0]), _result_ipc([1])]
+
+    monkeypatch.setattr(handle, "_collect", read)
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(handle.get)
+        assert started.wait(5)
+        pending = handle._inflight
+        assert pending is not None
+        wait = pending.result
+
+        def join(timeout):
+            joined.set()
+            return wait(timeout)
+
+        monkeypatch.setattr(pending, "result", join)
+        assert handle.get() == first.result() == [0, 1]
+    assert handle._inflight is None
+
+
+def test_gather_repeated_handle_reads_each_chunk_once():
+    FakeRemoteCallClient.poll_results = [
+        _poll("running", chunks=[_result_ipc([0])], cursor="c1"),
+        _poll("completed", chunks=[_result_ipc([1])], cursor="c2"),
+    ]
+    handle = _remote_function().defer(98)
+    assert function_mod.gather([handle, handle]) == [[0, 1], [0, 1]]
+    assert len(_all_polls()) == 2
+
+
+@pytest.mark.parametrize("async_context", [False, True])
+def test_stream_drains_chunks_after_get_timeout(async_context):
+    FakeRemoteCallClient.poll_results = [
+        _poll("running", chunks=[_result_ipc([0])], cursor="c1"),
+        _poll("completed", chunks=[_result_ipc([1])], cursor="c2"),
+    ]
+    fn = _async_remote_function() if async_context else _remote_function()
+    handle = fn.defer(98)
+    with pytest.raises(TimeoutError):
+        handle.get(timeout=0)
+    assert _collect(handle, "stream", async_context=async_context) == [[0], [1]]
+    assert not handle._chunks
+
+
 def test_deferred_get_raises_user_error() -> None:
     # Preserve the original user error reported by the runtime's RuntimeError wrapper.
     FakeRemoteCallClient.poll_results = [
@@ -1242,11 +1293,14 @@ def test_deferred_collection_stops_when_cancelled_during_repoll_backoff(
 
     def cancel_during_backoff(delay):
         assert handle.cancel().is_cancelled
+        monkeypatch.setattr(
+            handle_mod, "time", SimpleNamespace(monotonic=lambda: float("inf"))
+        )
 
     monkeypatch.setattr(handle_mod.time, "sleep", cancel_during_backoff)
 
     with pytest.raises(CallCancelledError, match="call-1"):
-        _collect(handle, mode, async_context=async_context)
+        _collect(handle, mode, async_context=async_context, timeout=5)
 
     assert _all_polls() == [("call-1", "", 0)]
     assert sum(len(client.enqueues) for client in FakeRemoteCallClient.instances) == 1
