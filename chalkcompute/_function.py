@@ -39,7 +39,6 @@ import json
 import linecache
 import logging
 import os
-import random
 import shlex
 import shutil
 import sys
@@ -63,7 +62,6 @@ from typing import (
     overload,
     runtime_checkable,
 )
-from connectrpc.code import Code
 from connectrpc.errors import ConnectError as ConnectRpcError
 from connectrpc.protocol import ProtocolType
 from protobuf import Oneof
@@ -72,16 +70,15 @@ from protobuf.wkt import FieldMask
 from chalkcompute import _local_dev
 from chalkcompute._chalk_identity import ChalkIdentity
 from chalkcompute._async_utils import _has_running_event_loop, _run_in_worker_thread
+from chalkcompute._call_handle import _RemoteCallHandle, _is_stale_remote_call_error
 from chalkcompute._client_cache import ClientCache
 from chalkcompute._gather import gather_handles
 from chalkcompute._logging import _StatusLogger
 from chalkcompute._traceback import format_exception, format_frame
 from chalkcompute._terminal import styled, supports_color
 from chalkcompute._function_error import (
-    CallCancelledError,
     FunctionError,
     decode_deferred_failure,
-    decode_remote_error,
     remote_error_from_exception,
 )
 from chalkcompute._concurrency import ConcurrencyPolicy
@@ -132,8 +129,6 @@ from chalkcompute._image_build import normalize_image_volumes
 from chalkcompute._retry import RetryPolicy
 from chalkcompute._rpc import (
     RPC_READ_MAX_BYTES,
-    RPC_RETRY_BACKOFF_MULTIPLIER,
-    RPC_RETRY_INITIAL_BACKOFF_SECONDS,
     rpc_interceptors,
 )
 from chalkcompute._secret import prepare_lazy_secrets
@@ -177,13 +172,6 @@ _DEFAULT_CALL_TIMEOUT: float | None = 60.0
 # A poll that starts at or after a result deadline still gets this long, so
 # collecting a result always observes the call at least once.
 _MIN_RESULT_POLL_TIMEOUT = 1.0
-# Without a result deadline, stop re-polling once the polling connection has
-# been unavailable for this long.
-_POLL_UNAVAILABLE_TIMEOUT = 60.0
-# Cap on the jittered re-poll backoff while the polling connection is down.
-# It matches the native client's poll backoff cap, so an outage never polls
-# faster than a healthy running call.
-_POLL_UNAVAILABLE_MAX_BACKOFF = 5.0
 _NO_ARGS_SENTINEL_COLUMN = "__chalk_no_args__"
 # Reserved column carrying the caller's per-row metadata blob. Stripped from the argument
 # mapping by the handler shim and published through a context variable instead, so a
@@ -1034,76 +1022,6 @@ def _format_knowledge_cutoff(value: KnowledgeCutoff) -> str:
     return value.isoformat()
 
 
-def _remote_call_error_message(error: BaseException) -> str:
-    """Return a best-effort transport error string without assuming error type."""
-    details = None
-    details_fn = getattr(error, "details", None)
-    if callable(details_fn):
-        try:
-            details = details_fn()
-        except Exception:
-            details = None
-    message = str(error)
-    if details:
-        message = f"{message} {details}"
-    return message
-
-
-def _is_stale_remote_call_error_message(message: str | None) -> bool:
-    if decode_remote_error(message, "") is not None:
-        return False
-    if not message:
-        return False
-    lower = message.lower()
-    if "transport error:" in lower:
-        return True
-    if "grpc status:" not in lower and "rpcerror" not in lower:
-        return False
-    return any(
-        marker in lower
-        for marker in (
-            "unavailable",
-            "fd shutdown",
-            "goaway",
-            "connection reset",
-            "connection refused",
-            "delayed connect error",
-            "upstream connect error",
-            "broken pipe",
-            "connection closed",
-        )
-    )
-
-
-def _is_stale_remote_call_error(error: BaseException) -> bool:
-    from chalkcompute._remote_call_client import (
-        RemoteCallStatusError,
-        RemoteCallTransportError,
-        RemoteCallUnavailableError,
-    )
-
-    if isinstance(error, RemoteCallStatusError):
-        return False
-    if (
-        isinstance(error, Exception)
-        and remote_error_from_exception(error, "") is not None
-    ):
-        return False
-    if isinstance(error, (RemoteCallTransportError, RemoteCallUnavailableError)):
-        return True
-    if isinstance(error, ConnectRpcError) and error.code == Code.UNAVAILABLE:
-        return True
-    code_fn = getattr(error, "code", None)
-    if callable(code_fn):
-        try:
-            code = code_fn()
-            if getattr(code, "name", None) == "UNAVAILABLE":
-                return True
-        except Exception:
-            pass
-    return _is_stale_remote_call_error_message(_remote_call_error_message(error))
-
-
 def _should_retry_stale_remote_call(
     retry_stale: bool | Callable[[BaseException], bool],
     error: BaseException,
@@ -1113,7 +1031,7 @@ def _should_retry_stale_remote_call(
     return retry_stale
 
 
-class FunctionCallHandle:
+class FunctionCallHandle(_RemoteCallHandle):
     """Handle returned by :meth:`RemoteFunction.defer`.
 
     Result retrieval polls the original call and never submits another
@@ -1128,52 +1046,21 @@ class FunctionCallHandle:
         function: RemoteFunction,
         call_id: str,
     ) -> None:
+        super().__init__(function._func_name, call_id)
         self._function = function
-        self._call_id = call_id
-        self._func_name = function._func_name
         self._is_async = bool(getattr(function, "_is_async", False))
-        self._cursor = ""
-        self._poll_count = 0
-        self._last_status = "unknown"
-        self._cancelled = False
-        self._lifecycle_lock = threading.RLock()
 
-    @property
-    def call_id(self) -> str:
-        return self._call_id
-
-    def cancel(self) -> Any:
-        """Cancel this Stream-backed call before a consumer acquires it.
-
-        Successful repeats are idempotent. An acquired call that has not finished
-        raises gRPC FAILED_PRECONDITION and continues executing. A completed or
-        failed call returns its existing status instead; in that case,
-        ``result.is_cancelled`` is ``False``.
-        Inside an event loop, await the returned coroutine.
-        """
-        if _has_running_event_loop():
-            return _run_in_worker_thread(self._sync_cancel)
-        return self._sync_cancel()
-
-    def _sync_cancel(self) -> Any:
-        with self._lifecycle_lock:
-            result = self._function._cancel(self._call_id)
-            if result.is_cancelled:
-                self._cancelled = True
-            return result
-
-    def _raise_if_cancelled(self) -> None:
-        if self._cancelled:
-            raise CallCancelledError(f"Remote call {self._call_id} was cancelled")
+    def _cancel_call(self) -> Any:
+        return self._function._cancel(self._call_id)
 
     def poll(self) -> Any:
         return self._poll_once(None, retry_stale=True)
 
-    def _poll_once(self, deadline: float | None, *, retry_stale: bool) -> Any:
+    def _read_poll(self, deadline: float | None, *, retry_stale: bool) -> Any:
         from chalkcompute._remote_call_client import RemoteCallNotFoundError
 
         try:
-            result = self._function.poll(
+            return self._function.poll(
                 self._call_id,
                 cursor=self._cursor,
                 poll_count=self._poll_count,
@@ -1184,87 +1071,15 @@ class FunctionCallHandle:
             raise FunctionError(
                 "Remote call was not found or is no longer retained"
             ) from None
-        self._cursor = result.cursor
-        self._poll_count = result.poll_count
-        self._last_status = result.status_name
-        if result.is_cancelled:
-            self._cancelled = True
-        return result
 
-    def _poll_for_result(self, deadline: float | None) -> Any:
-        """Poll once, re-polling the same cursor while the connection is down.
+    def _expired(self) -> Exception:
+        return FunctionError("Remote call results have expired")
 
-        Polling only reads results after the cursor, so a retry cannot
-        execute the call again. Retries stop at ``deadline``, or after
-        ``_POLL_UNAVAILABLE_TIMEOUT`` of unavailability without one. Each
-        retry is a single attempt after a fully jittered backoff, so handles
-        collected together do not retry in lockstep.
-        """
-        unavailable_since: float | None = None
-        delay = RPC_RETRY_INITIAL_BACKOFF_SECONDS
-        while True:
-            self._raise_if_cancelled()
-            try:
-                # This loop owns retries; an extra immediate attempt per
-                # iteration would only add traffic during an outage.
-                return self._poll_once(deadline, retry_stale=False)
-            except TimeoutError as exc:
-                if deadline is not None and time.monotonic() >= deadline:
-                    raise self._timeout_error(self._last_status) from exc
-                raise
-            except Exception as exc:
-                if not _is_stale_remote_call_error(exc):
-                    raise
-                now = time.monotonic()
-                if unavailable_since is None:
-                    unavailable_since = now
-                wait = random.uniform(0.0, delay)
-                if deadline is not None:
-                    if now >= deadline:
-                        raise self._timeout_error(self._last_status) from exc
-                    wait = min(wait, deadline - now)
-                elif now - unavailable_since >= _POLL_UNAVAILABLE_TIMEOUT:
-                    raise
-                logger.debug(
-                    "Polling call %s for %r failed; re-polling in %.1fs: %s",
-                    self._call_id,
-                    self._func_name,
-                    wait,
-                    exc,
-                )
-                time.sleep(wait)
-                delay = min(
-                    delay * RPC_RETRY_BACKOFF_MULTIPLIER, _POLL_UNAVAILABLE_MAX_BACKOFF
-                )
-
-    def _timeout_error(self, last_status: str) -> TimeoutError:
-        return TimeoutError(
-            f"Remote call {self._call_id} ({self._func_name!r}) timed out "
-            f"(last status: {last_status})"
-        )
-
-    def _raise_if_terminal(self, result: Any, deadline: float | None) -> bool:
-        """Raise failures or timeouts; return whether the call completed."""
-        if result.is_expired:
-            raise FunctionError("Remote call results have expired")
-
-        if result.is_cancelled:
-            raise CallCancelledError(f"Remote call {self._call_id} was cancelled")
-
-        if result.is_failed:
-            message = result.error_message or "Remote call failed"
-            raise (
-                decode_deferred_failure(message, self._func_name, call_id=self._call_id)
-                or FunctionError(message)
-            ) from None
-
-        if result.is_completed:
-            return True
-
-        if deadline is not None and time.monotonic() >= deadline:
-            raise self._timeout_error(result.status_name)
-
-        return False
+    def _failure(self, message: str | None) -> Exception:
+        message = message or "Remote call failed"
+        return decode_deferred_failure(
+            message, self._name, call_id=self._call_id
+        ) or FunctionError(message)
 
     def get(self, timeout: float | None = None) -> Any:
         if _has_running_event_loop():
@@ -1272,17 +1087,7 @@ class FunctionCallHandle:
         return self._sync_get(timeout)
 
     def _sync_get(self, timeout: float | None = None) -> Any:
-        deadline = None if timeout is None else time.monotonic() + timeout
-
-        chunks: list[bytes] = []
-        while True:
-            self._raise_if_cancelled()
-            result = self._poll_for_result(deadline)
-            self._raise_if_cancelled()
-            chunks.extend(result.chunks)
-
-            if self._raise_if_terminal(result, deadline):
-                return self._function._materialize_result_chunks(chunks)
+        return self._function._materialize_result_chunks(self._collect(timeout))
 
     async def _async_get(self, timeout: float | None = None) -> Any:
         return await _run_in_worker_thread(self._sync_get, timeout)

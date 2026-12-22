@@ -11,6 +11,8 @@ from connectrpc.code import Code
 from connectrpc.errors import ConnectError as ConnectRpcError
 from protobuf import Oneof
 
+import chalkcompute._call_handle as handle_mod
+import chalkcompute._rpc as rpc_mod
 import chalkcompute._function as function_mod
 from chalkcompute._async_utils import _run_in_worker_thread
 from chalkcompute._connect import service_auth_context_from_env
@@ -1209,8 +1211,8 @@ def _poll_always_unavailable(self, call_id, cursor="", poll_count=0):
 def test_deferred_collection_repolls_through_repeated_connection_drops(
     monkeypatch, async_context, mode
 ) -> None:
-    monkeypatch.setattr(function_mod, "RPC_RETRY_INITIAL_BACKOFF_SECONDS", 0.0)
-    monkeypatch.setattr(function_mod, "_POLL_UNAVAILABLE_MAX_BACKOFF", 0.0)
+    monkeypatch.setattr(rpc_mod, "RPC_RETRY_INITIAL_BACKOFF_SECONDS", 0.0)
+    monkeypatch.setattr(handle_mod, "_POLL_UNAVAILABLE_MAX_BACKOFF", 0.0)
     FakeRemoteCallClient.poll_results = [
         _poll("completed", chunks=[_result_ipc([99])], cursor="c1"),
     ]
@@ -1241,7 +1243,7 @@ def test_deferred_collection_stops_when_cancelled_during_repoll_backoff(
     def cancel_during_backoff(delay):
         assert handle.cancel().is_cancelled
 
-    monkeypatch.setattr(function_mod.time, "sleep", cancel_during_backoff)
+    monkeypatch.setattr(handle_mod.time, "sleep", cancel_during_backoff)
 
     with pytest.raises(CallCancelledError, match="call-1"):
         _collect(handle, mode, async_context=async_context)
@@ -1253,8 +1255,8 @@ def test_deferred_collection_stops_when_cancelled_during_repoll_backoff(
 def test_deferred_get_times_out_while_polling_connection_is_down(
     monkeypatch,
 ) -> None:
-    monkeypatch.setattr(function_mod, "RPC_RETRY_INITIAL_BACKOFF_SECONDS", 0.01)
-    monkeypatch.setattr(function_mod, "_POLL_UNAVAILABLE_MAX_BACKOFF", 0.01)
+    monkeypatch.setattr(rpc_mod, "RPC_RETRY_INITIAL_BACKOFF_SECONDS", 0.01)
+    monkeypatch.setattr(handle_mod, "_POLL_UNAVAILABLE_MAX_BACKOFF", 0.01)
     FakeRemoteCallClient.poll_results = [_poll("running", cursor="c1")]
     handle = _remote_function().defer(98)
     assert handle.poll().status_name == "running"
@@ -1270,9 +1272,9 @@ def test_deferred_get_times_out_while_polling_connection_is_down(
 
 
 def test_deferred_get_gives_up_after_sustained_unavailability(monkeypatch) -> None:
-    monkeypatch.setattr(function_mod, "RPC_RETRY_INITIAL_BACKOFF_SECONDS", 0.01)
-    monkeypatch.setattr(function_mod, "_POLL_UNAVAILABLE_MAX_BACKOFF", 0.01)
-    monkeypatch.setattr(function_mod, "_POLL_UNAVAILABLE_TIMEOUT", 0.1)
+    monkeypatch.setattr(rpc_mod, "RPC_RETRY_INITIAL_BACKOFF_SECONDS", 0.01)
+    monkeypatch.setattr(handle_mod, "_POLL_UNAVAILABLE_MAX_BACKOFF", 0.01)
+    monkeypatch.setattr(handle_mod, "_POLL_UNAVAILABLE_TIMEOUT", 0.1)
     handle = _remote_function().defer(98)
     monkeypatch.setattr(FakeRemoteCallClient, "poll_next", _poll_always_unavailable)
 
@@ -1290,8 +1292,8 @@ def test_deferred_get_repolls_once_per_jittered_backoff(monkeypatch) -> None:
         jitter_bounds.append((low, high))
         return high
 
-    monkeypatch.setattr(function_mod.random, "uniform", uniform)
-    monkeypatch.setattr(function_mod.time, "sleep", sleeps.append)
+    monkeypatch.setattr(handle_mod.random, "uniform", uniform)
+    monkeypatch.setattr(handle_mod.time, "sleep", sleeps.append)
     FakeRemoteCallClient.poll_results = [
         _poll("completed", chunks=[_result_ipc([99])], cursor="c1"),
     ]
