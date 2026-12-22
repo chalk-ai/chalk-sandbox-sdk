@@ -12,7 +12,7 @@ crate-type = ["cdylib"]
 [dependencies]
 bytes = "1"
 
-chalk_remote_call = { package = "chalk_remote_call_client", git = "https://github.com/chalk-ai/chalk-private.git", rev = "3cb51aa440a651b32247b4c269a245e8aa81ed98" }
+chalk_remote_call = { package = "chalk_remote_call_client", git = "https://github.com/chalk-ai/chalk-private.git", rev = "3620ce34fa59b74784c49572bcb901acab4987a4" }
 chalk_notebook_analysis = { git = "https://github.com/chalk-ai/chalk-private.git", rev = "dc85a4fc270c2107393a8357ea0f6fdff836a630" }
 chalk_volume_client = { git = "https://github.com/chalk-ai/chalk-private.git", rev = "cc746b21b8e415d5a5068a15c221fdc85d86ed95", features = ["py-extension"] }
 

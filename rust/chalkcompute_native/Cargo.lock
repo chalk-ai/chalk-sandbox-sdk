@@ -206,11 +206,11 @@ checksum = "613afe47fcd5fac7ccf1db93babcb082c5994d996f20b8b159f2ad1658eb5724"
 [[package]]
 name = "chalk-protos"
 version = "0.0.0"
-source = "git+https://github.com/chalk-ai/chalk-private.git?rev=3cb51aa440a651b32247b4c269a245e8aa81ed98#3cb51aa440a651b32247b4c269a245e8aa81ed98"
+source = "git+https://github.com/chalk-ai/chalk-private.git?rev=3620ce34fa59b74784c49572bcb901acab4987a4#3620ce34fa59b74784c49572bcb901acab4987a4"
 dependencies = [
- "chalk_arrow_protos 0.0.0 (git+https://github.com/chalk-ai/chalk-private.git?rev=3cb51aa440a651b32247b4c269a245e8aa81ed98)",
+ "chalk_arrow_protos 0.0.0 (git+https://github.com/chalk-ai/chalk-private.git?rev=3620ce34fa59b74784c49572bcb901acab4987a4)",
  "chalk_core_protos",
- "chalk_metrics_protos 0.0.0 (git+https://github.com/chalk-ai/chalk-private.git?rev=3cb51aa440a651b32247b4c269a245e8aa81ed98)",
+ "chalk_metrics_protos 0.0.0 (git+https://github.com/chalk-ai/chalk-private.git?rev=3620ce34fa59b74784c49572bcb901acab4987a4)",
  "prost",
  "prost-build",
  "prost-types",
@@ -235,7 +235,7 @@ dependencies = [
 [[package]]
 name = "chalk_arrow_protos"
 version = "0.0.0"
-source = "git+https://github.com/chalk-ai/chalk-private.git?rev=3cb51aa440a651b32247b4c269a245e8aa81ed98#3cb51aa440a651b32247b4c269a245e8aa81ed98"
+source = "git+https://github.com/chalk-ai/chalk-private.git?rev=3620ce34fa59b74784c49572bcb901acab4987a4#3620ce34fa59b74784c49572bcb901acab4987a4"
 dependencies = [
  "prost",
  "prost-build",
@@ -253,10 +253,10 @@ dependencies = [
 [[package]]
 name = "chalk_core_protos"
 version = "0.0.0"
-source = "git+https://github.com/chalk-ai/chalk-private.git?rev=3cb51aa440a651b32247b4c269a245e8aa81ed98#3cb51aa440a651b32247b4c269a245e8aa81ed98"
+source = "git+https://github.com/chalk-ai/chalk-private.git?rev=3620ce34fa59b74784c49572bcb901acab4987a4#3620ce34fa59b74784c49572bcb901acab4987a4"
 dependencies = [
- "chalk_arrow_protos 0.0.0 (git+https://github.com/chalk-ai/chalk-private.git?rev=3cb51aa440a651b32247b4c269a245e8aa81ed98)",
- "chalk_metrics_protos 0.0.0 (git+https://github.com/chalk-ai/chalk-private.git?rev=3cb51aa440a651b32247b4c269a245e8aa81ed98)",
+ "chalk_arrow_protos 0.0.0 (git+https://github.com/chalk-ai/chalk-private.git?rev=3620ce34fa59b74784c49572bcb901acab4987a4)",
+ "chalk_metrics_protos 0.0.0 (git+https://github.com/chalk-ai/chalk-private.git?rev=3620ce34fa59b74784c49572bcb901acab4987a4)",
  "prost",
  "prost-build",
  "prost-types",
@@ -267,7 +267,7 @@ dependencies = [
 [[package]]
 name = "chalk_metrics_protos"
 version = "0.0.0"
-source = "git+https://github.com/chalk-ai/chalk-private.git?rev=3cb51aa440a651b32247b4c269a245e8aa81ed98#3cb51aa440a651b32247b4c269a245e8aa81ed98"
+source = "git+https://github.com/chalk-ai/chalk-private.git?rev=3620ce34fa59b74784c49572bcb901acab4987a4#3620ce34fa59b74784c49572bcb901acab4987a4"
 dependencies = [
  "prost",
  "prost-build",
@@ -298,10 +298,10 @@ dependencies = [
 [[package]]
 name = "chalk_remote_call_client"
 version = "0.0.0"
-source = "git+https://github.com/chalk-ai/chalk-private.git?rev=3cb51aa440a651b32247b4c269a245e8aa81ed98#3cb51aa440a651b32247b4c269a245e8aa81ed98"
+source = "git+https://github.com/chalk-ai/chalk-private.git?rev=3620ce34fa59b74784c49572bcb901acab4987a4#3620ce34fa59b74784c49572bcb901acab4987a4"
 dependencies = [
  "bytes",
- "chalk-protos 0.0.0 (git+https://github.com/chalk-ai/chalk-private.git?rev=3cb51aa440a651b32247b4c269a245e8aa81ed98)",
+ "chalk-protos 0.0.0 (git+https://github.com/chalk-ai/chalk-private.git?rev=3620ce34fa59b74784c49572bcb901acab4987a4)",
  "chalk_service_auth",
  "fastrand",
  "http 1.4.1",
@@ -321,10 +321,10 @@ dependencies = [
 [[package]]
 name = "chalk_service_auth"
 version = "0.0.0"
-source = "git+https://github.com/chalk-ai/chalk-private.git?rev=3cb51aa440a651b32247b4c269a245e8aa81ed98#3cb51aa440a651b32247b4c269a245e8aa81ed98"
+source = "git+https://github.com/chalk-ai/chalk-private.git?rev=3620ce34fa59b74784c49572bcb901acab4987a4#3620ce34fa59b74784c49572bcb901acab4987a4"
 dependencies = [
  "anyhow",
- "chalk-protos 0.0.0 (git+https://github.com/chalk-ai/chalk-private.git?rev=3cb51aa440a651b32247b4c269a245e8aa81ed98)",
+ "chalk-protos 0.0.0 (git+https://github.com/chalk-ai/chalk-private.git?rev=3620ce34fa59b74784c49572bcb901acab4987a4)",
  "prost-types",
  "secrecy",
  "tokio",
@@ -2167,7 +2167,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.2",
  "once_cell",
  "rustix 1.1.4",
  "windows-sys 0.61.2",
