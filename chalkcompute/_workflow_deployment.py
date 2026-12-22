@@ -23,7 +23,7 @@ from protobuf.wkt import Duration
 from protobuf.wkt.google.protobuf.struct_pb import Struct
 
 from chalkcompute._connect import ConnectClient, ConnectError
-from chalkcompute._chalk_identity import ChalkIdentity, validate_chalk_identity
+from chalkcompute._chalk_identity import ChalkIdentity
 from chalkcompute._containerspec import ContainerSpec
 from chalkcompute._deployment_proto import scaling_spec
 from chalkcompute._function import (
@@ -127,9 +127,9 @@ class Resources:
         gpu: str | None,
         chalk_identity: bool | ChalkIdentity | None = None,
     ) -> Resources:
-        ContainerSpec.validate_fields(gpu=gpu)
-        # Workers run as the principal that deployed them, as functions do.
-        validate_chalk_identity(chalk_identity, allow_sandbox=False)
+        # Workers run as the principal that deployed them, as functions do, so
+        # sandbox identity is refused.
+        ContainerSpec.validate_fields(gpu=gpu, chalk_identity=chalk_identity or False)
         if image is not None:
             if not isinstance(image, Image):
                 raise TypeError(f"image must be an Image, got {image!r}")

@@ -619,10 +619,10 @@ def task(
 ) -> Any:
     """Mark a function as a task: a unit of work a workflow calls and can retry.
 
-    A task that sets none of ``image``, ``cpu``, ``memory``, ``gpu`` and
-    ``chalk_identity`` runs on the workflow's workers. Otherwise it runs on separate workers, shared with
-    tasks that ask for the same, and takes the options it leaves unset from the
-    workflow. Every worker imports the whole file, so import packages that only
+    A task takes the options it leaves unset (``image``, ``cpu``, ``memory``,
+    ``gpu`` and ``chalk_identity``) from the workflow. When they then match the
+    workflow's, it runs on the workflow's workers. Otherwise it runs on separate
+    workers, shared with tasks whose options match its own. Every worker imports the whole file, so import packages that only
     this task's image has inside the task.
 
     Parameters
