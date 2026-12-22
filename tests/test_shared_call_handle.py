@@ -1,11 +1,11 @@
-"""Exercise the model adapter without requiring an unreleased chalkpy."""
+"""Exercise the shared cursor with a queue client."""
 
 from unittest.mock import Mock, call
 
 import pytest
 
 from chalkcompute import CallCancelledError
-from chalkcompute._call_handle import _ModelCallHandle
+from chalkcompute._call_handle import _RemoteCallHandle
 from chalkcompute._remote_call_client import (
     RemoteCallCancelResult,
     RemoteCallNotFoundError,
@@ -18,8 +18,17 @@ class ModelError(RuntimeError):
     pass
 
 
-def handle(client: Mock) -> _ModelCallHandle:
-    return _ModelCallHandle(lambda: client, "model:queue", "id", error_type=ModelError)
+def handle(client: Mock) -> _RemoteCallHandle:
+    return _RemoteCallHandle(
+        "queue",
+        "id",
+        poll=lambda cursor, count, deadline, retry: client.poll_next(
+            "id", cursor, count
+        ),
+        cancel=lambda: client.cancel("id"),
+        failure=lambda message: ModelError(message or "failed"),
+        decode=lambda chunks: chunks,
+    )
 
 
 def poll(status: str, data: bytes = b"") -> RemoteCallPollResult:
@@ -35,9 +44,9 @@ def test_model_resume_after_timeout_and_transport_interruption(monkeypatch):
         poll("completed", b"b"),
     ]
     model = handle(client)
-    with pytest.raises(TimeoutError, match="model:queue"):
-        model._collect(0)
-    assert model._collect(None) == [b"a", b"b"]
+    with pytest.raises(TimeoutError, match="queue"):
+        model.get(0)
+    assert model.get(None) == [b"a", b"b"]
     assert client.poll_next.call_args_list == [
         call("id", "", 0),
         call("id", "cursor", 1),
@@ -54,7 +63,7 @@ def test_terminal_status_stops_collection(status):
     with pytest.raises(
         CallCancelledError if status == "cancelled" else ModelError, match=status
     ):
-        model._collect(None)
+        model.get(None)
     client.poll_next.assert_called_once()
 
 
@@ -67,7 +76,7 @@ def test_model_cancel_during_backoff(monkeypatch):
         "chalkcompute._call_handle.time.sleep", lambda _: model.cancel()
     )
     with pytest.raises(CallCancelledError):
-        model._collect(None)
+        model.get(None)
     client.poll_next.assert_called_once()
     client.cancel.assert_called_once_with("id")
 
@@ -76,5 +85,5 @@ def test_model_missing_call_preserves_transport_error():
     client = Mock()
     client.poll_next.side_effect = RemoteCallNotFoundError("not retained")
     with pytest.raises(RemoteCallNotFoundError):
-        handle(client)._collect(None)
+        handle(client).get(None)
     client.poll_next.assert_called_once()

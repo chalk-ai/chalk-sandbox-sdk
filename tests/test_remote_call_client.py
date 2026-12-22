@@ -919,30 +919,30 @@ def test_deferred_collection_preserves_deadline_order(
     assert len(FakeRemoteCallClient.instances[0].enqueues) == 1
 
 
-def test_concurrent_get_shares_one_reader(monkeypatch):
-    started, joined = threading.Event(), threading.Event()
+def test_running_get_owns_cursor_but_does_not_block_cancel(monkeypatch):
+    started, release = threading.Event(), threading.Event()
     handle = _remote_function().defer(98)
 
-    def read(timeout):
+    def read(*args):
         started.set()
-        assert joined.wait(5)
-        return [_result_ipc([0]), _result_ipc([1])]
+        assert release.wait(5)
+        return _poll("cancelled")
 
-    monkeypatch.setattr(handle, "_collect", read)
-    with ThreadPoolExecutor(2) as pool:
+    monkeypatch.setattr(handle, "_read_poll", read)
+    with ThreadPoolExecutor(1) as pool:
         first = pool.submit(handle.get)
-        assert started.wait(5)
-        pending = handle._inflight
-        assert pending is not None
-        wait = pending.result
+        try:
+            assert started.wait(5)
+            for consume in (handle.get, handle.poll, lambda: next(handle.stream())):
+                with pytest.raises(RuntimeError, match="active reader"):
+                    consume()
+            assert handle.cancel().is_cancelled
+        finally:
+            release.set()
+        from chalkcompute import CallCancelledError
 
-        def join(timeout):
-            joined.set()
-            return wait(timeout)
-
-        monkeypatch.setattr(pending, "result", join)
-        assert handle.get() == first.result() == [0, 1]
-    assert handle._inflight is None
+        with pytest.raises(CallCancelledError):
+            first.result()
 
 
 def test_gather_repeated_handle_reads_each_chunk_once():

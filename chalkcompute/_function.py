@@ -1046,72 +1046,50 @@ class FunctionCallHandle(_RemoteCallHandle):
         function: RemoteFunction,
         call_id: str,
     ) -> None:
-        super().__init__(function._func_name, call_id)
-        self._inflight: Future[Any] | None = None
-        self._reader_lock = threading.Lock()
         self._function = function
         self._is_async = bool(getattr(function, "_is_async", False))
 
-    def _cancel_call(self) -> Any:
-        return self._function._cancel(self._call_id)
+        def poll(
+            cursor: str, count: int, deadline: float | None, retry_stale: bool
+        ) -> Any:
+            from chalkcompute._remote_call_client import RemoteCallNotFoundError
+
+            try:
+                return function.poll(
+                    call_id,
+                    cursor=cursor,
+                    poll_count=count,
+                    deadline=deadline,
+                    retry_stale=retry_stale,
+                )
+            except RemoteCallNotFoundError:
+                raise FunctionError(
+                    "Remote call was not found or is no longer retained"
+                ) from None
+
+        def failure(message: str | None) -> Exception:
+            message = message or "Remote call failed"
+            return decode_deferred_failure(
+                message, function._func_name, call_id=call_id
+            ) or FunctionError(message)
+
+        super().__init__(
+            function._func_name,
+            call_id,
+            poll=poll,
+            cancel=lambda: function._cancel(call_id),
+            failure=failure,
+            decode=function._materialize_result_chunks,
+        )
 
     def poll(self) -> Any:
-        return self._poll_once(None, retry_stale=True)
-
-    def _read_poll(self, deadline: float | None, *, retry_stale: bool) -> Any:
-        from chalkcompute._remote_call_client import RemoteCallNotFoundError
-
-        try:
-            return self._function.poll(
-                self._call_id,
-                cursor=self._cursor,
-                poll_count=self._poll_count,
-                deadline=deadline,
-                retry_stale=retry_stale,
-            )
-        except RemoteCallNotFoundError:
-            self._chunks.clear()
-            raise FunctionError(
-                "Remote call was not found or is no longer retained"
-            ) from None
-
-    def _expired(self) -> Exception:
-        return FunctionError("Remote call results have expired")
-
-    def _failure(self, message: str | None) -> Exception:
-        message = message or "Remote call failed"
-        return decode_deferred_failure(
-            message, self._name, call_id=self._call_id
-        ) or FunctionError(message)
+        with self._reading():
+            return self._poll_once(None, retry_stale=True)
 
     def get(self, timeout: float | None = None) -> Any:
         if _has_running_event_loop():
-            return self._async_get(timeout)
-        return self._sync_get(timeout)
-
-    def _sync_get(self, timeout: float | None = None) -> Any:
-        # A handle owns one cursor. Overlapping readers share its result without
-        # retaining a potentially large table after the last reader returns.
-        with self._reader_lock:
-            pending = self._inflight
-            if pending is None:
-                future: Future[Any] = Future()
-                self._inflight = future
-        if pending is not None:
-            return pending.result(timeout)
-        try:
-            value = self._function._materialize_result_chunks(self._collect(timeout))
-            future.set_result(value)
-            return value
-        except BaseException as exc:
-            future.set_exception(exc)
-            raise
-        finally:
-            with self._reader_lock:
-                self._inflight = None
-
-    async def _async_get(self, timeout: float | None = None) -> Any:
-        return await _run_in_worker_thread(self._sync_get, timeout)
+            return _run_in_worker_thread(super().get, timeout)
+        return super().get(timeout)
 
     def stream(self, timeout: float | None = None) -> Any:
         if self._is_async:
@@ -1127,26 +1105,28 @@ class FunctionCallHandle(_RemoteCallHandle):
                 yield batch
 
     def _sync_stream(self, timeout: float | None = None) -> Any:
-        deadline = None if timeout is None else time.monotonic() + timeout
-        yield from self._batches(self._take_chunks())
-        while True:
-            result = self._poll_for_result(deadline)
-            self._raise_if_cancelled()
-            yield from self._batches(result.chunks)
-            if self._raise_if_terminal(result, deadline):
-                return
+        with self._reading():
+            deadline = None if timeout is None else time.monotonic() + timeout
+            yield from self._batches(self._take_chunks())
+            while True:
+                result = self._poll_for_result(deadline)
+                self._raise_if_cancelled()
+                yield from self._batches(result.chunks)
+                if self._raise_if_terminal(result, deadline):
+                    return
 
     async def _async_stream(self, timeout: float | None = None) -> Any:
-        deadline = None if timeout is None else time.monotonic() + timeout
-        for batch in self._batches(self._take_chunks()):
-            yield batch
-        while True:
-            result = await asyncio.to_thread(self._poll_for_result, deadline)
-            self._raise_if_cancelled()
-            for batch in self._batches(result.chunks):
+        with self._reading():
+            deadline = None if timeout is None else time.monotonic() + timeout
+            for batch in self._batches(self._take_chunks()):
                 yield batch
-            if self._raise_if_terminal(result, deadline):
-                return
+            while True:
+                result = await asyncio.to_thread(self._poll_for_result, deadline)
+                self._raise_if_cancelled()
+                for batch in self._batches(result.chunks):
+                    yield batch
+                if self._raise_if_terminal(result, deadline):
+                    return
 
 
 def gather(
