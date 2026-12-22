@@ -21,6 +21,7 @@ from dataclasses import KW_ONLY, dataclass, field, replace
 from datetime import timedelta
 from typing import Any, Generic, Literal, ParamSpec, TypeVar, overload
 
+from chalkcompute._chalk_identity import ChalkIdentity
 from chalkcompute._async_utils import _has_running_event_loop, _run_in_worker_thread
 from chalkcompute._connect import ConnectClient, ConnectError
 from chalkcompute._function import (
@@ -492,6 +493,7 @@ def workflow(
     cpu: str | int | float | None = None,
     memory: str | None = None,
     gpu: str | None = None,
+    chalk_identity: bool | ChalkIdentity | None = None,
     timeout: str | timedelta | None = None,
     schedule: str | Schedule | None = None,
     schedules: Sequence[Schedule] | None = None,
@@ -506,6 +508,7 @@ def workflow(
     cpu: str | int | float | None = None,
     memory: str | None = None,
     gpu: str | None = None,
+    chalk_identity: bool | ChalkIdentity | None = None,
     timeout: str | timedelta | None = None,
     schedule: str | Schedule | None = None,
     schedules: Sequence[Schedule] | None = None,
@@ -523,6 +526,10 @@ def workflow(
         Memory request for the workflow's workers, such as ``"2Gi"``.
     gpu
         GPU for the workflow's workers, such as ``"nvidia-l4"``.
+    chalk_identity
+        Give the workflow's workers Chalk credentials for the principal that
+        deployed it: ``True``, or a :class:`ChalkIdentity`. Code there calls Chalk
+        with no other setup. Its tasks inherit it unless they set their own.
     timeout
         Maximum duration of each run, such as ``"4h"``, counted from its start and
         including the time it waits for workers. Unset, runs have no time limit.
@@ -561,7 +568,9 @@ def workflow(
     ... )
     ... async def refresh(mode: str) -> None: ...
     """
-    resources = Resources.create(image=image, cpu=cpu, memory=memory, gpu=gpu)
+    resources = Resources.create(
+        image=image, cpu=cpu, memory=memory, gpu=gpu, chalk_identity=chalk_identity
+    )
     run_timeout = None if timeout is None else parse_duration("timeout", timeout)
 
     def decorator(f: Callable[..., Coroutine[Any, Any, Any]]) -> Workflow[Any, Any]:
@@ -592,6 +601,7 @@ def task(
     cpu: str | int | float | None = None,
     memory: str | None = None,
     gpu: str | None = None,
+    chalk_identity: bool | ChalkIdentity | None = None,
 ) -> Callable[[Callable[P, Any]], TaskDefinition[P, Any]]: ...
 
 
@@ -605,13 +615,14 @@ def task(
     cpu: str | int | float | None = None,
     memory: str | None = None,
     gpu: str | None = None,
+    chalk_identity: bool | ChalkIdentity | None = None,
 ) -> Any:
     """Mark a function as a task: a unit of work a workflow calls and can retry.
 
-    A task that sets none of ``image``, ``cpu``, ``memory`` and ``gpu`` runs on
-    the workflow's workers. Otherwise it runs on separate workers, shared with
-    tasks that ask for the same, and takes the options it leaves unset from the
-    workflow. Every worker imports the whole file, so import packages that only
+    A task takes the options it leaves unset (``image``, ``cpu``, ``memory``,
+    ``gpu`` and ``chalk_identity``) from the workflow. When they then match the
+    workflow's, it runs on the workflow's workers. Otherwise it runs on separate
+    workers, shared with tasks whose options match its own. Every worker imports the whole file, so import packages that only
     this task's image has inside the task.
 
     Parameters
@@ -628,8 +639,16 @@ def task(
         Memory request for this task's workers, such as ``"16Gi"``.
     gpu
         GPU for this task's workers, such as ``"nvidia-l4"``.
+    chalk_identity
+        Give this task's workers Chalk credentials for the principal that deployed
+        the workflow: ``True``, or a :class:`ChalkIdentity`. ``False`` gives them
+        none, even when the workflow sets it. Unset, the task inherits the
+        workflow's. To keep credentials to the tasks that need them, set it on
+        those tasks and not on the workflow.
     """
-    resources = Resources.create(image=image, cpu=cpu, memory=memory, gpu=gpu)
+    resources = Resources.create(
+        image=image, cpu=cpu, memory=memory, gpu=gpu, chalk_identity=chalk_identity
+    )
 
     def decorator(f: Callable[..., Any]) -> TaskDefinition[Any, Any]:
         definition = define_task(f, retries=retries, timeout=timeout)
