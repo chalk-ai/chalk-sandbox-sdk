@@ -1966,3 +1966,63 @@ def test_poll_through_outages_signature_is_stable_for_chalkpy(monkeypatch) -> No
     )
     assert result == "result"
     assert len(attempts) == 2
+
+
+def _stored_results(monkeypatch, function, pages: int, *, page_delay: float = 0.0):
+    """Serve one chunk per poll, by cursor, without consuming it as the queue does."""
+
+    def poll(call_id, *, cursor, poll_count, deadline, retry_stale):
+        page = int(cursor or 0)
+        time.sleep(page_delay)
+        return _poll(
+            "completed" if page == pages - 1 else "running",
+            chunks=[_result_ipc([page])],
+            cursor=str(page + 1),
+        )
+
+    monkeypatch.setattr(function, "poll", poll)
+
+
+def test_get_after_a_timeout_returns_the_whole_result(monkeypatch) -> None:
+    function = _remote_function()
+    handle = function.defer(98)
+    _stored_results(monkeypatch, function, pages=3)
+    # Each read makes progress, so even a zero timeout reaches the end.
+    for _ in range(2):
+        with pytest.raises(TimeoutError):
+            handle.get(timeout=0)
+    assert handle.get(timeout=0) == [0, 1, 2]
+
+
+@pytest.mark.parametrize("async_context", [False, True])
+def test_stream_after_a_timed_out_get_skips_nothing(monkeypatch, async_context) -> None:
+    function = _async_remote_function() if async_context else _remote_function()
+    handle = function.defer(98)
+    _stored_results(monkeypatch, function, pages=3)
+    with pytest.raises(TimeoutError):
+        handle.get(timeout=0)
+    assert _collect(handle, "stream", async_context=async_context) == [[0], [1], [2]]
+    assert not handle._read_state.unread
+
+
+def test_get_after_an_abandoned_await_returns_the_whole_result(monkeypatch) -> None:
+    function = _remote_function()
+    handle = function.defer(98)
+    _stored_results(monkeypatch, function, pages=3, page_delay=0.02)
+
+    async def run():
+        # Cancelling the await leaves its worker thread reading the same call.
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(handle.get(), 0.03)
+        return await handle.get()
+
+    assert asyncio.run(run()) == [0, 1, 2]
+
+
+def test_overlapping_gets_each_return_the_whole_result(monkeypatch) -> None:
+    function = _remote_function()
+    handle = function.defer(98)
+    _stored_results(monkeypatch, function, pages=3, page_delay=0.01)
+    with ThreadPoolExecutor(2) as pool:
+        reads = [pool.submit(handle.get) for _ in range(2)]
+        assert [read.result() for read in reads] == [[0, 1, 2], [0, 1, 2]]

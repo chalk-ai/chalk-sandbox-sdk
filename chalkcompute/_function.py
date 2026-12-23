@@ -49,9 +49,9 @@ import threading
 import time
 import traceback
 import typing
-from collections.abc import Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import (
@@ -1165,6 +1165,22 @@ def poll_through_outages(
             )
 
 
+@dataclass(frozen=True)
+class _ReadState:
+    """How far a call's results have been read.
+
+    Immutable, so overlapping reads of one handle cannot change each other's place.
+    """
+
+    cursor: str = ""
+    poll_count: int = 0
+    # Chunks before the cursor that no caller has received yet.
+    unread: tuple[bytes, ...] = ()
+
+    def after(self, result: Any, keep: Iterable[bytes] = ()) -> _ReadState:
+        return _ReadState(result.cursor, result.poll_count, self.unread + tuple(keep))
+
+
 class FunctionCallHandle:
     """Handle returned by :meth:`RemoteFunction.defer`.
 
@@ -1184,8 +1200,7 @@ class FunctionCallHandle:
         self._call_id = call_id
         self._func_name = function._func_name
         self._is_async = bool(getattr(function, "_is_async", False))
-        self._cursor = ""
-        self._poll_count = 0
+        self._read_state = _ReadState()
         self._last_status = "unknown"
         self._cancelled = False
         self._lifecycle_lock = threading.RLock()
@@ -1219,16 +1234,21 @@ class FunctionCallHandle:
             raise CallCancelledError(f"Remote call {self._call_id} was cancelled")
 
     def poll(self) -> Any:
-        return self._poll_once(None, retry_stale=True)
+        state = self._read_state
+        result = self._poll_once(state, None, retry_stale=True)
+        self._read_state = state.after(result)
+        return result
 
-    def _poll_once(self, deadline: float | None, *, retry_stale: bool) -> Any:
+    def _poll_once(
+        self, state: _ReadState, deadline: float | None, *, retry_stale: bool
+    ) -> Any:
         from chalkcompute._remote_call_client import RemoteCallNotFoundError
 
         try:
             result = self._function.poll(
                 self._call_id,
-                cursor=self._cursor,
-                poll_count=self._poll_count,
+                cursor=state.cursor,
+                poll_count=state.poll_count,
                 deadline=deadline,
                 retry_stale=retry_stale,
             )
@@ -1236,16 +1256,14 @@ class FunctionCallHandle:
             raise FunctionError(
                 "Remote call was not found or is no longer retained"
             ) from None
-        self._cursor = result.cursor
-        self._poll_count = result.poll_count
         self._last_status = result.status_name
         if result.is_cancelled:
             self._cancelled = True
         return result
 
-    def _poll_for_result(self, deadline: float | None) -> Any:
+    def _poll_for_result(self, state: _ReadState, deadline: float | None) -> Any:
         return poll_through_outages(
-            lambda: self._poll_once(deadline, retry_stale=False),
+            lambda: self._poll_once(state, deadline, retry_stale=False),
             deadline=deadline,
             raise_if_cancelled=self._raise_if_cancelled,
             timeout_error=lambda: self._timeout_error(self._last_status),
@@ -1289,15 +1307,20 @@ class FunctionCallHandle:
     def _sync_get(self, timeout: float | None = None) -> Any:
         deadline = None if timeout is None else time.monotonic() + timeout
 
-        chunks: list[bytes] = []
-        while True:
-            self._raise_if_cancelled()
-            result = self._poll_for_result(deadline)
-            self._raise_if_cancelled()
-            chunks.extend(result.chunks)
-
-            if self._raise_if_terminal(result, deadline):
-                return self._function._materialize_result_chunks(chunks)
+        start = state = self._read_state
+        try:
+            while True:
+                self._raise_if_cancelled()
+                result = self._poll_for_result(state, deadline)
+                self._raise_if_cancelled()
+                state = state.after(result, keep=result.chunks)
+                if self._raise_if_terminal(result, deadline):
+                    return self._function._materialize_result_chunks(list(state.unread))
+        except TimeoutError:
+            # Let the next read continue from here, unless another read moved on.
+            if self._read_state is start:
+                self._read_state = state
+            raise
 
     async def _async_get(self, timeout: float | None = None) -> Any:
         return await _run_in_worker_thread(self._sync_get, timeout)
@@ -1307,38 +1330,48 @@ class FunctionCallHandle:
             return self._async_stream(timeout)
         return self._sync_stream(timeout)
 
-    def _sync_stream(self, timeout: float | None = None) -> Any:
+    def _take_unread(self) -> tuple[bytes, ...]:
+        """Take the chunks that a timed-out ``get()`` read but did not return."""
+        unread = self._read_state.unread
+        self._read_state = replace(self._read_state, unread=())
+        return unread
+
+    def _batches(self, chunks: Iterable[bytes]) -> Iterator[Any]:
         import pyarrow as pa
 
+        for chunk in chunks:
+            for batch in pa.ipc.open_stream(pa.BufferReader(chunk)):
+                self._raise_if_cancelled()
+                yield batch
+
+    def _sync_stream(self, timeout: float | None = None) -> Any:
         deadline = None if timeout is None else time.monotonic() + timeout
+        yield from self._batches(self._take_unread())
 
         while True:
             self._raise_if_cancelled()
-            result = self._poll_for_result(deadline)
+            state = self._read_state
+            result = self._poll_for_result(state, deadline)
+            self._read_state = state.after(result)
             self._raise_if_cancelled()
-            for chunk in result.chunks:
-                reader = pa.ipc.open_stream(pa.BufferReader(chunk))
-                for batch in reader:
-                    self._raise_if_cancelled()
-                    yield batch
+            yield from self._batches(result.chunks)
 
             if self._raise_if_terminal(result, deadline):
                 return
 
     async def _async_stream(self, timeout: float | None = None) -> Any:
-        import pyarrow as pa
-
         deadline = None if timeout is None else time.monotonic() + timeout
+        for batch in self._batches(self._take_unread()):
+            yield batch
 
         while True:
             self._raise_if_cancelled()
-            result = await asyncio.to_thread(self._poll_for_result, deadline)
+            state = self._read_state
+            result = await asyncio.to_thread(self._poll_for_result, state, deadline)
+            self._read_state = state.after(result)
             self._raise_if_cancelled()
-            for chunk in result.chunks:
-                reader = pa.ipc.open_stream(pa.BufferReader(chunk))
-                for batch in reader:
-                    self._raise_if_cancelled()
-                    yield batch
+            for batch in self._batches(result.chunks):
+                yield batch
 
             if self._raise_if_terminal(result, deadline):
                 return
