@@ -445,12 +445,16 @@ class Evaluation:
     def run(
         self,
         *,
+        add_scorers: Sequence[DeployedFunction | SqlExpression] | None = None,
         metadata: Mapping[str, Any] | None = None,
         execution_mode: EvaluationRunExecutionMode
         | Literal["on_read", "workflow"]
         | None = None,
     ) -> EvaluationRun:
         """Queue a run of this evaluation and return its handle.
+
+        ``add_scorers`` appends deployed functions or SQL expressions for this
+        run only. Later runs still use the evaluation's original scorers.
 
         ``execution_mode`` selects how the server drives the run to completion.
         When it is omitted, the server uses ``"workflow"`` if the environment
@@ -459,7 +463,10 @@ class Evaluation:
         the server choose. The returned run reports the mode it was assigned.
         """
         return self._require_client().run(
-            self.id, metadata=metadata, execution_mode=execution_mode
+            self.id,
+            add_scorers=add_scorers,
+            metadata=metadata,
+            execution_mode=execution_mode,
         )
 
     def runs(self, *, limit: int | None = None) -> Iterator[EvaluationRun]:
@@ -472,12 +479,11 @@ class Evaluation:
         *,
         metadata: Mapping[str, Any] | None = None,
     ) -> EvaluationRun:
-        """Score a finished run's outputs with this evaluation's scorers.
+        """Rescore a finished run under this evaluation.
 
-        The task is not re-run: its outputs are read back out of ``run``'s
-        result. ``run`` may belong to this evaluation or to any other that uses
-        the same dataset revision and task function version, and the new run is
-        recorded under this one.
+        Both evaluations must use the same dataset revision. Chalk reuses the
+        saved outputs when the run used this task. A different task or an
+        experiment that substituted another model causes the task to run again.
         """
         run_id = run.id if isinstance(run, EvaluationRun) else run
         return self._require_client().rescore(
@@ -779,6 +785,8 @@ class EvaluationRun:
     """How the server drives this run to completion."""
     _client: EvaluationClient | None = field(default=None, repr=False, compare=False)
     _sql_query_id: str | None = field(default=None, repr=False, compare=False)
+    added_scorers: tuple[EvaluationScorer, ...] = ()
+    """Scorers beyond the evaluation defaults, including inherited additions."""
 
     @property
     def is_terminal(self) -> bool:
@@ -979,25 +987,35 @@ class EvaluationRun:
     def rescore(
         self,
         *,
+        add_scorers: Sequence[DeployedFunction | SqlExpression] | None = None,
         scorers: Sequence[DeployedFunction | SqlExpression] | None = None,
         evaluation: Evaluation | str | None = None,
         name: str | None = None,
         metadata: Mapping[str, Any] | None = None,
     ) -> EvaluationRun:
-        """Score this run's outputs again without re-running the task.
+        """Queue a new run that reuses saved outputs and compatible scores.
 
-        With no arguments, the outputs are scored by this run's own evaluation's
-        scorers. ``scorers`` scores them with new ones instead: an evaluation is
-        created from this run's, with the same dataset revision, task and suite
-        and only the scorers replaced, named ``name`` or
-        ``"<evaluation name> (rescored)"``. ``evaluation`` names an existing
-        evaluation to score them with, which must use this run's dataset
-        revision and task function version.
+        By default, keep this run's evaluation and all its scorers. Pass
+        ``add_scorers`` to append scorers to the new run under the same
+        evaluation. For example, ``run.rescore(add_scorers=[judge]).wait()``.
 
-        The new run is recorded under whichever evaluation scored it, and is
-        read, waited on and summarized like any other of its runs.
+        Pass ``scorers`` to create a new evaluation with a complete
+        replacement scorer list, the same
+        dataset revision, task and suite, and ``name`` (default:
+        ``"<evaluation name> (rescored)"``). Alternatively, pass ``evaluation``
+        to use the defaults of an existing evaluation on the same dataset revision.
+        ``metadata`` belongs to the new run.
+
+        Chalk reruns the task if the target task differs or the source run
+        used an experiment model instead. It calls new or changed scorers
+        and retries failed rows of reusable function scorers. Call ``wait()``
+        on the returned run to wait for completion.
         """
         client = self._require_client()
+        if add_scorers is not None and (scorers is not None or evaluation is not None):
+            raise ValueError(
+                "add_scorers cannot be combined with scorers or evaluation"
+            )
         if scorers is not None and evaluation is not None:
             raise ValueError("pass only one of scorers or evaluation")
         if name is not None and scorers is None:
@@ -1017,7 +1035,20 @@ class EvaluationRun:
             evaluation_id = evaluation.id
         else:
             evaluation_id = evaluation
-        return client.rescore(self.id, evaluation_id=evaluation_id, metadata=metadata)
+        run = client.rescore(
+            self.id,
+            evaluation_id=evaluation_id,
+            add_scorers=add_scorers,
+            metadata=metadata,
+        )
+        if evaluation_id is None and self.added_scorers:
+            inherited = run.added_scorers[: len(self.added_scorers)]
+            if inherited != self.added_scorers:
+                raise EvaluationError(
+                    f"Run {run.id!r} was queued without the additions from run {self.id!r}. "
+                    "Check the run before retrying and verify that the server supports add_scorers."
+                )
+        return run
 
     def _require_client(self) -> EvaluationClient:
         if self._client is None:
@@ -1323,13 +1354,7 @@ class EvaluationClient:
         if not name:
             raise ValueError("name is required")
         dataset_ref = _resolve_dataset_revision(dataset)
-        scorer_handles = tuple(scorers)
-        if not scorer_handles:
-            raise ValueError("at least one scorer is required")
-        scorer_specs = [
-            _scorer_spec(scorer, role=f"scorer {index}")
-            for index, scorer in enumerate(scorer_handles)
-        ]
+        scorer_specs = _scorer_specs(scorers)
         metadata_dict = _metadata_dict(metadata)
         suite_id = _optional_id(suite_id, name="suite_id")
         stub = self._connect.stub(evaluation_connect.EvaluationServiceClientSync)
@@ -1406,12 +1431,16 @@ class EvaluationClient:
         self,
         evaluation_id: str,
         *,
+        add_scorers: Sequence[DeployedFunction | SqlExpression] | None = None,
         metadata: Mapping[str, Any] | None = None,
         execution_mode: EvaluationRunExecutionMode
         | Literal["on_read", "workflow"]
         | None = None,
     ) -> EvaluationRun:
         """Queue a run for an existing evaluation.
+
+        ``add_scorers`` appends deployed functions or SQL expressions for this
+        run only. Later runs still use the evaluation's original scorers.
 
         ``execution_mode`` selects how the server drives the run to completion.
         When it is omitted, the server uses ``"workflow"`` if the environment
@@ -1433,10 +1462,12 @@ class EvaluationClient:
                 FutureWarning,
                 stacklevel=3,
             )
+        additions = [] if add_scorers is None else _scorer_specs(add_scorers)
         stub = self._connect.stub(evaluation_connect.EvaluationServiceClientSync)
         response = self._call(
             stub.create_evaluation_run,
             evaluation_pb.CreateEvaluationRunRequest(
+                add_scorers=additions,
                 evaluation_id=evaluation_id,
                 metadata=(
                     None
@@ -1450,31 +1481,36 @@ class EvaluationClient:
         )
         if response.evaluation_run is None:
             raise EvaluationError("CreateEvaluationRun returned no run")
-        return _evaluation_run_from_proto(response.evaluation_run, self)
+        return self._submitted_run(response.evaluation_run, additions)
 
     @_instrumented("chalkcompute.evaluation_run.rescore")
     def rescore(
         self,
         evaluation_run_id: str,
         *,
+        add_scorers: Sequence[DeployedFunction | SqlExpression] | None = None,
         evaluation_id: str | None = None,
         metadata: Mapping[str, Any] | None = None,
     ) -> EvaluationRun:
-        """Queue a run that scores a finished run's outputs without its task.
+        """Rescore a finished run under its evaluation or ``evaluation_id``.
 
-        ``evaluation_id`` names the evaluation whose scorers score the outputs
-        and that the new run is recorded under. It defaults to the finished
-        run's own, and otherwise must use the same dataset revision and task
-        function version.
+        Omit ``evaluation_id`` to keep the run's scorers and optionally append
+        ``add_scorers``. An explicit target uses its own default scorers.
+        The target must use the same dataset revision. Chalk reuses saved
+        outputs when the run used the target task and runs that task otherwise.
         """
         evaluation_run_id = evaluation_run_id.strip()
         if not evaluation_run_id:
             raise ValueError("evaluation_run_id is required")
         evaluation_id = _optional_id(evaluation_id, name="evaluation_id")
+        if evaluation_id is not None and add_scorers is not None:
+            raise ValueError("add_scorers cannot be combined with evaluation_id")
+        additions = [] if add_scorers is None else _scorer_specs(add_scorers)
         stub = self._connect.stub(evaluation_connect.EvaluationServiceClientSync)
         response = self._call(
             stub.rescore_evaluation_run,
             evaluation_pb.RescoreEvaluationRunRequest(
+                add_scorers=additions,
                 evaluation_run_id=evaluation_run_id,
                 evaluation_id=evaluation_id,
                 metadata=(
@@ -1491,7 +1527,7 @@ class EvaluationClient:
         )
         if response.evaluation_run is None:
             raise EvaluationError("RescoreEvaluationRun returned no run")
-        run = _evaluation_run_from_proto(response.evaluation_run, self)
+        run = self._submitted_run(response.evaluation_run, additions)
         # A server that predates evaluation_id ignores it and scores with the
         # run's own evaluation's scorers, which is not what was asked for.
         if evaluation_id is not None and run.evaluation_id != evaluation_id:
@@ -1501,6 +1537,21 @@ class EvaluationClient:
                 "does not support rescoring into another evaluation"
             )
         return run
+
+    def _submitted_run(
+        self,
+        raw: evaluation_pb.EvaluationRun,
+        additions: Sequence[evaluation_pb.EvaluationScorerSpec],
+    ) -> EvaluationRun:
+        # An older server may queue the run while ignoring the new field.
+        if additions and [
+            item.spec for item in raw.added_scorers[-len(additions) :]
+        ] != list(additions):
+            raise EvaluationError(
+                f"Run {raw.id!r} was queued without confirming the requested scorers. "
+                "Check the run before retrying and verify that the server supports add_scorers."
+            )
+        return _evaluation_run_from_proto(raw, self)
 
     @_instrumented("chalkcompute.evaluation_run.get")
     def get_run(self, evaluation_run_id: str) -> EvaluationRun:
@@ -1626,6 +1677,18 @@ def _resolve_dataset_revision(
         "dataset must be a DatasetRevisionRef, expose dataset_id and revision_id "
         "attributes, or expose a dataset_name attribute"
     )
+
+
+def _scorer_specs(
+    scorers: Sequence[DeployedFunction | SqlExpression],
+) -> list[evaluation_pb.EvaluationScorerSpec]:
+    specs = [
+        _scorer_spec(scorer, role=f"scorer {index}")
+        for index, scorer in enumerate(scorers)
+    ]
+    if not specs:
+        raise ValueError("at least one scorer is required")
+    return specs
 
 
 def _scorer_spec(
@@ -1872,6 +1935,7 @@ def _evaluation_run_from_proto(
         result_dataset_revision_id=raw.result_dataset_revision_id or None,
         error_message=raw.error_message or None,
         execution_mode=_parse_run_execution_mode(raw.execution_mode),
+        added_scorers=tuple(_scorer_from_proto(scorer) for scorer in raw.added_scorers),
         _client=client,
         _sql_query_id=raw.sql_query_id or None,
     )
