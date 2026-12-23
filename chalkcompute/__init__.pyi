@@ -211,6 +211,27 @@ from chalkcompute._trace import TraceSummary as TraceSummary
 from chalkcompute._tracing import span as span
 from chalkcompute._tracing import trace_headers as trace_headers
 from chalkcompute._tracing import traced as traced
+from chalkcompute._virtual_machine import VirtualMachine as VirtualMachine
+from chalkcompute._virtual_machine import VirtualMachineClient as VirtualMachineClient
+from chalkcompute._virtual_machine import (
+    VirtualMachineCustomImage as VirtualMachineCustomImage,
+)
+from chalkcompute._virtual_machine import VirtualMachineError as VirtualMachineError
+from chalkcompute._virtual_machine import (
+    VirtualMachineFailedError as VirtualMachineFailedError,
+)
+from chalkcompute._virtual_machine import (
+    VirtualMachineNotFoundError as VirtualMachineNotFoundError,
+)
+from chalkcompute._virtual_machine import VirtualMachinePort as VirtualMachinePort
+from chalkcompute._virtual_machine import (
+    VirtualMachinePortError as VirtualMachinePortError,
+)
+from chalkcompute._virtual_machine import (
+    VirtualMachinePortStatus as VirtualMachinePortStatus,
+)
+from chalkcompute._virtual_machine import VirtualMachineStage as VirtualMachineStage
+from chalkcompute._virtual_machine import VirtualMachineStatus as VirtualMachineStatus
 from chalkcompute._volume import FileInfo as FileInfo
 from chalkcompute._volume import ForkInfo as ForkInfo
 from chalkcompute._volume import VersionInfo as VersionInfo
@@ -443,6 +464,17 @@ __all__ = [
     "WorkflowWorker",
     "deploy_workflow_worker",
     "run_workflow",
+    "VirtualMachine",
+    "VirtualMachineClient",
+    "VirtualMachineCustomImage",
+    "VirtualMachineError",
+    "VirtualMachineFailedError",
+    "VirtualMachineNotFoundError",
+    "VirtualMachinePort",
+    "VirtualMachinePortError",
+    "VirtualMachinePortStatus",
+    "VirtualMachineStage",
+    "VirtualMachineStatus",
     "FileInfo",
     "ForkInfo",
     "Volume",

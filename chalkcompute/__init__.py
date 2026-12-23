@@ -277,6 +277,33 @@ _LAZY_MAP: dict[str, tuple[str, str]] = {
         "deploy_workflow_worker",
     ),
     "run_workflow": ("chalkcompute._workflow_worker", "run_workflow"),
+    # _virtual_machine.py
+    "VirtualMachine": ("chalkcompute._virtual_machine", "VirtualMachine"),
+    "VirtualMachineClient": ("chalkcompute._virtual_machine", "VirtualMachineClient"),
+    "VirtualMachineCustomImage": (
+        "chalkcompute._virtual_machine",
+        "VirtualMachineCustomImage",
+    ),
+    "VirtualMachineError": ("chalkcompute._virtual_machine", "VirtualMachineError"),
+    "VirtualMachineFailedError": (
+        "chalkcompute._virtual_machine",
+        "VirtualMachineFailedError",
+    ),
+    "VirtualMachineNotFoundError": (
+        "chalkcompute._virtual_machine",
+        "VirtualMachineNotFoundError",
+    ),
+    "VirtualMachinePort": ("chalkcompute._virtual_machine", "VirtualMachinePort"),
+    "VirtualMachinePortError": (
+        "chalkcompute._virtual_machine",
+        "VirtualMachinePortError",
+    ),
+    "VirtualMachinePortStatus": (
+        "chalkcompute._virtual_machine",
+        "VirtualMachinePortStatus",
+    ),
+    "VirtualMachineStage": ("chalkcompute._virtual_machine", "VirtualMachineStage"),
+    "VirtualMachineStatus": ("chalkcompute._virtual_machine", "VirtualMachineStatus"),
     # _volume.py
     "FileInfo": ("chalkcompute._volume", "FileInfo"),
     "ForkInfo": ("chalkcompute._volume", "ForkInfo"),
