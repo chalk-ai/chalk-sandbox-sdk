@@ -1,0 +1,1 @@
+- add `VirtualMachineClient` (private preview) to launch, list, wait for, open ports on, and delete Direct VMs: whole virtual machines on dedicated hosts
