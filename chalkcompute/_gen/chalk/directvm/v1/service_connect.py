@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 
 class DirectVmServiceClientSync(ConnectClientSync):
     """
-    SPIKE. Whole virtual machines on dedicated GPU hosts. Unrelated to Chalk
+    Private preview; may change. Whole virtual machines on dedicated GPU hosts. Unrelated to Chalk
     containers and sandboxes. Every call acts on the environment it is made in.
     """
     def launch_virtual_machine(
