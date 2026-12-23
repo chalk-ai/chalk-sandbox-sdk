@@ -25,11 +25,9 @@ async def _gather_async(
     *,
     timeout: float | None = None,
 ) -> list[Any]:
-    # A repeated handle represents one reader, even for unhashable handles.
-    unique = {id(handle): handle for handle in handles}
-    values = await asyncio.gather(*(_gather_get(h, timeout) for h in unique.values()))
-    results = dict(zip(unique, values))
-    return [results[id(handle)] for handle in handles]
+    return list(
+        await asyncio.gather(*(_gather_get(handle, timeout) for handle in handles))
+    )
 
 
 def gather_handles(
