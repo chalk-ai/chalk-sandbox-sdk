@@ -40,6 +40,7 @@ def test_model_resume_after_timeout_and_transport_interruption(monkeypatch):
     client = Mock()
     client.poll_next.side_effect = [
         poll("running", b"a"),
+        poll("running", b"a"),
         RemoteCallUnavailableError("connection dropped"),
         poll("completed", b"b"),
     ]
@@ -47,7 +48,9 @@ def test_model_resume_after_timeout_and_transport_interruption(monkeypatch):
     with pytest.raises(TimeoutError, match="queue"):
         model.get(0)
     assert model.get(None) == [b"a", b"b"]
+    # The second read starts over, then retries the interrupted poll in place.
     assert client.poll_next.call_args_list == [
+        call("id", "", 0),
         call("id", "", 0),
         call("id", "cursor", 1),
         call("id", "cursor", 1),

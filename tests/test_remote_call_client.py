@@ -919,7 +919,13 @@ def test_deferred_collection_preserves_deadline_order(
     assert len(FakeRemoteCallClient.instances[0].enqueues) == 1
 
 
-def test_running_get_owns_cursor_but_does_not_block_cancel(monkeypatch):
+def _retained_results(monkeypatch, handle, *results):
+    """Serve results by cursor, as the queue does, instead of consuming them."""
+    by_cursor = dict(zip(["", *(r.cursor for r in results)], results))
+    monkeypatch.setattr(handle, "_read_poll", lambda cursor, *_: by_cursor[cursor])
+
+
+def test_cancel_interrupts_a_running_get(monkeypatch):
     started, release = threading.Event(), threading.Event()
     handle = _remote_function().defer(98)
 
@@ -933,9 +939,6 @@ def test_running_get_owns_cursor_but_does_not_block_cancel(monkeypatch):
         first = pool.submit(handle.get)
         try:
             assert started.wait(5)
-            for consume in (handle.get, handle.poll, lambda: next(handle.stream())):
-                with pytest.raises(RuntimeError, match="active reader"):
-                    consume()
             assert handle.cancel().is_cancelled
         finally:
             release.set()
@@ -943,6 +946,57 @@ def test_running_get_owns_cursor_but_does_not_block_cancel(monkeypatch):
 
         with pytest.raises(CallCancelledError):
             first.result()
+
+
+def test_overlapping_gets_each_return_the_whole_result(monkeypatch):
+    handle = _remote_function().defer(98)
+    first_chunk = _poll("running", chunks=[_result_ipc([0])], cursor="c1")
+    last_chunk = _poll("completed", chunks=[_result_ipc([1])], cursor="c2")
+    both_reading = threading.Barrier(2, timeout=5)
+
+    def read(cursor, *_):
+        both_reading.wait()
+        return last_chunk if cursor else first_chunk
+
+    monkeypatch.setattr(handle, "_read_poll", read)
+    with ThreadPoolExecutor(2) as pool:
+        reads = [pool.submit(handle.get) for _ in range(2)]
+        assert [read.result() for read in reads] == [[0, 1], [0, 1]]
+
+
+def test_get_works_after_an_abandoned_async_get(monkeypatch):
+    release = threading.Event()
+    handle = _remote_function().defer(98)
+
+    def read(*args):
+        assert release.wait(5)
+        return _poll("completed", chunks=[_result_ipc([99])])
+
+    monkeypatch.setattr(handle, "_read_poll", read)
+
+    async def run():
+        # Cancelling the await leaves the worker thread polling.
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(handle.get(), 0.01)
+        retry = asyncio.ensure_future(handle.get())
+        await asyncio.sleep(0)
+        release.set()
+        return await retry
+
+    assert asyncio.run(run()) == 99
+
+
+def test_get_after_leaving_a_stream_returns_the_rest(monkeypatch):
+    handle = _remote_function().defer(98)
+    _retained_results(
+        monkeypatch,
+        handle,
+        _poll("running", chunks=[_result_ipc([0])], cursor="c1"),
+        _poll("completed", chunks=[_result_ipc([1])], cursor="c2"),
+    )
+    stream = handle.stream()
+    assert next(stream).column("result").to_pylist() == [0]
+    assert handle.get() == 1
 
 
 def test_gather_repeated_handle_reads_each_chunk_once():
@@ -956,17 +1010,18 @@ def test_gather_repeated_handle_reads_each_chunk_once():
 
 
 @pytest.mark.parametrize("async_context", [False, True])
-def test_stream_drains_chunks_after_get_timeout(async_context):
-    FakeRemoteCallClient.poll_results = [
-        _poll("running", chunks=[_result_ipc([0])], cursor="c1"),
-        _poll("completed", chunks=[_result_ipc([1])], cursor="c2"),
-    ]
+def test_stream_after_get_timeout_starts_from_the_beginning(monkeypatch, async_context):
     fn = _async_remote_function() if async_context else _remote_function()
     handle = fn.defer(98)
+    _retained_results(
+        monkeypatch,
+        handle,
+        _poll("running", chunks=[_result_ipc([0])], cursor="c1"),
+        _poll("completed", chunks=[_result_ipc([1])], cursor="c2"),
+    )
     with pytest.raises(TimeoutError):
         handle.get(timeout=0)
     assert _collect(handle, "stream", async_context=async_context) == [[0], [1]]
-    assert not handle._chunks
 
 
 def test_deferred_get_raises_user_error() -> None:

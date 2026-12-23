@@ -4,10 +4,9 @@ from __future__ import annotations
 
 import logging
 import random
-import threading
 import time
-from collections.abc import Callable, Generator
-from contextlib import contextmanager
+from collections.abc import Callable
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from chalkcompute._async_utils import _has_running_event_loop, _run_in_worker_thread
@@ -104,8 +103,16 @@ def _is_stale_remote_call_error(error: BaseException) -> bool:
     return _is_stale_remote_call_error_message(_remote_call_error_message(error))
 
 
+@dataclass
+class _Position:
+    """How far a read has progressed through the call's results."""
+
+    cursor: str = ""
+    poll_count: int = 0
+
+
 class _RemoteCallHandle:
-    """One consuming cursor. Cancellation is independent of a blocking read."""
+    """Collects a deferred result. Subclasses may advance ``_position`` to stream it."""
 
     def __init__(
         self,
@@ -125,27 +132,12 @@ class _RemoteCallHandle:
         self._call_kind = kind
         self._name = name
         self._call_id = call_id
-        self._cursor = ""
-        self._poll_count = 0
+        self._position = _Position()
         self._last_status = "unknown"
         self._cancelled = False
-        self._reader = threading.Lock()
-        self._chunks: list[bytes] = []
-
-    @contextmanager
-    def _reading(self) -> Generator[None, None, None]:
-        if not self._reader.acquire(blocking=False):
-            raise RuntimeError(
-                f"{self._call_kind} {self._call_id} already has an active reader"
-            )
-        try:
-            yield
-        finally:
-            self._reader.release()
 
     def get(self, timeout: float | None = None) -> Any:
-        with self._reading():
-            return self._decode(self._collect(timeout))
+        return self._decode(self._collect(timeout))
 
     @property
     def call_id(self) -> str:
@@ -172,24 +164,26 @@ class _RemoteCallHandle:
 
     def _record_cancellation(self) -> None:
         self._cancelled = True
-        self._chunks.clear()
 
     def _raise_if_cancelled(self) -> None:
         if self._cancelled:
             raise CallCancelledError(f"{self._call_kind} {self._call_id} was cancelled")
 
     def _poll_once(
-        self, deadline: float | None, *, retry_stale: bool
+        self, deadline: float | None, position: _Position, *, retry_stale: bool
     ) -> RemoteCallPollResult:
-        result = self._read_poll(self._cursor, self._poll_count, deadline, retry_stale)
-        self._cursor = result.cursor
-        self._poll_count = result.poll_count
+        result = self._read_poll(
+            position.cursor, position.poll_count, deadline, retry_stale
+        )
+        position.cursor, position.poll_count = result.cursor, result.poll_count
         self._last_status = result.status_name
         if result.is_cancelled:
             self._record_cancellation()
         return result
 
-    def _poll_for_result(self, deadline: float | None) -> RemoteCallPollResult:
+    def _poll_for_result(
+        self, deadline: float | None, position: _Position
+    ) -> RemoteCallPollResult:
         """Poll once, re-polling the same cursor while the connection is down.
 
         Polling only reads results after the cursor, so a retry cannot
@@ -210,7 +204,7 @@ class _RemoteCallHandle:
             try:
                 # This loop owns retries; an extra immediate attempt per
                 # iteration would only add traffic during an outage.
-                return self._poll_once(deadline, retry_stale=False)
+                return self._poll_once(deadline, position, retry_stale=False)
             except TimeoutError as exc:
                 if deadline is not None and time.monotonic() >= deadline:
                     raise self._timeout_error(self._last_status) from exc
@@ -254,14 +248,12 @@ class _RemoteCallHandle:
     ) -> bool:
         """Raise failures or timeouts; return whether the call completed."""
         if result.is_expired:
-            self._chunks.clear()
             raise self._failure(f"{self._call_kind} results have expired")
 
         if result.is_cancelled:
             raise CallCancelledError(f"{self._call_kind} {self._call_id} was cancelled")
 
         if result.is_failed:
-            self._chunks.clear()
             raise self._failure(result.error_message) from None
 
         if result.is_completed:
@@ -272,16 +264,15 @@ class _RemoteCallHandle:
 
         return False
 
-    def _take_chunks(self) -> list[bytes]:
-        chunks, self._chunks = self._chunks, []
-        return chunks
-
     def _collect(self, timeout: float | None) -> list[bytes]:
+        # Polling does not consume results, so each read keeps its own position.
+        # A timed-out or abandoned read cannot affect another one.
+        position = replace(self._position)
         deadline = None if timeout is None else time.monotonic() + timeout
+        chunks: list[bytes] = []
         while True:
-            result = self._poll_for_result(deadline)
+            result = self._poll_for_result(deadline, position)
             self._raise_if_cancelled()
-            # The cursor has advanced. Keep these chunks if a later read times out.
-            self._chunks.extend(result.chunks)
+            chunks.extend(result.chunks)
             if self._raise_if_terminal(result, deadline):
-                return self._take_chunks()
+                return chunks

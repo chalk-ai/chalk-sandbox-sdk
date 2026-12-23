@@ -1083,8 +1083,7 @@ class FunctionCallHandle(_RemoteCallHandle):
         )
 
     def poll(self) -> Any:
-        with self._reading():
-            return self._poll_once(None, retry_stale=True)
+        return self._poll_once(None, self._position, retry_stale=True)
 
     def get(self, timeout: float | None = None) -> Any:
         if _has_running_event_loop():
@@ -1105,28 +1104,25 @@ class FunctionCallHandle(_RemoteCallHandle):
                 yield batch
 
     def _sync_stream(self, timeout: float | None = None) -> Any:
-        with self._reading():
-            deadline = None if timeout is None else time.monotonic() + timeout
-            yield from self._batches(self._take_chunks())
-            while True:
-                result = self._poll_for_result(deadline)
-                self._raise_if_cancelled()
-                yield from self._batches(result.chunks)
-                if self._raise_if_terminal(result, deadline):
-                    return
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while True:
+            result = self._poll_for_result(deadline, self._position)
+            self._raise_if_cancelled()
+            yield from self._batches(result.chunks)
+            if self._raise_if_terminal(result, deadline):
+                return
 
     async def _async_stream(self, timeout: float | None = None) -> Any:
-        with self._reading():
-            deadline = None if timeout is None else time.monotonic() + timeout
-            for batch in self._batches(self._take_chunks()):
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while True:
+            result = await asyncio.to_thread(
+                self._poll_for_result, deadline, self._position
+            )
+            self._raise_if_cancelled()
+            for batch in self._batches(result.chunks):
                 yield batch
-            while True:
-                result = await asyncio.to_thread(self._poll_for_result, deadline)
-                self._raise_if_cancelled()
-                for batch in self._batches(result.chunks):
-                    yield batch
-                if self._raise_if_terminal(result, deadline):
-                    return
+            if self._raise_if_terminal(result, deadline):
+                return
 
 
 def gather(
