@@ -1024,6 +1024,21 @@ def test_stream_after_get_timeout_starts_from_the_beginning(monkeypatch, async_c
     assert _collect(handle, "stream", async_context=async_context) == [[0], [1]]
 
 
+def test_short_get_retries_advance_through_a_completed_result(monkeypatch):
+    handle = _remote_function().defer(98)
+    _retained_results(
+        monkeypatch,
+        handle,
+        _poll("running", chunks=[_result_ipc([0])], cursor="c1"),
+        _poll("running", chunks=[_result_ipc([1])], cursor="c2"),
+        _poll("completed", chunks=[_result_ipc([2])], cursor="c3"),
+    )
+    for _ in range(2):
+        with pytest.raises(TimeoutError):
+            handle.get(timeout=0)
+    assert handle.get(timeout=0) == [0, 1, 2]
+
+
 def test_deferred_get_raises_user_error() -> None:
     # Preserve the original user error reported by the runtime's RuntimeError wrapper.
     FakeRemoteCallClient.poll_results = [

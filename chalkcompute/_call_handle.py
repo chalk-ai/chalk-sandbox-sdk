@@ -133,6 +133,7 @@ class _RemoteCallHandle:
         self._name = name
         self._call_id = call_id
         self._position = _Position()
+        self._partial: tuple[_Position, _Position, list[bytes]] | None = None
         self._last_status = "unknown"
         self._cancelled = False
 
@@ -164,6 +165,7 @@ class _RemoteCallHandle:
 
     def _record_cancellation(self) -> None:
         self._cancelled = True
+        self._partial = None
 
     def _raise_if_cancelled(self) -> None:
         if self._cancelled:
@@ -265,14 +267,25 @@ class _RemoteCallHandle:
         return False
 
     def _collect(self, timeout: float | None) -> list[bytes]:
-        # Polling does not consume results, so each read keeps its own position.
-        # A timed-out or abandoned read cannot affect another one.
-        position = replace(self._position)
-        deadline = None if timeout is None else time.monotonic() + timeout
+        # Concurrent readers own their buffers. Resume a timed-out read only
+        # if poll() or stream() hasn't moved the starting cursor in the meantime.
+        start = replace(self._position)
+        partial = self._partial
+        position = replace(start)
         chunks: list[bytes] = []
-        while True:
-            result = self._poll_for_result(deadline, position)
-            self._raise_if_cancelled()
-            chunks.extend(result.chunks)
-            if self._raise_if_terminal(result, deadline):
-                return chunks
+        if partial is not None and partial[0] == start:
+            position = replace(partial[1])
+            chunks = partial[2].copy()
+        deadline = None if timeout is None else time.monotonic() + timeout
+        try:
+            while True:
+                result = self._poll_for_result(deadline, position)
+                self._raise_if_cancelled()
+                chunks.extend(result.chunks)
+                if self._raise_if_terminal(result, deadline):
+                    self._partial = None
+                    return chunks
+        except TimeoutError:
+            if not self._cancelled and self._partial is partial:
+                self._partial = (start, position, chunks)
+            raise
