@@ -34,7 +34,9 @@ class DirectVmServiceClientSync(ConnectClientSync):
         timeout_ms: int | None = None,
     ) -> LaunchVirtualMachineResponse:
         """
-        Returns at once with a PROVISIONING VM; poll GetVirtualMachine.
+        Returns at once with a PROVISIONING VM; poll GetVirtualMachine. An environment
+        can have 100 VMs, 20 of them PROVISIONING. More is RESOURCE_EXHAUSTED. A VM
+        counts until it is deleted, even one that failed or whose host does not exist.
         """
         return self.execute_unary(
             request=request,
@@ -77,6 +79,9 @@ class DirectVmServiceClientSync(ConnectClientSync):
         timeout_ms: int | None = None,
         use_get: bool = False,
     ) -> ListVirtualMachinesResponse:
+        """
+        Ordered by ID.
+        """
         return self.execute_unary(
             request=request,
             method=MethodInfo(
@@ -98,7 +103,8 @@ class DirectVmServiceClientSync(ConnectClientSync):
         timeout_ms: int | None = None,
     ) -> SetVirtualMachinePortsResponse:
         """
-        Replaces the VM's public ports. The host opens them within about 30 seconds.
+        Replaces the VM's public ports, with SSH's. The host applies them within about 30
+        seconds. An opened or closed port loses its existing connections.
         """
         return self.execute_unary(
             request=request,

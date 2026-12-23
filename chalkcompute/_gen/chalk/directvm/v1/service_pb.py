@@ -202,7 +202,7 @@ class VirtualMachineSpec(Message[_VirtualMachineSpecFields]):
         disk_gib: int
         user_data: str
 
-_VirtualMachineFields: TypeAlias = Literal["id", "spec", "status", "stages", "message", "created_at", "ready_at", "ip", "port", "username", "ports"]
+_VirtualMachineFields: TypeAlias = Literal["id", "spec", "status", "stages", "message", "created_at", "ready_at", "ip", "port", "username", "ports", "ssh_closed"]
 
 class VirtualMachine(Message[_VirtualMachineFields]):
     """
@@ -261,9 +261,15 @@ class VirtualMachine(Message[_VirtualMachineFields]):
             ```proto
             repeated chalk.directvm.v1.Port ports = 11;
             ```
+        ssh_closed:
+            Whether the SSH port, `port`, is closed. It is open by default.
+
+            ```proto
+            bool ssh_closed = 12;
+            ```
     """
 
-    __slots__ = ("id", "spec", "status", "stages", "message", "created_at", "ready_at", "ip", "port", "username", "ports")
+    __slots__ = ("id", "spec", "status", "stages", "message", "created_at", "ready_at", "ip", "port", "username", "ports", "ssh_closed")
 
     if TYPE_CHECKING:
 
@@ -281,6 +287,7 @@ class VirtualMachine(Message[_VirtualMachineFields]):
             port: int = 0,
             username: str = "",
             ports: list[Port] | None = None,
+            ssh_closed: bool = False,
         ) -> None:
             pass
 
@@ -295,6 +302,7 @@ class VirtualMachine(Message[_VirtualMachineFields]):
         port: int
         username: str
         ports: list[Port]
+        ssh_closed: bool
 
 _LaunchVirtualMachineRequestFields: TypeAlias = Literal["request_id", "spec"]
 
@@ -418,25 +426,45 @@ class GetVirtualMachineResponse(Message[_GetVirtualMachineResponseFields]):
 
         virtual_machine: VirtualMachine | None
 
-_ListVirtualMachinesRequestFields: TypeAlias = NoReturn
+_ListVirtualMachinesRequestFields: TypeAlias = Literal["limit", "page_token"]
 
 class ListVirtualMachinesRequest(Message[_ListVirtualMachinesRequestFields]):
     """
     ```proto
     message chalk.directvm.v1.ListVirtualMachinesRequest
     ```
+
+    Attributes:
+        limit:
+            The most VMs to return, up to 100, which is also the default.
+
+            ```proto
+            optional uint32 limit = 1;
+            ```
+        page_token:
+            `next_page_token` of the page before. Unset for the first page.
+
+            ```proto
+            optional string page_token = 2;
+            ```
     """
 
-    __slots__ = ()
+    __slots__ = ("limit", "page_token")
 
     if TYPE_CHECKING:
 
         def __init__(
             self,
+            *,
+            limit: int | None = None,
+            page_token: str | None = None,
         ) -> None:
             pass
 
-_ListVirtualMachinesResponseFields: TypeAlias = Literal["virtual_machines"]
+        limit: int
+        page_token: str
+
+_ListVirtualMachinesResponseFields: TypeAlias = Literal["virtual_machines", "next_page_token"]
 
 class ListVirtualMachinesResponse(Message[_ListVirtualMachinesResponseFields]):
     """
@@ -449,9 +477,15 @@ class ListVirtualMachinesResponse(Message[_ListVirtualMachinesResponseFields]):
             ```proto
             repeated chalk.directvm.v1.VirtualMachine virtual_machines = 1;
             ```
+        next_page_token:
+            Set if there are more. It expires after a few minutes.
+
+            ```proto
+            optional string next_page_token = 2;
+            ```
     """
 
-    __slots__ = ("virtual_machines",)
+    __slots__ = ("virtual_machines", "next_page_token")
 
     if TYPE_CHECKING:
 
@@ -459,12 +493,14 @@ class ListVirtualMachinesResponse(Message[_ListVirtualMachinesResponseFields]):
             self,
             *,
             virtual_machines: list[VirtualMachine] | None = None,
+            next_page_token: str | None = None,
         ) -> None:
             pass
 
         virtual_machines: list[VirtualMachine]
+        next_page_token: str
 
-_SetVirtualMachinePortsRequestFields: TypeAlias = Literal["id", "ports"]
+_SetVirtualMachinePortsRequestFields: TypeAlias = Literal["id", "ports", "ssh_closed"]
 
 class SetVirtualMachinePortsRequest(Message[_SetVirtualMachinePortsRequestFields]):
     """
@@ -481,9 +517,16 @@ class SetVirtualMachinePortsRequest(Message[_SetVirtualMachinePortsRequestFields
             ```proto
             repeated chalk.directvm.v1.Port ports = 2;
             ```
+        ssh_closed:
+            Closes the VM's own SSH port. Unset opens it. To move SSH instead, also open
+            another port with `guest_port` 22.
+
+            ```proto
+            bool ssh_closed = 3;
+            ```
     """
 
-    __slots__ = ("id", "ports")
+    __slots__ = ("id", "ports", "ssh_closed")
 
     if TYPE_CHECKING:
 
@@ -492,11 +535,13 @@ class SetVirtualMachinePortsRequest(Message[_SetVirtualMachinePortsRequestFields
             *,
             id: str = "",
             ports: list[Port] | None = None,
+            ssh_closed: bool = False,
         ) -> None:
             pass
 
         id: str
         ports: list[Port]
+        ssh_closed: bool
 
 _SetVirtualMachinePortsResponseFields: TypeAlias = Literal["virtual_machine"]
 
@@ -676,7 +721,7 @@ class PortProtocol(Enum):
 
 
 _DESC = file_desc(
-    b'\n\x1fchalk/directvm/v1/service.proto\x12\x11chalk.directvm.v1\x1a\x19chalk/auth/v1/audit.proto\x1a\x1fchalk/auth/v1/permissions.proto\x1a\x1echalk/utils/v1/sensitive.proto\x1a\x1fgoogle/protobuf/timestamp.proto"\xcb\x01\n\x05Stage\x12\x10\n\x03key\x18\x01 \x01(\tR\x03key\x126\n\x06status\x18\x02 \x01(\x0e2\x1e.chalk.directvm.v1.StageStatusR\x06status\x129\n\nstarted_at\x18\x03 \x01(\x0b2\x1a.google.protobuf.TimestampR\tstartedAt\x12=\n\x0ccompleted_at\x18\x04 \x01(\x0b2\x1a.google.protobuf.TimestampR\x0bcompletedAt"\x83\x01\n\x04Port\x12;\n\x08protocol\x18\x01 \x01(\x0e2\x1f.chalk.directvm.v1.PortProtocolR\x08protocol\x12\x1f\n\x0bpublic_port\x18\x02 \x01(\rR\npublicPort\x12\x1d\n\nguest_port\x18\x03 \x01(\rR\tguestPort"\xaa\x02\n\x12VirtualMachineSpec\x12\x17\n\x07node_id\x18\x01 \x01(\tR\x06nodeId\x12\x1a\n\x08hostname\x18\x02 \x01(\tR\x08hostname\x12\x14\n\x05image\x18\x03 \x01(\tR\x05image\x12&\n\x0fssh_public_keys\x18\x04 \x03(\tR\rsshPublicKeys\x12 \n\tgpu_count\x18\x05 \x01(\rH\x00R\x08gpuCount\x88\x01\x01\x12\x14\n\x05vcpus\x18\x06 \x01(\rR\x05vcpus\x12\x1d\n\nmemory_gib\x18\x07 \x01(\rR\tmemoryGib\x12\x19\n\x08disk_gib\x18\x08 \x01(\rR\x07diskGib\x12!\n\tuser_data\x18\t \x01(\tR\x08userDataB\x04\xd8\xa1\'\x01B\x0c\n\n_gpu_count"\xc9\x03\n\x0eVirtualMachine\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id\x129\n\x04spec\x18\x02 \x01(\x0b2%.chalk.directvm.v1.VirtualMachineSpecR\x04spec\x12?\n\x06status\x18\x03 \x01(\x0e2\'.chalk.directvm.v1.VirtualMachineStatusR\x06status\x120\n\x06stages\x18\x04 \x03(\x0b2\x18.chalk.directvm.v1.StageR\x06stages\x12\x18\n\x07message\x18\x05 \x01(\tR\x07message\x129\n\ncreated_at\x18\x06 \x01(\x0b2\x1a.google.protobuf.TimestampR\tcreatedAt\x125\n\x08ready_at\x18\x07 \x01(\x0b2\x1a.google.protobuf.TimestampR\x07readyAt\x12\x0e\n\x02ip\x18\x08 \x01(\tR\x02ip\x12\x12\n\x04port\x18\t \x01(\rR\x04port\x12\x1a\n\x08username\x18\n \x01(\tR\x08username\x12-\n\x05ports\x18\x0b \x03(\x0b2\x17.chalk.directvm.v1.PortR\x05ports"w\n\x1bLaunchVirtualMachineRequest\x12\x1d\n\nrequest_id\x18\x01 \x01(\tR\trequestId\x129\n\x04spec\x18\x02 \x01(\x0b2%.chalk.directvm.v1.VirtualMachineSpecR\x04spec"j\n\x1cLaunchVirtualMachineResponse\x12J\n\x0fvirtual_machine\x18\x01 \x01(\x0b2!.chalk.directvm.v1.VirtualMachineR\x0evirtualMachine"*\n\x18GetVirtualMachineRequest\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id"g\n\x19GetVirtualMachineResponse\x12J\n\x0fvirtual_machine\x18\x01 \x01(\x0b2!.chalk.directvm.v1.VirtualMachineR\x0evirtualMachine"\x1c\n\x1aListVirtualMachinesRequest"k\n\x1bListVirtualMachinesResponse\x12L\n\x10virtual_machines\x18\x01 \x03(\x0b2!.chalk.directvm.v1.VirtualMachineR\x0fvirtualMachines"^\n\x1dSetVirtualMachinePortsRequest\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id\x12-\n\x05ports\x18\x02 \x03(\x0b2\x17.chalk.directvm.v1.PortR\x05ports"l\n\x1eSetVirtualMachinePortsResponse\x12J\n\x0fvirtual_machine\x18\x01 \x01(\x0b2!.chalk.directvm.v1.VirtualMachineR\x0evirtualMachine"-\n\x1bDeleteVirtualMachineRequest\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id"\x1e\n\x1cDeleteVirtualMachineResponse*\xf7\x01\n\x14VirtualMachineStatus\x12&\n"VIRTUAL_MACHINE_STATUS_UNSPECIFIED\x10\x00\x12\'\n#VIRTUAL_MACHINE_STATUS_PROVISIONING\x10\x01\x12"\n\x1eVIRTUAL_MACHINE_STATUS_RUNNING\x10\x02\x12!\n\x1dVIRTUAL_MACHINE_STATUS_FAILED\x10\x03\x12#\n\x1fVIRTUAL_MACHINE_STATUS_DELETING\x10\x04\x12"\n\x1eVIRTUAL_MACHINE_STATUS_STOPPED\x10\x05*\x94\x01\n\x0bStageStatus\x12\x1c\n\x18STAGE_STATUS_UNSPECIFIED\x10\x00\x12\x18\n\x14STAGE_STATUS_PENDING\x10\x01\x12\x18\n\x14STAGE_STATUS_RUNNING\x10\x02\x12\x1a\n\x16STAGE_STATUS_SUCCEEDED\x10\x03\x12\x17\n\x13STAGE_STATUS_FAILED\x10\x04*[\n\x0cPortProtocol\x12\x1d\n\x19PORT_PROTOCOL_UNSPECIFIED\x10\x00\x12\x15\n\x11PORT_PROTOCOL_TCP\x10\x01\x12\x15\n\x11PORT_PROTOCOL_UDP\x10\x022\xfd\x05\n\x0fDirectVmService\x12\x9e\x01\n\x14LaunchVirtualMachine\x12..chalk.directvm.v1.LaunchVirtualMachineRequest\x1a/.chalk.directvm.v1.LaunchVirtualMachineResponse"%\x80}<\x8a\xd3\x0e\x1e\x08\x02\x12\x1aLaunched a virtual machine\x12v\n\x11GetVirtualMachine\x12+.chalk.directvm.v1.GetVirtualMachineRequest\x1a,.chalk.directvm.v1.GetVirtualMachineResponse"\x06\x90\x02\x01\x80};\x12|\n\x13ListVirtualMachines\x12-.chalk.directvm.v1.ListVirtualMachinesRequest\x1a..chalk.directvm.v1.ListVirtualMachinesResponse"\x06\x90\x02\x01\x80};\x12\xb2\x01\n\x16SetVirtualMachinePorts\x120.chalk.directvm.v1.SetVirtualMachinePortsRequest\x1a1.chalk.directvm.v1.SetVirtualMachinePortsResponse"3\x80}<\x8a\xd3\x0e,\x08\x02\x12(Changed a virtual machine\'s public ports\x12\x9d\x01\n\x14DeleteVirtualMachine\x12..chalk.directvm.v1.DeleteVirtualMachineRequest\x1a/.chalk.directvm.v1.DeleteVirtualMachineResponse"$\x80}<\x8a\xd3\x0e\x1d\x08\x02\x12\x19Deleted a virtual machineB\xa3\x01\n\x15com.chalk.directvm.v1B\x0cServiceProtoP\x01Z\x16directvm/v1;directvmv1\xa2\x02\x03CDX\xaa\x02\x11Chalk.Directvm.V1\xca\x02\x11Chalk\\Directvm\\V1\xe2\x02\x1dChalk\\Directvm\\V1\\GPBMetadata\xea\x02\x13Chalk::Directvm::V1b\x06proto3',
+    b'\n\x1fchalk/directvm/v1/service.proto\x12\x11chalk.directvm.v1\x1a\x19chalk/auth/v1/audit.proto\x1a\x1fchalk/auth/v1/permissions.proto\x1a\x1echalk/utils/v1/sensitive.proto\x1a\x1fgoogle/protobuf/timestamp.proto"\xcb\x01\n\x05Stage\x12\x10\n\x03key\x18\x01 \x01(\tR\x03key\x126\n\x06status\x18\x02 \x01(\x0e2\x1e.chalk.directvm.v1.StageStatusR\x06status\x129\n\nstarted_at\x18\x03 \x01(\x0b2\x1a.google.protobuf.TimestampR\tstartedAt\x12=\n\x0ccompleted_at\x18\x04 \x01(\x0b2\x1a.google.protobuf.TimestampR\x0bcompletedAt"\x83\x01\n\x04Port\x12;\n\x08protocol\x18\x01 \x01(\x0e2\x1f.chalk.directvm.v1.PortProtocolR\x08protocol\x12\x1f\n\x0bpublic_port\x18\x02 \x01(\rR\npublicPort\x12\x1d\n\nguest_port\x18\x03 \x01(\rR\tguestPort"\xaa\x02\n\x12VirtualMachineSpec\x12\x17\n\x07node_id\x18\x01 \x01(\tR\x06nodeId\x12\x1a\n\x08hostname\x18\x02 \x01(\tR\x08hostname\x12\x14\n\x05image\x18\x03 \x01(\tR\x05image\x12&\n\x0fssh_public_keys\x18\x04 \x03(\tR\rsshPublicKeys\x12 \n\tgpu_count\x18\x05 \x01(\rH\x00R\x08gpuCount\x88\x01\x01\x12\x14\n\x05vcpus\x18\x06 \x01(\rR\x05vcpus\x12\x1d\n\nmemory_gib\x18\x07 \x01(\rR\tmemoryGib\x12\x19\n\x08disk_gib\x18\x08 \x01(\rR\x07diskGib\x12!\n\tuser_data\x18\t \x01(\tR\x08userDataB\x04\xd8\xa1\'\x01B\x0c\n\n_gpu_count"\xe8\x03\n\x0eVirtualMachine\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id\x129\n\x04spec\x18\x02 \x01(\x0b2%.chalk.directvm.v1.VirtualMachineSpecR\x04spec\x12?\n\x06status\x18\x03 \x01(\x0e2\'.chalk.directvm.v1.VirtualMachineStatusR\x06status\x120\n\x06stages\x18\x04 \x03(\x0b2\x18.chalk.directvm.v1.StageR\x06stages\x12\x18\n\x07message\x18\x05 \x01(\tR\x07message\x129\n\ncreated_at\x18\x06 \x01(\x0b2\x1a.google.protobuf.TimestampR\tcreatedAt\x125\n\x08ready_at\x18\x07 \x01(\x0b2\x1a.google.protobuf.TimestampR\x07readyAt\x12\x0e\n\x02ip\x18\x08 \x01(\tR\x02ip\x12\x12\n\x04port\x18\t \x01(\rR\x04port\x12\x1a\n\x08username\x18\n \x01(\tR\x08username\x12-\n\x05ports\x18\x0b \x03(\x0b2\x17.chalk.directvm.v1.PortR\x05ports\x12\x1d\n\nssh_closed\x18\x0c \x01(\x08R\tsshClosed"w\n\x1bLaunchVirtualMachineRequest\x12\x1d\n\nrequest_id\x18\x01 \x01(\tR\trequestId\x129\n\x04spec\x18\x02 \x01(\x0b2%.chalk.directvm.v1.VirtualMachineSpecR\x04spec"j\n\x1cLaunchVirtualMachineResponse\x12J\n\x0fvirtual_machine\x18\x01 \x01(\x0b2!.chalk.directvm.v1.VirtualMachineR\x0evirtualMachine"*\n\x18GetVirtualMachineRequest\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id"g\n\x19GetVirtualMachineResponse\x12J\n\x0fvirtual_machine\x18\x01 \x01(\x0b2!.chalk.directvm.v1.VirtualMachineR\x0evirtualMachine"t\n\x1aListVirtualMachinesRequest\x12\x19\n\x05limit\x18\x01 \x01(\rH\x00R\x05limit\x88\x01\x01\x12"\n\npage_token\x18\x02 \x01(\tH\x01R\tpageToken\x88\x01\x01B\x08\n\x06_limitB\r\n\x0b_page_token"\xac\x01\n\x1bListVirtualMachinesResponse\x12L\n\x10virtual_machines\x18\x01 \x03(\x0b2!.chalk.directvm.v1.VirtualMachineR\x0fvirtualMachines\x12+\n\x0fnext_page_token\x18\x02 \x01(\tH\x00R\rnextPageToken\x88\x01\x01B\x12\n\x10_next_page_token"}\n\x1dSetVirtualMachinePortsRequest\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id\x12-\n\x05ports\x18\x02 \x03(\x0b2\x17.chalk.directvm.v1.PortR\x05ports\x12\x1d\n\nssh_closed\x18\x03 \x01(\x08R\tsshClosed"l\n\x1eSetVirtualMachinePortsResponse\x12J\n\x0fvirtual_machine\x18\x01 \x01(\x0b2!.chalk.directvm.v1.VirtualMachineR\x0evirtualMachine"-\n\x1bDeleteVirtualMachineRequest\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id"\x1e\n\x1cDeleteVirtualMachineResponse*\xf7\x01\n\x14VirtualMachineStatus\x12&\n"VIRTUAL_MACHINE_STATUS_UNSPECIFIED\x10\x00\x12\'\n#VIRTUAL_MACHINE_STATUS_PROVISIONING\x10\x01\x12"\n\x1eVIRTUAL_MACHINE_STATUS_RUNNING\x10\x02\x12!\n\x1dVIRTUAL_MACHINE_STATUS_FAILED\x10\x03\x12#\n\x1fVIRTUAL_MACHINE_STATUS_DELETING\x10\x04\x12"\n\x1eVIRTUAL_MACHINE_STATUS_STOPPED\x10\x05*\x94\x01\n\x0bStageStatus\x12\x1c\n\x18STAGE_STATUS_UNSPECIFIED\x10\x00\x12\x18\n\x14STAGE_STATUS_PENDING\x10\x01\x12\x18\n\x14STAGE_STATUS_RUNNING\x10\x02\x12\x1a\n\x16STAGE_STATUS_SUCCEEDED\x10\x03\x12\x17\n\x13STAGE_STATUS_FAILED\x10\x04*[\n\x0cPortProtocol\x12\x1d\n\x19PORT_PROTOCOL_UNSPECIFIED\x10\x00\x12\x15\n\x11PORT_PROTOCOL_TCP\x10\x01\x12\x15\n\x11PORT_PROTOCOL_UDP\x10\x022\xfd\x05\n\x0fDirectVmService\x12\x9e\x01\n\x14LaunchVirtualMachine\x12..chalk.directvm.v1.LaunchVirtualMachineRequest\x1a/.chalk.directvm.v1.LaunchVirtualMachineResponse"%\x80}<\x8a\xd3\x0e\x1e\x08\x02\x12\x1aLaunched a virtual machine\x12v\n\x11GetVirtualMachine\x12+.chalk.directvm.v1.GetVirtualMachineRequest\x1a,.chalk.directvm.v1.GetVirtualMachineResponse"\x06\x90\x02\x01\x80};\x12|\n\x13ListVirtualMachines\x12-.chalk.directvm.v1.ListVirtualMachinesRequest\x1a..chalk.directvm.v1.ListVirtualMachinesResponse"\x06\x90\x02\x01\x80};\x12\xb2\x01\n\x16SetVirtualMachinePorts\x120.chalk.directvm.v1.SetVirtualMachinePortsRequest\x1a1.chalk.directvm.v1.SetVirtualMachinePortsResponse"3\x80}<\x8a\xd3\x0e,\x08\x02\x12(Changed a virtual machine\'s public ports\x12\x9d\x01\n\x14DeleteVirtualMachine\x12..chalk.directvm.v1.DeleteVirtualMachineRequest\x1a/.chalk.directvm.v1.DeleteVirtualMachineResponse"$\x80}<\x8a\xd3\x0e\x1d\x08\x02\x12\x19Deleted a virtual machineB\xa3\x01\n\x15com.chalk.directvm.v1B\x0cServiceProtoP\x01Z\x16directvm/v1;directvmv1\xa2\x02\x03CDX\xaa\x02\x11Chalk.Directvm.V1\xca\x02\x11Chalk\\Directvm\\V1\xe2\x02\x1dChalk\\Directvm\\V1\\GPBMetadata\xea\x02\x13Chalk::Directvm::V1b\x06proto3',
     [
         audit_pb.desc(),
         permissions_pb.desc(),

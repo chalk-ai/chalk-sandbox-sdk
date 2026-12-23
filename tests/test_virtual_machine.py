@@ -88,19 +88,23 @@ class FakeServer:
     def ListVirtualMachines(
         self, request: pb.ListVirtualMachinesRequest
     ) -> pb.ListVirtualMachinesResponse:
-        del request
+        ids, next_page_token = {
+            "": (["vm-1", "vm-2"], "page-2"),
+            "page-2": (["vm-3"], "page-3"),
+            "page-3": (["vm-4"], None),
+        }[request.page_token]
         return pb.ListVirtualMachinesResponse(
-            virtual_machines=[
-                pb.VirtualMachine(id="vm-2"),
-                pb.VirtualMachine(id="vm-1"),
-            ]
+            virtual_machines=[pb.VirtualMachine(id=vm_id) for vm_id in ids],
+            next_page_token=next_page_token,
         )
 
     def SetVirtualMachinePorts(
         self, request: pb.SetVirtualMachinePortsRequest
     ) -> pb.SetVirtualMachinePortsResponse:
         return pb.SetVirtualMachinePortsResponse(
-            virtual_machine=pb.VirtualMachine(id=request.id, ports=request.ports)
+            virtual_machine=pb.VirtualMachine(
+                id=request.id, ports=request.ports, ssh_closed=request.ssh_closed
+            )
         )
 
     def DeleteVirtualMachine(
@@ -156,8 +160,12 @@ def test_launch_rejects_a_bare_key(client: VirtualMachineClient) -> None:
         client.launch(**{**SPEC, "ssh_public_keys": "ssh-ed25519 AAAA"}, gpu_count=0)
 
 
-def test_list(client: VirtualMachineClient) -> None:
-    assert [vm.id for vm in client.list()] == ["vm-2", "vm-1"]
+def test_list_reads_every_page(
+    server: FakeServer, client: VirtualMachineClient
+) -> None:
+    assert [vm.id for vm in client.list()] == ["vm-1", "vm-2", "vm-3", "vm-4"]
+    assert not server.requests[0].has_field("page_token")
+    assert [r.page_token for r in server.requests[1:]] == ["page-2", "page-3"]
 
 
 def test_set_ports(server: FakeServer, client: VirtualMachineClient) -> None:
@@ -172,6 +180,14 @@ def test_set_ports(server: FakeServer, client: VirtualMachineClient) -> None:
     ]
     assert vm.ports[1] == ports[1]
     assert client.set_ports("vm-1", []).ports == ()
+
+
+def test_set_ports_opens_ssh_unless_it_is_closed(
+    server: FakeServer, client: VirtualMachineClient
+) -> None:
+    assert client.set_ports("vm-1", [], ssh_closed=True).ssh_closed is True
+    assert client.set_ports("vm-1", []).ssh_closed is False
+    assert [r.ssh_closed for r in server.requests] == [True, False]
 
 
 def test_delete_again_raises_not_found(client: VirtualMachineClient) -> None:

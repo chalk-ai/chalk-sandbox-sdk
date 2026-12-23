@@ -113,6 +113,8 @@ class VirtualMachine:
     """SSH login."""
     ports: tuple[VirtualMachinePort, ...]
     """The public ports that were asked for."""
+    ssh_closed: bool
+    """Whether the SSH port, ``port``, is closed. It is open by default."""
     stages: tuple[VirtualMachineStage, ...]
     created_at: datetime | None
     ready_at: datetime | None
@@ -165,6 +167,10 @@ class VirtualMachineClient:
 
         Use :meth:`wait` to wait until it is running.
 
+        An environment can have 100 virtual machines, 20 of them provisioning. More
+        raises a ``RESOURCE_EXHAUSTED`` error. A virtual machine counts until it is
+        deleted, even if it failed.
+
         Parameters
         ----------
         node_id
@@ -213,20 +219,41 @@ class VirtualMachineClient:
 
     @_instrumented("chalkcompute.virtual_machine.list")
     def list(self) -> _VirtualMachines:
-        """List the environment's virtual machines, newest first."""
-        response = self._call(
-            self._stub.list_virtual_machines, pb.ListVirtualMachinesRequest()
-        )
-        return [_from_proto(vm) for vm in response.virtual_machines]
+        """List all of the environment's virtual machines, ordered by ID."""
+        vms: _VirtualMachines = []
+        page_token: str | None = None
+        while True:
+            response = self._call(
+                self._stub.list_virtual_machines,
+                pb.ListVirtualMachinesRequest(page_token=page_token),
+            )
+            vms.extend(_from_proto(vm) for vm in response.virtual_machines)
+            page_token = response.next_page_token or None
+            if page_token is None:
+                return vms
 
     @_instrumented("chalkcompute.virtual_machine.set_ports")
     def set_ports(
-        self, virtual_machine_id: str, ports: Sequence[VirtualMachinePort]
+        self,
+        virtual_machine_id: str,
+        ports: Sequence[VirtualMachinePort],
+        *,
+        ssh_closed: bool = False,
     ) -> VirtualMachine:
-        """Replace all of a virtual machine's public ports. An empty list closes them all.
+        """Set which of a virtual machine's ports are public.
 
-        The host applies the change shortly after this returns. If it could not open a
-        port, the virtual machine's ``message`` says so.
+        Each call replaces both ``ports`` and ``ssh_closed``, so a call that omits
+        ``ssh_closed`` opens SSH again. The host applies the change shortly after this
+        returns. If it could not open a port, the virtual machine's ``message`` says so.
+
+        Parameters
+        ----------
+        ports
+            All of the public ports, apart from the virtual machine's own SSH port. An
+            empty list closes them all.
+        ssh_closed
+            Closes the virtual machine's own SSH port, which is open by default. To move
+            SSH instead, also open another port with ``guest_port`` 22.
         """
         response = self._call(
             self._stub.set_virtual_machine_ports,
@@ -240,6 +267,7 @@ class VirtualMachineClient:
                     )
                     for port in ports
                 ],
+                ssh_closed=ssh_closed,
             ),
             virtual_machine_id,
         )
@@ -361,6 +389,7 @@ def _from_proto(vm: pb.VirtualMachine | None) -> VirtualMachine:
             )
             for port in vm.ports
         ),
+        ssh_closed=vm.ssh_closed,
         stages=tuple(
             VirtualMachineStage(
                 key=stage.key,
