@@ -13,9 +13,12 @@ from protobuf.wkt import Timestamp
 
 from chalkcompute import (
     VirtualMachineClient,
+    VirtualMachineCustomImage,
     VirtualMachineFailedError,
     VirtualMachineNotFoundError,
     VirtualMachinePort,
+    VirtualMachinePortError,
+    VirtualMachinePortStatus,
     VirtualMachineStatus,
     _rpc,
 )
@@ -107,6 +110,24 @@ class FakeServer:
             )
         )
 
+    def StopVirtualMachine(
+        self, request: pb.StopVirtualMachineRequest
+    ) -> pb.StopVirtualMachineResponse:
+        return pb.StopVirtualMachineResponse(
+            virtual_machine=pb.VirtualMachine(
+                id=request.id, status=pb.VirtualMachineStatus.STOPPING
+            )
+        )
+
+    def StartVirtualMachine(
+        self, request: pb.StartVirtualMachineRequest
+    ) -> pb.StartVirtualMachineResponse:
+        return pb.StartVirtualMachineResponse(
+            virtual_machine=pb.VirtualMachine(
+                id=request.id, status=pb.VirtualMachineStatus.STARTING
+            )
+        )
+
     def DeleteVirtualMachine(
         self, request: pb.DeleteVirtualMachineRequest
     ) -> pb.DeleteVirtualMachineResponse:
@@ -158,6 +179,62 @@ def test_launch_sends_an_explicit_zero_gpu_count(
 def test_launch_rejects_a_bare_key(client: VirtualMachineClient) -> None:
     with pytest.raises(TypeError, match="ssh_public_keys"):
         client.launch(**{**SPEC, "ssh_public_keys": "ssh-ed25519 AAAA"}, gpu_count=0)
+
+
+def test_launch_with_a_custom_image(
+    server: FakeServer, client: VirtualMachineClient
+) -> None:
+    image = VirtualMachineCustomImage(
+        url="https://images.example.com/disk.qcow2", sha256="0a" * 32
+    )
+    spec: dict[str, Any] = {**SPEC, "image": image}
+    assert client.launch(**spec, gpu_count=0).image == image
+    assert server.requests[0].spec.image == ""
+    client.launch(**SPEC, gpu_count=0)
+    assert not server.requests[1].spec.has_field("custom_image")
+
+
+def test_stop_and_start(server: FakeServer, client: VirtualMachineClient) -> None:
+    status = pb.VirtualMachineStatus
+    server.statuses = [status.STOPPING, status.STOPPED, status.STARTING, status.RUNNING]
+    assert client.stop("vm-1").status is VirtualMachineStatus.STOPPING
+    assert client.wait("vm-1").status is VirtualMachineStatus.STOPPED
+    assert client.start("vm-1").status is VirtualMachineStatus.STARTING
+    assert client.wait("vm-1").status is VirtualMachineStatus.RUNNING
+
+
+def test_reads_the_port_status(
+    server: FakeServer, client: VirtualMachineClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server.statuses = [pb.VirtualMachineStatus.RUNNING]
+    assert client.get("vm-1").port_status is None
+    port_status = pb.PortStatus(
+        state=pb.PortState.FAILED,
+        applied=[
+            pb.Port(protocol=pb.PortProtocol.TCP, public_port=8080, guest_port=80)
+        ],
+        ssh_open=True,
+        errors=[
+            pb.PortError(
+                protocol=pb.PortProtocol.UDP,
+                public_port=5353,
+                code=pb.PortErrorCode.IN_USE,
+                message="taken",
+            )
+        ],
+    )
+    vm = pb.VirtualMachine(id="vm-1", port_status=port_status)
+    monkeypatch.setattr(
+        server,
+        "GetVirtualMachine",
+        lambda _request: pb.GetVirtualMachineResponse(virtual_machine=vm),
+    )
+    assert client.get("vm-1").port_status == VirtualMachinePortStatus(
+        state="failed",
+        applied=(VirtualMachinePort(guest_port=80, public_port=8080),),
+        ssh_open=True,
+        errors=(VirtualMachinePortError("udp", 5353, "in_use", "taken"),),
+    )
 
 
 def test_list_reads_every_page(

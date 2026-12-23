@@ -24,6 +24,9 @@ Usage:
     print(f"ssh -p {vm.port} {vm.username}@{vm.ip}")
 
     client.set_ports(vm.id, [VirtualMachinePort(guest_port=8080)])
+    client.stop(vm.id)
+    client.wait(vm.id)
+    client.start(vm.id)
     client.delete(vm.id)
 """
 
@@ -61,7 +64,20 @@ class VirtualMachineStatus(str, Enum):
     FAILED = "failed"
     DELETING = "deleting"
     STOPPED = "stopped"
-    """The guest powered itself off. It keeps its disk and GPUs until it is deleted."""
+    """Powered off. It keeps its disk and GPUs until it is deleted."""
+    STOPPING = "stopping"
+    STARTING = "starting"
+    """Then ``RUNNING``, which is before it answers SSH."""
+
+
+@dataclass(frozen=True)
+class VirtualMachineCustomImage:
+    """A qcow2 disk to boot instead of an image on the host."""
+
+    url: str
+    """A public ``https`` URL on port 443, which serves the file directly."""
+    sha256: str
+    """Of the file, as 64 hex digits."""
 
 
 @dataclass(frozen=True)
@@ -72,6 +88,31 @@ class VirtualMachinePort:
     public_port: int | None = None
     """1024-21999 or 23000-29999. Defaults to ``guest_port``."""
     protocol: Literal["tcp", "udp"] = "tcp"
+
+
+@dataclass(frozen=True)
+class VirtualMachinePortError:
+    """Why the host could not open or close one port."""
+
+    protocol: Literal["tcp", "udp"]
+    public_port: int
+    code: str
+    """``"in_use"`` (another virtual machine has it), ``"not_available"`` (the host uses
+    or reserves it), or ``"host_error"`` (usually temporary)."""
+    message: str
+
+
+@dataclass(frozen=True)
+class VirtualMachinePortStatus:
+    """The port rules that the host has in place, as opposed to those asked for."""
+
+    state: str
+    """``"pending"``, ``"applied"`` or ``"failed"``, for the latest ``set_ports``."""
+    applied: tuple[VirtualMachinePort, ...]
+    """The ports that are open, without the virtual machine's own SSH port."""
+    ssh_open: bool
+    errors: tuple[VirtualMachinePortError, ...]
+    """Set when ``state`` is ``"failed"``. The host then keeps all of its old rules."""
 
 
 @dataclass(frozen=True)
@@ -96,10 +137,10 @@ class VirtualMachine:
     id: str
     status: VirtualMachineStatus
     message: str
-    """Why it failed or is still waiting, or which ports the host could not open."""
+    """Why it failed, is still waiting, or could not carry out a change."""
     node_id: str
     hostname: str
-    image: str
+    image: str | VirtualMachineCustomImage
     ssh_public_keys: tuple[str, ...]
     gpu_count: int
     vcpus: int
@@ -112,12 +153,21 @@ class VirtualMachine:
     username: str
     """SSH login."""
     ports: tuple[VirtualMachinePort, ...]
-    """The public ports that were asked for."""
+    """The public ports that were asked for. ``port_status`` has those that are open."""
     ssh_closed: bool
-    """Whether the SSH port, ``port``, is closed. It is open by default."""
+    """Whether the SSH port, ``port``, was asked to be closed. It is open by default."""
+    port_status: VirtualMachinePortStatus | None
+    """``None`` until the host accepts the virtual machine."""
     stages: tuple[VirtualMachineStage, ...]
     created_at: datetime | None
     ready_at: datetime | None
+
+
+_CHANGING = (
+    VirtualMachineStatus.PROVISIONING,
+    VirtualMachineStatus.STOPPING,
+    VirtualMachineStatus.STARTING,
+)
 
 
 class VirtualMachineError(Exception):
@@ -154,7 +204,7 @@ class VirtualMachineClient:
         *,
         node_id: str,
         hostname: str,
-        image: str,
+        image: str | VirtualMachineCustomImage,
         ssh_public_keys: Sequence[str],
         gpu_count: int,
         vcpus: int,
@@ -178,7 +228,8 @@ class VirtualMachineClient:
         hostname
             One lowercase DNS label.
         image
-            The name of a boot disk on the host.
+            The name of a boot disk on the host, or a disk to download. Downloads must
+            be enabled for your environment.
         ssh_public_keys
             OpenSSH public keys that may log in. At least one.
         gpu_count
@@ -200,7 +251,10 @@ class VirtualMachineClient:
                 spec=pb.VirtualMachineSpec(
                     node_id=node_id,
                     hostname=hostname,
-                    image=image,
+                    image=image if isinstance(image, str) else "",
+                    custom_image=None
+                    if isinstance(image, str)
+                    else pb.CustomImage(url=image.url, sha256=image.sha256),
                     ssh_public_keys=list(ssh_public_keys),
                     gpu_count=gpu_count,
                     vcpus=vcpus,
@@ -244,7 +298,8 @@ class VirtualMachineClient:
 
         Each call replaces both ``ports`` and ``ssh_closed``, so a call that omits
         ``ssh_closed`` opens SSH again. The host applies the change shortly after this
-        returns. If it could not open a port, the virtual machine's ``message`` says so.
+        returns, all of it or nothing. Poll ``port_status`` to see which ports are open
+        and why others are not.
 
         Parameters
         ----------
@@ -273,6 +328,36 @@ class VirtualMachineClient:
         )
         return _from_proto(response.virtual_machine)
 
+    @_instrumented("chalkcompute.virtual_machine.stop")
+    def stop(self, virtual_machine_id: str) -> VirtualMachine:
+        """Start shutting a virtual machine down, and keep its disk, addresses and ports.
+
+        A guest that is still running after 90 seconds loses power. Use :meth:`wait` to
+        wait until it is ``STOPPED``. It holds its GPUs until it is deleted. One that has
+        not launched raises a ``FAILED_PRECONDITION`` error.
+        """
+        response = self._call(
+            self._stub.stop_virtual_machine,
+            pb.StopVirtualMachineRequest(id=virtual_machine_id),
+            virtual_machine_id,
+        )
+        return _from_proto(response.virtual_machine)
+
+    @_instrumented("chalkcompute.virtual_machine.start")
+    def start(self, virtual_machine_id: str) -> VirtualMachine:
+        """Boot a stopped virtual machine from its disk.
+
+        Use :meth:`wait` to wait until it is ``RUNNING``, which is before it answers SSH.
+        If it cannot start it is ``STOPPED`` again, with a ``message``. To restart a
+        virtual machine, wait until it is ``STOPPED`` first.
+        """
+        response = self._call(
+            self._stub.start_virtual_machine,
+            pb.StartVirtualMachineRequest(id=virtual_machine_id),
+            virtual_machine_id,
+        )
+        return _from_proto(response.virtual_machine)
+
     @_instrumented("chalkcompute.virtual_machine.delete")
     def delete(self, virtual_machine_id: str) -> None:
         """Start destroying a virtual machine and its disk.
@@ -294,11 +379,11 @@ class VirtualMachineClient:
         timeout: float = 1200.0,
         poll_interval: float = 5.0,
     ) -> VirtualMachine:
-        """Wait until a virtual machine is no longer provisioning, and return it.
+        """Wait until a launch, stop or start has finished, and return the virtual machine.
 
-        A virtual machine with GPUs normally takes several minutes to start, and longer
-        on a host that has just deleted one. One that was stopped or deleted meanwhile
-        is returned too, so check ``status`` before you connect.
+        A virtual machine with GPUs normally takes several minutes to launch, and longer
+        on a host that has just deleted one. One that is stopped or being deleted is
+        returned too, so check ``status`` before you connect.
 
         Parameters
         ----------
@@ -312,19 +397,19 @@ class VirtualMachineClient:
         VirtualMachineFailedError
             If the virtual machine fails.
         TimeoutError
-            If it is still provisioning after ``timeout``.
+            If it is still provisioning, stopping or starting after ``timeout``.
         """
         deadline = time.monotonic() + timeout
         while True:
             vm = self._get(virtual_machine_id)
             if vm.status is VirtualMachineStatus.FAILED:
                 raise VirtualMachineFailedError(vm)
-            if vm.status is not VirtualMachineStatus.PROVISIONING:
+            if vm.status not in _CHANGING:
                 return vm
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError(
-                    f"Virtual machine {vm.id} is still provisioning after {timeout}s: "
+                    f"Virtual machine {vm.id} is still {vm.status.value} after {timeout}s: "
                     f"{vm.message}"
                 )
             time.sleep(min(poll_interval, remaining))
@@ -372,7 +457,11 @@ def _from_proto(vm: pb.VirtualMachine | None) -> VirtualMachine:
         message=vm.message,
         node_id=spec.node_id,
         hostname=spec.hostname,
-        image=spec.image,
+        image=VirtualMachineCustomImage(
+            url=spec.custom_image.url, sha256=spec.custom_image.sha256
+        )
+        if spec.custom_image
+        else spec.image,
         ssh_public_keys=tuple(spec.ssh_public_keys),
         gpu_count=spec.gpu_count,
         vcpus=spec.vcpus,
@@ -381,15 +470,24 @@ def _from_proto(vm: pb.VirtualMachine | None) -> VirtualMachine:
         ip=vm.ip,
         port=vm.port,
         username=vm.username,
-        ports=tuple(
-            VirtualMachinePort(
-                guest_port=port.guest_port,
-                public_port=port.public_port,
-                protocol="udp" if port.protocol == pb.PortProtocol.UDP else "tcp",
-            )
-            for port in vm.ports
-        ),
+        ports=_ports_from_proto(vm.ports),
         ssh_closed=vm.ssh_closed,
+        port_status=VirtualMachinePortStatus(
+            state=_enum_value(vm.port_status.state),
+            applied=_ports_from_proto(vm.port_status.applied),
+            ssh_open=vm.port_status.ssh_open,
+            errors=tuple(
+                VirtualMachinePortError(
+                    protocol=_protocol(error.protocol),
+                    public_port=error.public_port,
+                    code=_enum_value(error.code),
+                    message=error.message,
+                )
+                for error in vm.port_status.errors
+            ),
+        )
+        if vm.port_status
+        else None,
         stages=tuple(
             VirtualMachineStage(
                 key=stage.key,
@@ -406,6 +504,23 @@ def _from_proto(vm: pb.VirtualMachine | None) -> VirtualMachine:
     )
 
 
-def _enum_value(value: pb.VirtualMachineStatus | pb.StageStatus) -> str:
+def _ports_from_proto(ports: Sequence[pb.Port]) -> tuple[VirtualMachinePort, ...]:
+    return tuple(
+        VirtualMachinePort(
+            guest_port=port.guest_port,
+            public_port=port.public_port,
+            protocol=_protocol(port.protocol),
+        )
+        for port in ports
+    )
+
+
+def _protocol(value: pb.PortProtocol) -> Literal["tcp", "udp"]:
+    return "udp" if value == pb.PortProtocol.UDP else "tcp"
+
+
+def _enum_value(
+    value: pb.VirtualMachineStatus | pb.StageStatus | pb.PortState | pb.PortErrorCode,
+) -> str:
     # A value newer than the generated enum has no name.
     return (value.name or "unspecified").lower()

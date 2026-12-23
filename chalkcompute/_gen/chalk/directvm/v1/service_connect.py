@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 from connectrpc.client import ConnectClientSync
 from connectrpc.method import IdempotencyLevel, MethodInfo
 
-from .service_pb import DeleteVirtualMachineRequest, DeleteVirtualMachineResponse, GetVirtualMachineRequest, GetVirtualMachineResponse, LaunchVirtualMachineRequest, LaunchVirtualMachineResponse, ListVirtualMachinesRequest, ListVirtualMachinesResponse, SetVirtualMachinePortsRequest, SetVirtualMachinePortsResponse
+from .service_pb import DeleteVirtualMachineRequest, DeleteVirtualMachineResponse, GetVirtualMachineRequest, GetVirtualMachineResponse, LaunchVirtualMachineRequest, LaunchVirtualMachineResponse, ListVirtualMachinesRequest, ListVirtualMachinesResponse, SetVirtualMachinePortsRequest, SetVirtualMachinePortsResponse, StartVirtualMachineRequest, StartVirtualMachineResponse, StopVirtualMachineRequest, StopVirtualMachineResponse
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -104,7 +104,7 @@ class DirectVmServiceClientSync(ConnectClientSync):
     ) -> SetVirtualMachinePortsResponse:
         """
         Replaces the VM's public ports, with SSH's. The host applies them within about 30
-        seconds. An opened or closed port loses its existing connections.
+        seconds, all or none; poll `port_status`. An opened or closed port loses its existing connections.
         """
         return self.execute_unary(
             request=request,
@@ -113,6 +113,54 @@ class DirectVmServiceClientSync(ConnectClientSync):
                 service_name="chalk.directvm.v1.DirectVmService",
                 input=SetVirtualMachinePortsRequest,
                 output=SetVirtualMachinePortsResponse,
+                idempotency_level=IdempotencyLevel.UNKNOWN,
+            ),
+            headers=headers,
+            timeout_ms=timeout_ms,
+        )
+    def stop_virtual_machine(
+        self,
+        request: StopVirtualMachineRequest,
+        *,
+        headers: Headers | Mapping[str, str] | None = None,
+        timeout_ms: int | None = None,
+    ) -> StopVirtualMachineResponse:
+        """
+        Shuts the VM down and keeps its disk, addresses and ports. The guest gets 90 seconds
+        to shut down, then loses power. The VM is STOPPING, then STOPPED. Does nothing to a
+        VM that is stopped. A VM that has not finished launching is FAILED_PRECONDITION.
+        """
+        return self.execute_unary(
+            request=request,
+            method=MethodInfo(
+                name="StopVirtualMachine",
+                service_name="chalk.directvm.v1.DirectVmService",
+                input=StopVirtualMachineRequest,
+                output=StopVirtualMachineResponse,
+                idempotency_level=IdempotencyLevel.UNKNOWN,
+            ),
+            headers=headers,
+            timeout_ms=timeout_ms,
+        )
+    def start_virtual_machine(
+        self,
+        request: StartVirtualMachineRequest,
+        *,
+        headers: Headers | Mapping[str, str] | None = None,
+        timeout_ms: int | None = None,
+    ) -> StartVirtualMachineResponse:
+        """
+        Boots a STOPPED VM from its disk. The VM is STARTING, then RUNNING, which is before
+        it answers SSH. Its place on the host was kept, so it does not wait for room. If it
+        cannot start it is STOPPED again, with a `message`. Does nothing to a running VM.
+        """
+        return self.execute_unary(
+            request=request,
+            method=MethodInfo(
+                name="StartVirtualMachine",
+                service_name="chalk.directvm.v1.DirectVmService",
+                input=StartVirtualMachineRequest,
+                output=StartVirtualMachineResponse,
                 idempotency_level=IdempotencyLevel.UNKNOWN,
             ),
             headers=headers,

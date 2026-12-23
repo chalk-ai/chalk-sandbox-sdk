@@ -280,6 +280,10 @@ _LAZY_MAP: dict[str, tuple[str, str]] = {
     # _virtual_machine.py
     "VirtualMachine": ("chalkcompute._virtual_machine", "VirtualMachine"),
     "VirtualMachineClient": ("chalkcompute._virtual_machine", "VirtualMachineClient"),
+    "VirtualMachineCustomImage": (
+        "chalkcompute._virtual_machine",
+        "VirtualMachineCustomImage",
+    ),
     "VirtualMachineError": ("chalkcompute._virtual_machine", "VirtualMachineError"),
     "VirtualMachineFailedError": (
         "chalkcompute._virtual_machine",
@@ -290,6 +294,14 @@ _LAZY_MAP: dict[str, tuple[str, str]] = {
         "VirtualMachineNotFoundError",
     ),
     "VirtualMachinePort": ("chalkcompute._virtual_machine", "VirtualMachinePort"),
+    "VirtualMachinePortError": (
+        "chalkcompute._virtual_machine",
+        "VirtualMachinePortError",
+    ),
+    "VirtualMachinePortStatus": (
+        "chalkcompute._virtual_machine",
+        "VirtualMachinePortStatus",
+    ),
     "VirtualMachineStage": ("chalkcompute._virtual_machine", "VirtualMachineStage"),
     "VirtualMachineStatus": ("chalkcompute._virtual_machine", "VirtualMachineStatus"),
     # _volume.py
