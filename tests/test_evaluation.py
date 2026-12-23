@@ -917,6 +917,154 @@ def test_metadata_must_be_json_serializable() -> None:
         )
 
 
+def test_run_and_rescore_append_without_copying_the_definition() -> None:
+    sql = {
+        "id": "added-1",
+        "spec": {"sqlExpression": {"name": "Exact", "expression": "output = expected"}},
+    }
+    judge = {"id": "added-2", "spec": {"function": {"functionVersionId": "fn-judge"}}}
+    trial = {
+        **_run_dict("EVALUATION_RUN_STATUS_SUCCEEDED", result=True),
+        "addedScorers": [sql],
+    }
+    rescored = {**trial, "id": "run-2", "addedScorers": [sql, judge]}
+    connect = _FakeConnectClient(
+        {
+            "get_evaluation": [
+                _message(
+                    evaluation_pb.GetEvaluationResponse,
+                    {"evaluation": _evaluation_dict()},
+                )
+            ],
+            "create_evaluation_run": [
+                _message(
+                    evaluation_pb.CreateEvaluationRunResponse, {"evaluationRun": trial}
+                )
+            ],
+            "rescore_evaluation_run": [
+                _message(
+                    evaluation_pb.RescoreEvaluationRunResponse,
+                    {"evaluationRun": rescored},
+                ),
+                _message(
+                    evaluation_pb.RescoreEvaluationRunResponse,
+                    {"evaluationRun": {**rescored, "id": "run-3"}},
+                ),
+            ],
+        }
+    )
+    client = EvaluationClient(connect_client=connect)  # type: ignore[arg-type]
+    evaluation = client.get("eval-1")
+    run = evaluation.run(add_scorers=[SqlExpression("Exact", "output = expected")])
+    assert run.added_scorers[0].sql_name == "Exact"
+    second = run.rescore(
+        add_scorers=[_remote_function("fn-judge", name="judge")],
+        metadata={"why": "trial"},
+    )
+    assert second.evaluation_id == run.evaluation_id == evaluation.id
+    assert second.added_scorers[0] == run.added_scorers[0]
+    assert second.added_scorers[1].function_version_id == "fn-judge"
+    assert second.rescore().added_scorers == second.added_scorers
+    assert [method for method, _ in connect.calls] == [
+        "get_evaluation",
+        "create_evaluation_run",
+        "rescore_evaluation_run",
+        "rescore_evaluation_run",
+    ]
+    assert json.loads(connect.calls[1][1].to_json()) == {
+        "evaluationId": "eval-1",
+        "addScorers": [sql["spec"]],
+    }
+    assert json.loads(connect.calls[2][1].to_json()) == {
+        "evaluationRunId": run.id,
+        "addScorers": [judge["spec"]],
+        "metadata": {"why": "trial"},
+    }
+    assert json.loads(connect.calls[3][1].to_json()) == {"evaluationRunId": second.id}
+
+
+def test_add_scorers_rejects_empty_and_conflicting_requests_before_rpc() -> None:
+    connect = _FakeConnectClient(
+        {
+            "get_evaluation_run": [
+                _message(
+                    evaluation_pb.GetEvaluationRunResponse,
+                    {"evaluationRun": _run_dict("EVALUATION_RUN_STATUS_SUCCEEDED")},
+                )
+            ],
+        }
+    )
+    client = EvaluationClient(connect_client=connect)  # type: ignore[arg-type]
+    run = client.get_run("run-1")
+    new = [SqlExpression("Exact", "output = expected")]
+    with pytest.raises(ValueError, match="at least one"):
+        client.run("eval-1", add_scorers=[])
+    with pytest.raises(ValueError, match="at least one"):
+        run.rescore(add_scorers=[])
+    with pytest.raises(ValueError, match="add_scorers"):
+        run.rescore(add_scorers=new, scorers=new)
+    with pytest.raises(ValueError, match="add_scorers"):
+        run.rescore(add_scorers=new, evaluation="eval-1")
+    with pytest.raises(ValueError, match="name applies only"):
+        run.rescore(add_scorers=new, name="new")
+    with pytest.raises(ValueError, match="add_scorers"):
+        client.rescore("run-1", evaluation_id="eval-1", add_scorers=new)
+    assert len(connect.calls) == 1
+
+
+def test_add_scorers_reports_the_run_id_if_server_ignores_the_field() -> None:
+    payload = {"evaluationRun": _run_dict("EVALUATION_RUN_STATUS_PENDING")}
+    connect = _FakeConnectClient(
+        {
+            "create_evaluation_run": [
+                _message(evaluation_pb.CreateEvaluationRunResponse, payload)
+            ],
+            "rescore_evaluation_run": [
+                _message(evaluation_pb.RescoreEvaluationRunResponse, payload)
+            ],
+        }
+    )
+    client = EvaluationClient(connect_client=connect)  # type: ignore[arg-type]
+    new = [SqlExpression("Exact", "output = expected")]
+    with pytest.raises(EvaluationError, match="run-1.*add_scorers"):
+        client.run("eval-1", add_scorers=new)
+    with pytest.raises(EvaluationError, match="run-1.*add_scorers"):
+        client.rescore("run-0", add_scorers=new)
+
+
+def test_rescore_detects_loss_of_inherited_scorers() -> None:
+    trial = {
+        **_run_dict("EVALUATION_RUN_STATUS_SUCCEEDED"),
+        "addedScorers": [
+            {"id": "judge", "spec": {"function": {"functionVersionId": "judge-v1"}}}
+        ],
+    }
+    connect = _FakeConnectClient(
+        {
+            "get_evaluation_run": [
+                _message(
+                    evaluation_pb.GetEvaluationRunResponse, {"evaluationRun": trial}
+                )
+            ],
+            "rescore_evaluation_run": [
+                _message(
+                    evaluation_pb.RescoreEvaluationRunResponse,
+                    {
+                        "evaluationRun": {
+                            **_run_dict("EVALUATION_RUN_STATUS_PENDING"),
+                            "id": "run-2",
+                        }
+                    },
+                )
+            ],
+        }
+    )
+    client = EvaluationClient(connect_client=connect)  # type: ignore[arg-type]
+    run = client.get_run("run-1")
+    with pytest.raises(EvaluationError, match="run-2.*run-1"):
+        run.rescore()
+
+
 def test_rescore_with_new_scorers_creates_a_sibling_evaluation() -> None:
     rescored_evaluation = {
         **_evaluation_dict(),
