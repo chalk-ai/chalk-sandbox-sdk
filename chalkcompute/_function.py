@@ -2963,6 +2963,18 @@ class RemoteFunction:
                 base_image, temp_files, shim_module, source_root
             )
 
+        # A factory wrapper has no definition in the caller's file. Ship its
+        # standalone body alongside the caller so the catalog can resolve it.
+        entrypoint = getattr(self._func, "__chalk_source_entrypoint__", None)
+        if entrypoint is not None:
+            module = _available_module_name("_chalk_scorer", taken)
+            path = f"{source_root}/{module}.py"
+            source = Path(inspect.getfile(entrypoint))
+            self._source_location = function_source_location(
+                source.read_text(), path, entrypoint.__qualname__
+            )
+            deploy_image = deploy_image.add_local_file(str(source), path)
+
         self._handler_module = _available_module_name("handler", taken)
         deploy_image = self._add_handler_shim(
             deploy_image, shim_module, temp_files, self._handler_module, source_root

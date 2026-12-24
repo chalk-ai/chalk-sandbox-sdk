@@ -95,3 +95,48 @@ def test_rejects_inputs_that_are_not_a_pair() -> None:
         scorers.exact_match(inputs=("output",))
     with pytest.raises(ValueError, match="candidate column"):
         scorers.exact_match(inputs=("output", "expected", "extra"))
+
+
+def test_default_exact_match_source_on_app_volume(monkeypatch):
+    from pathlib import Path
+
+    from chalkcompute._function import _cleanup_temp_files
+    from chalkcompute._function_deployment import _source_trees
+
+    monkeypatch.setenv("CHALK_FUNCTION_STRIP_SOURCE", "0")
+    scorer = scorers.exact_match()
+    try:
+        image = scorer._build_deploy_image()
+        location = scorer._source_location
+        assert location is not None
+        assert location.column_number == 1
+        mounts, trees = _source_trees(image)
+        mount = next(m for m in mounts if m.mount_path == "/app")
+        manifest = trees[mount.tree_digest].source_manifest()
+        assert location.path in {f"/app/{f['path']}" for f in manifest["files"]}
+        file = next(f for f in image.lazy_local_files if f.dest == location.path)
+        source = Path(file.src).read_text()
+        assert source.splitlines()[location.line_number - 1].startswith(
+            "def exact_match("
+        )
+        namespace = {}
+        exec(compile(source, location.path, "exec"), namespace)
+        for pair in [(" a ", "a"), ("A", "a"), (None, "")]:
+            assert namespace["exact_match"](*pair) == _score(scorer, *pair)
+    finally:
+        _cleanup_temp_files(scorer._temp_files)
+
+
+@pytest.mark.parametrize(
+    "options", [{"strip": False}, {"inputs": ("a", "b")}, {"min_replicas": 1}]
+)
+def test_custom_exact_match_keeps_factory_source(monkeypatch, options):
+    from chalkcompute._function import _cleanup_temp_files
+
+    monkeypatch.setenv("CHALK_FUNCTION_STRIP_SOURCE", "0")
+    scorer = scorers.exact_match(**options)
+    try:
+        scorer._build_deploy_image()
+        assert scorer._source_location is None
+    finally:
+        _cleanup_temp_files(scorer._temp_files)

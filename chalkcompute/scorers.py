@@ -20,6 +20,8 @@ from typing import Any
 
 from chalkcompute import _dataclass_model, _tracing
 from chalkcompute._evaluation import EvaluationScorerResult, SqlExpression
+from chalkcompute._exact_match import _compare, _normalized, _text
+from chalkcompute._exact_match import exact_match as _default_exact_match
 from chalkcompute._function import FunctionBuildError, RemoteFunction, _NoOpFunction
 from chalkcompute._function import function as _function
 from chalkcompute._image import Image
@@ -996,26 +998,6 @@ def _validate_pair(inputs: Sequence[str], what: str) -> tuple[str, str]:
     return columns[0], columns[1]
 
 
-def _text(value: Any) -> str:
-    """A missing column reads as empty rather than failing the row."""
-    return "" if value is None else str(value)
-
-
-def _normalized(
-    value: Any,
-    *,
-    case_insensitive: bool = False,
-    strip: bool = True,
-    normalize_whitespace: bool = False,
-) -> str:
-    text = _text(value)
-    if normalize_whitespace:
-        text = " ".join(text.split())
-    elif strip:
-        text = text.strip()
-    return text.casefold() if case_insensitive else text
-
-
 def exact_match(
     *,
     name: str = "exact-match",
@@ -1036,17 +1018,30 @@ def exact_match(
     _assert_deployable("cc.scorers.exact_match")
     candidate, reference = _validate_pair(inputs, "exact_match")
 
-    def compare(**columns: Any) -> EvaluationScorerResult:
-        options = {
-            "case_insensitive": case_insensitive,
-            "strip": strip,
-            "normalize_whitespace": normalize_whitespace,
-        }
-        matched = _normalized(columns[candidate], **options) == _normalized(
-            columns[reference], **options
+    if (
+        (candidate, reference) == ("output", "expected")
+        and not case_insensitive
+        and strip
+        and not normalize_whitespace
+        and image is None
+        and not function_kwargs
+    ):
+        return _declare_scorer(
+            name,
+            (candidate, reference),
+            _default_exact_match,
+            image=image,
+            function_kwargs=function_kwargs,
+            stamp={"__chalk_source_entrypoint__": _default_exact_match},
         )
-        return EvaluationScorerResult(
-            score=1.0 if matched else 0.0, metadata={"matched": matched}
+
+    def compare(**columns: Any) -> EvaluationScorerResult:
+        return _compare(
+            columns[candidate],
+            columns[reference],
+            case_insensitive,
+            strip,
+            normalize_whitespace,
         )
 
     return _declare_scorer(

@@ -1,0 +1,1 @@
+- Include the default exact-match scorer implementation and its source location in function deployments.
