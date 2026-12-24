@@ -220,6 +220,7 @@ from chalkcompute._virtual_machine import VirtualMachineError as VirtualMachineE
 from chalkcompute._virtual_machine import (
     VirtualMachineFailedError as VirtualMachineFailedError,
 )
+from chalkcompute._virtual_machine import VirtualMachineInfo as VirtualMachineInfo
 from chalkcompute._virtual_machine import (
     VirtualMachineNotFoundError as VirtualMachineNotFoundError,
 )
@@ -469,6 +470,7 @@ __all__ = [
     "VirtualMachineCustomImage",
     "VirtualMachineError",
     "VirtualMachineFailedError",
+    "VirtualMachineInfo",
     "VirtualMachineNotFoundError",
     "VirtualMachinePort",
     "VirtualMachinePortError",

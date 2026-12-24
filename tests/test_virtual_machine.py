@@ -12,8 +12,10 @@ from connectrpc.request import RequestContext
 from protobuf.wkt import Timestamp
 
 from chalkcompute import (
+    VirtualMachine,
     VirtualMachineClient,
     VirtualMachineCustomImage,
+    VirtualMachineError,
     VirtualMachineFailedError,
     VirtualMachineNotFoundError,
     VirtualMachinePort,
@@ -338,3 +340,113 @@ def test_reads_stages_and_a_status_newer_than_the_sdk(
     assert (stage.key, stage.status) == ("start_vm", "running")
     assert stage.started_at == started_at.to_datetime()
     assert stage.completed_at is None
+
+
+def test_object_lifecycle(server: FakeServer, client: VirtualMachineClient) -> None:
+    status = pb.VirtualMachineStatus
+    server.statuses = [status.RUNNING, status.STOPPED, status.RUNNING]
+    vm = VirtualMachine(**SPEC, gpu_count=0, client=client)
+    assert vm.id is None
+    assert server.requests == []
+
+    assert vm.run() is vm
+    assert vm.id == "vm-1"
+    assert vm.info.status is VirtualMachineStatus.RUNNING
+    assert server.requests[0].spec.has_field("gpu_count")
+    assert server.requests[0].spec.ssh_public_keys == ["ssh-ed25519 AAAA"]
+
+    assert vm.stop().info.status is VirtualMachineStatus.STOPPING
+    assert vm.wait().info.status is VirtualMachineStatus.STOPPED
+    assert vm.start().wait().info.status is VirtualMachineStatus.RUNNING
+    port = VirtualMachinePort(guest_port=80, public_port=8080)
+    assert vm.set_ports([port], ssh_closed=True).info.ports == (port,)
+    assert vm.info.ssh_closed is True
+    vm.delete()
+    assert server.deleted == {"vm-1"}
+
+
+def test_object_run_again_after_an_error_reuses_the_request_id(
+    server: FakeServer, client: VirtualMachineClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def lost(request: pb.LaunchVirtualMachineRequest) -> None:
+        raise ConnectError(Code.INTERNAL, "lost")
+
+    server.statuses = [pb.VirtualMachineStatus.RUNNING]
+    vm = VirtualMachine(**SPEC, gpu_count=0, client=client)
+    with monkeypatch.context() as m:
+        m.setattr(server, "LaunchVirtualMachine", lost)
+        with pytest.raises(Exception, match="lost"):
+            vm.run()
+    assert vm.id is None
+    failed = list(server.requests)
+    vm.run()
+    launch = server.requests[len(failed)]
+    assert {request.request_id for request in failed} == {launch.request_id}
+
+    with pytest.raises(VirtualMachineError, match="already been launched"):
+        vm.run()
+
+
+def test_object_keeps_the_id_of_a_launch_that_does_not_finish(
+    server: FakeServer, client: VirtualMachineClient
+) -> None:
+    status = pb.VirtualMachineStatus
+    server.statuses = [status.PROVISIONING, status.FAILED]
+    vm = VirtualMachine(**SPEC, gpu_count=8, client=client)
+    with pytest.raises(TimeoutError):
+        vm.run(timeout=0)
+    assert vm.id == "vm-1"
+    with pytest.raises(VirtualMachineFailedError):
+        vm.wait()
+    assert vm.info.status is VirtualMachineStatus.FAILED
+    vm.delete()
+
+    server.statuses = [status.DELETING]
+    with pytest.raises(VirtualMachineError, match="is deleting, not running"):
+        VirtualMachine(**SPEC, gpu_count=8, client=client).run()
+
+
+def test_object_requires_a_launch(client: VirtualMachineClient) -> None:
+    vm = VirtualMachine(**SPEC, gpu_count=0, user_data="secret", client=client)
+    assert repr(vm) == "VirtualMachine(id=None, status='not launched')"
+    calls: list[Callable[[], object]] = [
+        lambda: vm.info,
+        vm.wait,
+        vm.refresh,
+        vm.stop,
+        vm.start,
+        vm.delete,
+        lambda: vm.set_ports([]),
+    ]
+    for call in calls:
+        with pytest.raises(VirtualMachineError, match="call .run\\(\\) first"):
+            call()
+
+
+def test_object_from_id_and_list_all(
+    server: FakeServer, client: VirtualMachineClient
+) -> None:
+    server.statuses = [
+        pb.VirtualMachineStatus.STARTING,
+        pb.VirtualMachineStatus.RUNNING,
+    ]
+    vm = VirtualMachine.from_id("vm-9", client=client)
+    assert (vm.id, vm.info.status) == ("vm-9", VirtualMachineStatus.STARTING)
+    assert vm.refresh().status is VirtualMachineStatus.RUNNING
+    with pytest.raises(VirtualMachineError, match="already been launched"):
+        vm.run()
+    assert len(VirtualMachine.list_all(client=client)) == 4
+
+    server.statuses = []
+    with pytest.raises(VirtualMachineNotFoundError):
+        VirtualMachine.from_id("vm-9", client=client)
+
+
+def test_object_rejects_a_bare_key() -> None:
+    with pytest.raises(TypeError, match="ssh_public_keys"):
+        VirtualMachine(**{**SPEC, "ssh_public_keys": "ssh-ed25519 AAAA"}, gpu_count=0)
+
+
+def test_object_documents_the_private_preview() -> None:
+    assert "Private preview" in (VirtualMachine.__doc__ or "")
+    assert "Private preview" in (VirtualMachine.__init__.__doc__ or "")

@@ -1,4 +1,4 @@
-"""Client for Direct VMs (chalk.directvm.v1.DirectVmService).
+"""Direct VMs (chalk.directvm.v1.DirectVmService).
 
 A Direct VM is a whole virtual machine on a dedicated host, reached over SSH. It is
 separate from Chalk containers and sandboxes.
@@ -7,10 +7,9 @@ Private preview: this API must be enabled for your environment, and it can chang
 be removed in any release.
 
 Usage:
-    from chalkcompute import VirtualMachineClient, VirtualMachinePort
+    from chalkcompute import VirtualMachine, VirtualMachinePort
 
-    client = VirtualMachineClient()
-    vm = client.launch(
+    vm = VirtualMachine(
         node_id=node_id,
         hostname="trainer",
         image=image,
@@ -19,19 +18,20 @@ Usage:
         vcpus=64,
         memory_gib=512,
         disk_gib=1024,
-    )
-    vm = client.wait(vm.id)
-    print(f"ssh -p {vm.port} {vm.username}@{vm.ip}")
+    ).run()
+    print(f"ssh -p {vm.info.port} {vm.info.username}@{vm.info.ip}")
 
-    client.set_ports(vm.id, [VirtualMachinePort(guest_port=8080)])
-    client.stop(vm.id)
-    client.wait(vm.id)
-    client.start(vm.id)
-    client.delete(vm.id)
+    vm.set_ports([VirtualMachinePort(guest_port=8080)])
+    vm.stop().wait()
+    vm.start().wait()
+    vm.delete()
+
+:class:`VirtualMachineClient` has the same operations by virtual machine ID.
 """
 
 from __future__ import annotations
 
+import functools
 import time
 import uuid
 from collections.abc import Callable, Sequence
@@ -52,7 +52,7 @@ _RespT = TypeVar("_RespT")
 
 # Defined before VirtualMachineClient, whose ``.list()`` method would otherwise shadow
 # the builtin in its annotations.
-_VirtualMachines = list["VirtualMachine"]
+_VirtualMachineInfos = list["VirtualMachineInfo"]
 
 
 class VirtualMachineStatus(str, Enum):
@@ -128,7 +128,7 @@ class VirtualMachineStage:
 
 
 @dataclass(frozen=True)
-class VirtualMachine:
+class VirtualMachineInfo:
     """A virtual machine as the server last reported it.
 
     ``user_data`` is never returned, because it can hold secrets.
@@ -181,7 +181,7 @@ class VirtualMachineNotFoundError(VirtualMachineError):
 class VirtualMachineFailedError(VirtualMachineError):
     """Raised when a virtual machine that is being waited for fails."""
 
-    def __init__(self, virtual_machine: VirtualMachine) -> None:
+    def __init__(self, virtual_machine: VirtualMachineInfo) -> None:
         super().__init__(
             f"Virtual machine {virtual_machine.id} failed: {virtual_machine.message}"
         )
@@ -212,7 +212,7 @@ class VirtualMachineClient:
         disk_gib: int,
         user_data: str = "",
         request_id: str | None = None,
-    ) -> VirtualMachine:
+    ) -> VirtualMachineInfo:
         """Request a virtual machine and return while it is still provisioning.
 
         Use :meth:`wait` to wait until it is running.
@@ -267,14 +267,14 @@ class VirtualMachineClient:
         return _from_proto(response.virtual_machine)
 
     @_instrumented("chalkcompute.virtual_machine.get")
-    def get(self, virtual_machine_id: str) -> VirtualMachine:
+    def get(self, virtual_machine_id: str) -> VirtualMachineInfo:
         """Fetch a virtual machine by ID."""
         return self._get(virtual_machine_id)
 
     @_instrumented("chalkcompute.virtual_machine.list")
-    def list(self) -> _VirtualMachines:
+    def list(self) -> _VirtualMachineInfos:
         """List all of the environment's virtual machines, ordered by ID."""
-        vms: _VirtualMachines = []
+        vms: _VirtualMachineInfos = []
         page_token: str | None = None
         while True:
             response = self._call(
@@ -293,7 +293,7 @@ class VirtualMachineClient:
         ports: Sequence[VirtualMachinePort],
         *,
         ssh_closed: bool = False,
-    ) -> VirtualMachine:
+    ) -> VirtualMachineInfo:
         """Set which of a virtual machine's ports are public.
 
         Each call replaces both ``ports`` and ``ssh_closed``, so a call that omits
@@ -329,7 +329,7 @@ class VirtualMachineClient:
         return _from_proto(response.virtual_machine)
 
     @_instrumented("chalkcompute.virtual_machine.stop")
-    def stop(self, virtual_machine_id: str) -> VirtualMachine:
+    def stop(self, virtual_machine_id: str) -> VirtualMachineInfo:
         """Start shutting a virtual machine down, and keep its disk, addresses and ports.
 
         A guest that is still running after 90 seconds loses power. Use :meth:`wait` to
@@ -344,7 +344,7 @@ class VirtualMachineClient:
         return _from_proto(response.virtual_machine)
 
     @_instrumented("chalkcompute.virtual_machine.start")
-    def start(self, virtual_machine_id: str) -> VirtualMachine:
+    def start(self, virtual_machine_id: str) -> VirtualMachineInfo:
         """Boot a stopped virtual machine from its disk.
 
         Use :meth:`wait` to wait until it is ``RUNNING``, which is before it answers SSH.
@@ -378,7 +378,7 @@ class VirtualMachineClient:
         *,
         timeout: float = 1200.0,
         poll_interval: float = 5.0,
-    ) -> VirtualMachine:
+    ) -> VirtualMachineInfo:
         """Wait until a launch, stop or start has finished, and return the virtual machine.
 
         A virtual machine with GPUs normally takes several minutes to launch, and longer
@@ -418,7 +418,7 @@ class VirtualMachineClient:
     def _stub(self) -> pb_connect.DirectVmServiceClientSync:
         return self._connect.stub(pb_connect.DirectVmServiceClientSync)
 
-    def _get(self, virtual_machine_id: str) -> VirtualMachine:
+    def _get(self, virtual_machine_id: str) -> VirtualMachineInfo:
         response = self._call(
             self._stub.get_virtual_machine,
             pb.GetVirtualMachineRequest(id=virtual_machine_id),
@@ -447,11 +447,269 @@ class VirtualMachineClient:
             raise
 
 
-def _from_proto(vm: pb.VirtualMachine | None) -> VirtualMachine:
+class VirtualMachine:
+    """A whole virtual machine on a dedicated host, reached over SSH.
+
+    .. warning::
+        **Private preview.** Chalk must enable virtual machines for your environment,
+        and this API can change or be removed in any release, without a deprecation
+        period.
+
+    Constructing one does not create anything. Call :meth:`run` to launch it. It then
+    holds its share of the host, including its GPUs, until you call :meth:`delete`:
+    stopping it, or losing this object, does not release them.
+
+    Examples
+    --------
+    >>> from chalkcompute import VirtualMachine
+    >>> vm = VirtualMachine(
+    ...     node_id="my-node",
+    ...     hostname="trainer",
+    ...     image="ubuntu-24.04",
+    ...     ssh_public_keys=["ssh-ed25519 AAAA... me@example.com"],
+    ...     gpu_count=8,
+    ...     vcpus=64,
+    ...     memory_gib=512,
+    ...     disk_gib=1024,
+    ... ).run()
+    >>> print(f"ssh -p {vm.info.port} {vm.info.username}@{vm.info.ip}")
+    >>> vm.delete()
+    """
+
+    def __init__(
+        self,
+        *,
+        node_id: str,
+        hostname: str,
+        image: str | VirtualMachineCustomImage,
+        ssh_public_keys: Sequence[str],
+        gpu_count: int,
+        vcpus: int,
+        memory_gib: int,
+        disk_gib: int,
+        user_data: str = "",
+        request_id: str | None = None,
+        client: VirtualMachineClient | None = None,
+    ) -> None:
+        """Configure a virtual machine to be launched by :meth:`run`.
+
+        Private preview: this API must be enabled for your environment, and it can
+        change or be removed in any release.
+
+        Parameters
+        ----------
+        node_id
+            The host to run on. Chalk gives you the IDs that your environment can use.
+        hostname
+            One lowercase DNS label.
+        image
+            The name of a boot disk on the host, or a disk to download. Downloads must
+            be enabled for your environment.
+        ssh_public_keys
+            OpenSSH public keys that may log in. At least one.
+        gpu_count
+            0, or every GPU on the host.
+        vcpus
+            Number of vCPUs.
+        memory_gib
+            Memory in GiB.
+        disk_gib
+            Disk size in GiB. At least the size of the image.
+        user_data
+            Optional cloud-init user-data, passed through unchanged. Do not put
+            long-lived secrets in it.
+        request_id
+            Makes the launch idempotent across processes: launching again with the same
+            ``request_id`` and spec returns the first virtual machine. If omitted, one
+            is generated for this object, so calling :meth:`run` again after a lost
+            connection does not launch a second one.
+        client
+            Client to use. Defaults to one for the active Chalk environment.
+        """
+        if isinstance(ssh_public_keys, str):
+            raise TypeError("ssh_public_keys must be a sequence of keys, not a string")
+        self._client = client or VirtualMachineClient()
+        self._id: str | None = None
+        self._info: VirtualMachineInfo | None = None
+        self._launch: Callable[[], VirtualMachineInfo] | None = functools.partial(
+            self._client.launch,
+            node_id=node_id,
+            hostname=hostname,
+            image=image,
+            ssh_public_keys=tuple(ssh_public_keys),
+            gpu_count=gpu_count,
+            vcpus=vcpus,
+            memory_gib=memory_gib,
+            disk_gib=disk_gib,
+            user_data=user_data,
+            request_id=request_id or str(uuid.uuid4()),
+        )
+
+    @classmethod
+    def from_id(
+        cls, virtual_machine_id: str, *, client: VirtualMachineClient | None = None
+    ) -> VirtualMachine:
+        """Attach to an existing virtual machine by ID.
+
+        Raises
+        ------
+        VirtualMachineNotFoundError
+            If it does not exist or its deletion has finished.
+        """
+        vm = cls.__new__(cls)
+        vm._client = client or VirtualMachineClient()
+        vm._launch = None
+        vm._info = vm._client.get(virtual_machine_id)
+        vm._id = vm._info.id
+        return vm
+
+    @classmethod
+    def list_all(
+        cls, *, client: VirtualMachineClient | None = None
+    ) -> list[VirtualMachineInfo]:
+        """List all of the environment's virtual machines, ordered by ID."""
+        return (client or VirtualMachineClient()).list()
+
+    @property
+    def id(self) -> str | None:
+        """ID that the server assigned. ``None`` until :meth:`run` has launched it."""
+        return self._id
+
+    @property
+    def info(self) -> VirtualMachineInfo:
+        """The virtual machine as of this object's last call.
+
+        Call :meth:`refresh` to fetch the latest state.
+
+        Raises
+        ------
+        VirtualMachineError
+            If it has not been launched.
+        """
+        self._require_id()
+        assert self._info is not None
+        return self._info
+
+    @_instrumented("chalkcompute.virtual_machine.run")
+    def run(
+        self, *, timeout: float = 1200.0, poll_interval: float = 5.0
+    ) -> VirtualMachine:
+        """Launch the virtual machine and wait until it is running.
+
+        If this raises after the launch was accepted, :attr:`id` is set and the virtual
+        machine still exists. Call :meth:`wait` to keep waiting, or :meth:`delete` to
+        release its share of the host.
+
+        Parameters
+        ----------
+        timeout
+            Maximum seconds to wait. With GPUs, a launch normally takes several minutes.
+        poll_interval
+            Seconds between status polls.
+
+        Returns
+        -------
+        VirtualMachine
+            ``self``, to allow chaining.
+
+        Raises
+        ------
+        VirtualMachineFailedError
+            If the launch fails.
+        TimeoutError
+            If it is still provisioning after ``timeout``.
+        """
+        if self._launch is None or self._id is not None:
+            raise VirtualMachineError(
+                f"Virtual machine {self._id} has already been launched"
+            )
+        self._info = self._launch()
+        self._id = self._info.id
+        self.wait(timeout=timeout, poll_interval=poll_interval)
+        if self.info.status is not VirtualMachineStatus.RUNNING:
+            raise VirtualMachineError(
+                f"Virtual machine {self._id} is {self.info.status.value}, not running: "
+                f"{self.info.message}"
+            )
+        return self
+
+    def wait(
+        self, *, timeout: float = 1200.0, poll_interval: float = 5.0
+    ) -> VirtualMachine:
+        """Wait until a launch, stop or start has finished.
+
+        This returns whether or not a stop or start succeeded, so check
+        ``info.status``. See :meth:`VirtualMachineClient.wait`.
+        """
+        try:
+            self._info = self._client.wait(
+                self._require_id(), timeout=timeout, poll_interval=poll_interval
+            )
+        except VirtualMachineFailedError as e:
+            self._info = e.virtual_machine
+            raise
+        return self
+
+    def refresh(self) -> VirtualMachineInfo:
+        """Fetch the latest state from the server."""
+        self._info = self._client.get(self._require_id())
+        return self._info
+
+    def set_ports(
+        self, ports: Sequence[VirtualMachinePort], *, ssh_closed: bool = False
+    ) -> VirtualMachine:
+        """Set which of the virtual machine's ports are public.
+
+        Each call replaces both ``ports`` and ``ssh_closed``. See
+        :meth:`VirtualMachineClient.set_ports`.
+        """
+        self._info = self._client.set_ports(
+            self._require_id(), ports, ssh_closed=ssh_closed
+        )
+        return self
+
+    def stop(self) -> VirtualMachine:
+        """Start shutting down, and keep the disk, addresses, ports and GPUs.
+
+        Use ``vm.stop().wait()`` to wait until it is ``STOPPED``. See
+        :meth:`VirtualMachineClient.stop`.
+        """
+        self._info = self._client.stop(self._require_id())
+        return self
+
+    def start(self) -> VirtualMachine:
+        """Boot from the disk after a stop.
+
+        Use ``vm.start().wait()`` to wait until it is ``RUNNING``, which is before it
+        answers SSH. See :meth:`VirtualMachineClient.start`.
+        """
+        self._info = self._client.start(self._require_id())
+        return self
+
+    def delete(self) -> None:
+        """Start destroying the virtual machine and its disk, which cannot be undone.
+
+        See :meth:`VirtualMachineClient.delete`.
+        """
+        self._client.delete(self._require_id())
+
+    def _require_id(self) -> str:
+        if self._id is None:
+            raise VirtualMachineError(
+                "The virtual machine has not been launched; call .run() first"
+            )
+        return self._id
+
+    def __repr__(self) -> str:
+        status = self._info.status.value if self._info else "not launched"
+        return f"VirtualMachine(id={self._id!r}, status={status!r})"
+
+
+def _from_proto(vm: pb.VirtualMachine | None) -> VirtualMachineInfo:
     if vm is None:
         raise VirtualMachineError("The server returned no virtual machine")
     spec = vm.spec or pb.VirtualMachineSpec()
-    return VirtualMachine(
+    return VirtualMachineInfo(
         id=vm.id,
         status=VirtualMachineStatus(_enum_value(vm.status)),
         message=vm.message,
