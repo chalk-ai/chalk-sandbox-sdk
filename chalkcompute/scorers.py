@@ -26,6 +26,7 @@ from chalkcompute._image import Image
 from chalkcompute._local_dev import should_strip_source
 from chalkcompute._naming import sanitize_dns_label
 from chalkcompute._secret import Secret
+from chalkcompute._scorer_source import scorer_compilation_source
 from chalkcompute._trace import Trace
 
 _DEFAULT_API_KEY_ENV = "OPENAI_API_KEY"
@@ -178,6 +179,7 @@ def _declare_scorer(
     extra_globals: Mapping[str, Any] | None = None,
     prefix: str = "_chalk_scorer_",
     frame_depth: int = 2,
+    include_compilation_source: bool = False,
 ) -> RemoteFunction | _NoOpFunction:
     """Deploy ``body`` as a scorer taking one ``str`` column per ``inputs``.
 
@@ -213,6 +215,8 @@ def _declare_scorer(
     exec(compile(source, frame.f_code.co_filename, "exec"), namespace)
     scorer = namespace[py_name]
     scorer.__chalk_eval_function__ = True
+    if include_compilation_source:
+        scorer.__chalk_compilation_source__ = scorer_compilation_source(source, body)
     for attribute, value in (stamp or {}).items():
         setattr(scorer, attribute, value)
 
@@ -1055,6 +1059,7 @@ def exact_match(
         compare,
         image=image,
         function_kwargs=function_kwargs,
+        include_compilation_source=True,
     )
 
 
