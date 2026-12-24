@@ -1113,6 +1113,61 @@ def _should_retry_stale_remote_call(
     return retry_stale
 
 
+def poll_through_outages(
+    poll: Callable[[], Any],
+    *,
+    deadline: float | None,
+    raise_if_cancelled: Callable[[], None],
+    timeout_error: Callable[[], TimeoutError],
+    call: str,
+) -> Any:
+    """Poll once, re-polling the same cursor while the connection is down.
+
+    chalkpy's model call handle also uses this, so keep its signature stable.
+
+    Polling only reads results after the cursor, so a retry cannot
+    execute the call again. Retries stop at ``deadline``, or after
+    ``_POLL_UNAVAILABLE_TIMEOUT`` of unavailability without one. Each
+    retry is a single attempt after a fully jittered backoff, so handles
+    collected together do not retry in lockstep.
+    """
+    unavailable_since: float | None = None
+    delay = RPC_RETRY_INITIAL_BACKOFF_SECONDS
+    while True:
+        raise_if_cancelled()
+        try:
+            # This loop owns retries; an extra immediate attempt per
+            # iteration would only add traffic during an outage.
+            return poll()
+        except TimeoutError as exc:
+            if deadline is not None and time.monotonic() >= deadline:
+                raise timeout_error() from exc
+            raise
+        except Exception as exc:
+            if not _is_stale_remote_call_error(exc):
+                raise
+            now = time.monotonic()
+            if unavailable_since is None:
+                unavailable_since = now
+            wait = random.uniform(0.0, delay)
+            if deadline is not None:
+                if now >= deadline:
+                    raise timeout_error() from exc
+                wait = min(wait, deadline - now)
+            elif now - unavailable_since >= _POLL_UNAVAILABLE_TIMEOUT:
+                raise
+            logger.debug(
+                "Polling call %s failed; re-polling in %.1fs: %s", call, wait, exc
+            )
+            time.sleep(wait)
+            if deadline is not None and time.monotonic() >= deadline:
+                raise_if_cancelled()
+                raise timeout_error() from exc
+            delay = min(
+                delay * RPC_RETRY_BACKOFF_MULTIPLIER, _POLL_UNAVAILABLE_MAX_BACKOFF
+            )
+
+
 class FunctionCallHandle:
     """Handle returned by :meth:`RemoteFunction.defer`.
 
@@ -1192,50 +1247,13 @@ class FunctionCallHandle:
         return result
 
     def _poll_for_result(self, deadline: float | None) -> Any:
-        """Poll once, re-polling the same cursor while the connection is down.
-
-        Polling only reads results after the cursor, so a retry cannot
-        execute the call again. Retries stop at ``deadline``, or after
-        ``_POLL_UNAVAILABLE_TIMEOUT`` of unavailability without one. Each
-        retry is a single attempt after a fully jittered backoff, so handles
-        collected together do not retry in lockstep.
-        """
-        unavailable_since: float | None = None
-        delay = RPC_RETRY_INITIAL_BACKOFF_SECONDS
-        while True:
-            self._raise_if_cancelled()
-            try:
-                # This loop owns retries; an extra immediate attempt per
-                # iteration would only add traffic during an outage.
-                return self._poll_once(deadline, retry_stale=False)
-            except TimeoutError as exc:
-                if deadline is not None and time.monotonic() >= deadline:
-                    raise self._timeout_error(self._last_status) from exc
-                raise
-            except Exception as exc:
-                if not _is_stale_remote_call_error(exc):
-                    raise
-                now = time.monotonic()
-                if unavailable_since is None:
-                    unavailable_since = now
-                wait = random.uniform(0.0, delay)
-                if deadline is not None:
-                    if now >= deadline:
-                        raise self._timeout_error(self._last_status) from exc
-                    wait = min(wait, deadline - now)
-                elif now - unavailable_since >= _POLL_UNAVAILABLE_TIMEOUT:
-                    raise
-                logger.debug(
-                    "Polling call %s for %r failed; re-polling in %.1fs: %s",
-                    self._call_id,
-                    self._func_name,
-                    wait,
-                    exc,
-                )
-                time.sleep(wait)
-                delay = min(
-                    delay * RPC_RETRY_BACKOFF_MULTIPLIER, _POLL_UNAVAILABLE_MAX_BACKOFF
-                )
+        return poll_through_outages(
+            lambda: self._poll_once(deadline, retry_stale=False),
+            deadline=deadline,
+            raise_if_cancelled=self._raise_if_cancelled,
+            timeout_error=lambda: self._timeout_error(self._last_status),
+            call=f"{self._call_id} for {self._func_name!r}",
+        )
 
     def _timeout_error(self, last_status: str) -> TimeoutError:
         return TimeoutError(

@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 import threading
 import time
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 import pyarrow as pa
 import pytest
@@ -1943,3 +1944,52 @@ def test_enqueue_transport_error_never_submits_a_second_call():
         _remote_function().with_options(retries=2).defer(41)
     assert len(FakeRemoteCallClient.instances) == 1
     assert len(FakeRemoteCallClient.instances[0].enqueue_options) == 1
+
+
+def test_poll_through_outages_signature_is_stable_for_chalkpy(monkeypatch) -> None:
+    # chalkpy calls this directly, so a rename or new required argument breaks
+    # already released model SDKs.
+    monkeypatch.setattr(function_mod.time, "sleep", lambda _: None)
+    attempts = []
+
+    def poll():
+        attempts.append(None)
+        if len(attempts) == 1:
+            raise RemoteCallUnavailableError("connection dropped")
+        return "result"
+
+    result = function_mod.poll_through_outages(
+        poll,
+        deadline=None,
+        raise_if_cancelled=lambda: None,
+        timeout_error=lambda: TimeoutError("timed out"),
+        call="call-1",
+    )
+    assert result == "result"
+    assert len(attempts) == 2
+
+
+def test_poll_through_outages_does_not_retry_after_its_deadline(monkeypatch) -> None:
+    now = [0.0]
+    clock = SimpleNamespace(
+        monotonic=lambda: now[0],
+        sleep=lambda wait: now.__setitem__(0, now[0] + wait),
+    )
+    monkeypatch.setattr(function_mod, "time", clock)
+    monkeypatch.setattr(function_mod.random, "uniform", lambda _low, high: high)
+    attempts = []
+
+    def poll():
+        attempts.append(now[0])
+        raise RemoteCallUnavailableError("connection dropped")
+
+    with pytest.raises(TimeoutError, match="timed out"):
+        function_mod.poll_through_outages(
+            poll,
+            deadline=1.0,
+            raise_if_cancelled=lambda: None,
+            timeout_error=lambda: TimeoutError("timed out"),
+            call="call-1",
+        )
+    assert now[0] == 1.0
+    assert attempts and all(started < 1.0 for started in attempts)
