@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import itertools
 
 import pytest
 
@@ -117,12 +118,12 @@ def test_default_exact_match_source_on_app_volume(monkeypatch):
         file = next(f for f in image.lazy_local_files if f.dest == location.path)
         source = Path(file.src).read_text()
         assert source.splitlines()[location.line_number - 1].startswith(
-            "def exact_match("
+            f"def {scorer._func.__name__}("
         )
         namespace = {}
         exec(compile(source, location.path, "exec"), namespace)
         for pair in [(" a ", "a"), ("A", "a"), (None, "")]:
-            assert namespace["exact_match"](*pair) == _score(scorer, *pair)
+            assert namespace[scorer._func.__name__](*pair) == _score(scorer, *pair)
     finally:
         _cleanup_temp_files(scorer._temp_files)
 
@@ -130,13 +131,82 @@ def test_default_exact_match_source_on_app_volume(monkeypatch):
 @pytest.mark.parametrize(
     "options", [{"strip": False}, {"inputs": ("a", "b")}, {"min_replicas": 1}]
 )
-def test_custom_exact_match_keeps_factory_source(monkeypatch, options):
+def test_custom_exact_match_has_compilation_source(monkeypatch, options):
     from chalkcompute._function import _cleanup_temp_files
 
     monkeypatch.setenv("CHALK_FUNCTION_STRIP_SOURCE", "0")
     scorer = scorers.exact_match(**options)
     try:
         scorer._build_deploy_image()
-        assert scorer._source_location is None
+        assert scorer._source_location is not None
     finally:
         _cleanup_temp_files(scorer._temp_files)
+
+
+@pytest.mark.parametrize(
+    ("case_insensitive", "strip", "normalize_whitespace"),
+    itertools.product((False, True), repeat=3),
+)
+@pytest.mark.parametrize("inputs", [("output", "expected"), ("answer", "gold")])
+def test_generated_source_matches_factory_options(
+    case_insensitive, strip, normalize_whitespace, inputs
+):
+    scorer = scorers.exact_match(
+        inputs=inputs,
+        case_insensitive=case_insensitive,
+        strip=strip,
+        normalize_whitespace=normalize_whitespace,
+    )
+    source = scorer._func.__chalk_compilation_source__
+    namespace = {}
+    exec(compile(source, "<scorer>", "exec"), namespace)
+    for pair in [
+        (" Paris ", "Paris"),
+        ("Straße", "STRASSE"),
+        ("a  b\n c", "a b c"),
+        (None, ""),
+        ("Paris", "Lyon"),
+    ]:
+        columns = dict(zip(inputs, pair))
+        assert namespace[scorer._func.__name__](**columns) == scorer._func(**columns)
+
+
+def test_generated_source_keeps_each_factory_configuration_separate():
+    scorers_to_compare = [
+        scorers.exact_match(case_insensitive=False),
+        scorers.exact_match(case_insensitive=True),
+    ]
+    for scorer in scorers_to_compare:
+        namespace = {}
+        exec(scorer._func.__chalk_compilation_source__, namespace)
+        assert namespace[scorer._func.__name__]("A", "a") == _score(scorer, "A", "a")
+
+
+def test_generated_source_avoids_image_module_collision_and_is_cleaned_up(
+    monkeypatch, tmp_path
+):
+    from pathlib import Path
+
+    from chalkcompute import Image
+    from chalkcompute._function import _cleanup_temp_files
+
+    monkeypatch.setenv("CHALK_FUNCTION_STRIP_SOURCE", "0")
+    existing = tmp_path / "_chalk_scorer.py"
+    existing.write_text("EXISTING_MODULE = True\n")
+    scorer = scorers.exact_match(
+        image=Image.debian_slim().add_local_file(str(existing), "/app/_chalk_scorer.py")
+    )
+    try:
+        image = scorer._build_deploy_image()
+        assert scorer._source_location is not None
+        assert scorer._source_location.path == "/app/_chalk_scorer_2.py"
+        generated = next(
+            f for f in image.lazy_local_files if f.dest == scorer._source_location.path
+        )
+        generated_path = Path(generated.src)
+        assert generated.src in scorer._temp_files
+        assert generated_path.exists()
+    finally:
+        _cleanup_temp_files(scorer._temp_files)
+    assert not generated_path.exists()
+    assert existing.exists()

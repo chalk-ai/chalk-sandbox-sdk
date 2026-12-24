@@ -1,1 +1,1 @@
-- Include the default exact-match scorer implementation and its source location in function deployments.
+- Generate exact-match compilation source from the factory closure and its helpers, capturing its options and source location in function deployments.
