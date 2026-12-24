@@ -289,6 +289,7 @@ _LAZY_MAP: dict[str, tuple[str, str]] = {
         "chalkcompute._virtual_machine",
         "VirtualMachineFailedError",
     ),
+    "VirtualMachineInfo": ("chalkcompute._virtual_machine", "VirtualMachineInfo"),
     "VirtualMachineNotFoundError": (
         "chalkcompute._virtual_machine",
         "VirtualMachineNotFoundError",

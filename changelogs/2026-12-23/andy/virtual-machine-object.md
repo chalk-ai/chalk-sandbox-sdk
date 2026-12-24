@@ -1,0 +1,1 @@
+- add a `VirtualMachine(...)` object (private preview) to configure, `run()`, stop, start, and delete a Direct VM; the record that `VirtualMachineClient` returns is now `VirtualMachineInfo`
