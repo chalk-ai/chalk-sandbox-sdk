@@ -1160,6 +1160,9 @@ def poll_through_outages(
                 "Polling call %s failed; re-polling in %.1fs: %s", call, wait, exc
             )
             time.sleep(wait)
+            if deadline is not None and time.monotonic() >= deadline:
+                raise_if_cancelled()
+                raise timeout_error() from exc
             delay = min(
                 delay * RPC_RETRY_BACKOFF_MULTIPLIER, _POLL_UNAVAILABLE_MAX_BACKOFF
             )

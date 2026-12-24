@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 import threading
 import time
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 import pyarrow as pa
 import pytest
@@ -2026,3 +2027,29 @@ def test_overlapping_gets_each_return_the_whole_result(monkeypatch) -> None:
     with ThreadPoolExecutor(2) as pool:
         reads = [pool.submit(handle.get) for _ in range(2)]
         assert [read.result() for read in reads] == [[0, 1, 2], [0, 1, 2]]
+
+
+def test_poll_through_outages_does_not_retry_after_its_deadline(monkeypatch) -> None:
+    now = [0.0]
+    clock = SimpleNamespace(
+        monotonic=lambda: now[0],
+        sleep=lambda wait: now.__setitem__(0, now[0] + wait),
+    )
+    monkeypatch.setattr(function_mod, "time", clock)
+    monkeypatch.setattr(function_mod.random, "uniform", lambda _low, high: high)
+    attempts = []
+
+    def poll():
+        attempts.append(now[0])
+        raise RemoteCallUnavailableError("connection dropped")
+
+    with pytest.raises(TimeoutError, match="timed out"):
+        function_mod.poll_through_outages(
+            poll,
+            deadline=1.0,
+            raise_if_cancelled=lambda: None,
+            timeout_error=lambda: TimeoutError("timed out"),
+            call="call-1",
+        )
+    assert now[0] == 1.0
+    assert attempts and all(started < 1.0 for started in attempts)
