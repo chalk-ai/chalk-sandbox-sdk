@@ -1,0 +1,2 @@
+- Add `Experiment.rerun_failed_rows()`, which runs a finished experiment's evaluation again on only the rows one of its runs errored on or scored under a threshold
+- Add `Experiment.row_reruns`, the experiment's reruns of failed rows
