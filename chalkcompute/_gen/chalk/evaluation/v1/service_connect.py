@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 from connectrpc.client import ConnectClientSync
 from connectrpc.method import IdempotencyLevel, MethodInfo
 
-from .service_pb import ArchiveEvaluationRequest, ArchiveEvaluationResponse, ArchiveEvaluationRunRequest, ArchiveEvaluationRunResponse, ArchiveEvaluationSuiteRequest, ArchiveEvaluationSuiteResponse, CreateEvaluationRequest, CreateEvaluationResponse, CreateEvaluationRunRequest, CreateEvaluationRunResponse, CreateEvaluationSuiteRequest, CreateEvaluationSuiteResponse, CreateOnlineEvaluatorRequest, CreateOnlineEvaluatorResponse, DeleteOnlineEvaluatorRequest, DeleteOnlineEvaluatorResponse, GetEvaluationRequest, GetEvaluationResponse, GetEvaluationRunRequest, GetEvaluationRunResponse, GetOnlineEvaluatorRequest, GetOnlineEvaluatorResponse, ListEvaluationRunsRequest, ListEvaluationRunsResponse, ListEvaluationSuitesRequest, ListEvaluationSuitesResponse, ListEvaluationsRequest, ListEvaluationsResponse, ListOnlineEvaluatorsRequest, ListOnlineEvaluatorsResponse, MoveEvaluationRunRequest, MoveEvaluationRunResponse, RescoreEvaluationRunRequest, RescoreEvaluationRunResponse, SetEvaluationRunBaselineRequest, SetEvaluationRunBaselineResponse, UnarchiveEvaluationRequest, UnarchiveEvaluationResponse, UpdateEvaluationSuiteRequest, UpdateEvaluationSuiteResponse, UpdateOnlineEvaluatorRequest, UpdateOnlineEvaluatorResponse
+from .service_pb import ArchiveEvaluationRequest, ArchiveEvaluationResponse, ArchiveEvaluationRunRequest, ArchiveEvaluationRunResponse, ArchiveEvaluationSuiteRequest, ArchiveEvaluationSuiteResponse, CreateEvaluationRequest, CreateEvaluationResponse, CreateEvaluationRunRequest, CreateEvaluationRunResponse, CreateEvaluationSuiteRequest, CreateEvaluationSuiteResponse, CreateOnlineEvaluatorRequest, CreateOnlineEvaluatorResponse, DeleteOnlineEvaluatorRequest, DeleteOnlineEvaluatorResponse, GetEvaluationRequest, GetEvaluationResponse, GetEvaluationRunRequest, GetEvaluationRunResponse, GetOnlineEvaluatorRequest, GetOnlineEvaluatorResponse, InsertTrajectoryTraceRequest, InsertTrajectoryTraceResponse, ListEvaluationRunsRequest, ListEvaluationRunsResponse, ListEvaluationSuitesRequest, ListEvaluationSuitesResponse, ListEvaluationsRequest, ListEvaluationsResponse, ListOnlineEvaluatorsRequest, ListOnlineEvaluatorsResponse, MoveEvaluationRunRequest, MoveEvaluationRunResponse, RescoreEvaluationRunRequest, RescoreEvaluationRunResponse, SetEvaluationRunBaselineRequest, SetEvaluationRunBaselineResponse, UnarchiveEvaluationRequest, UnarchiveEvaluationResponse, UpdateEvaluationSuiteRequest, UpdateEvaluationSuiteResponse, UpdateOnlineEvaluatorRequest, UpdateOnlineEvaluatorResponse
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -433,6 +433,33 @@ class EvaluationServiceClientSync(ConnectClientSync):
                 input=DeleteOnlineEvaluatorRequest,
                 output=DeleteOnlineEvaluatorResponse,
                 idempotency_level=IdempotencyLevel.IDEMPOTENT,
+            ),
+            headers=headers,
+            timeout_ms=timeout_ms,
+        )
+    def insert_trajectory_trace(
+        self,
+        request: InsertTrajectoryTraceRequest,
+        *,
+        headers: Headers | Mapping[str, str] | None = None,
+        timeout_ms: int | None = None,
+    ) -> InsertTrajectoryTraceResponse:
+        """
+        Insert a pre-recorded trajectory as trace spans in a session, typically from an
+        evaluation task that replays a recorded agent run for scoring.
+        Only sessions of an active, unarchived run in the caller's environment are
+        accepted, until finalization starts (see `InsertTrajectoryTraceRequest.session_id`).
+        The handler also requires evaluation_trace_replay_enabled.
+        The RPC does not guarantee idempotency. A retry can re-export spans.
+        """
+        return self.execute_unary(
+            request=request,
+            method=MethodInfo(
+                name="InsertTrajectoryTrace",
+                service_name="chalk.evaluation.v1.EvaluationService",
+                input=InsertTrajectoryTraceRequest,
+                output=InsertTrajectoryTraceResponse,
+                idempotency_level=IdempotencyLevel.UNKNOWN,
             ),
             headers=headers,
             timeout_ms=timeout_ms,
