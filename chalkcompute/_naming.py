@@ -14,6 +14,18 @@ _DNS_LABEL_RE = re.compile(r"^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$")
 MAX_DNS_LABEL = 64
 
 
+def validate_registered_name(name: str) -> None:
+    """Validate one function or class name. Dots separate class methods."""
+    if not isinstance(name, str):
+        raise TypeError("Registered names must be strings")
+    if not name.isidentifier() and not re.fullmatch(
+        r"[A-Za-z_][A-Za-z0-9_]*(?:-+[A-Za-z0-9_]+)+", name
+    ):
+        raise ValueError(
+            f"Invalid registered name {name!r}. Use a Python identifier or a hyphenated alias."
+        )
+
+
 def validate_dns_label(name: str, environment_id: str | None = None) -> None:
     """Validate that ``name`` is a well-formed DNS label.
 

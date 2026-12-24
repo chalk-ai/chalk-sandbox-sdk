@@ -1,0 +1,2 @@
+- Preserve exact function and class names and let the catalog assign each backing scaling group.
+- Use the returned scaling group ID for readiness and diagnostics.

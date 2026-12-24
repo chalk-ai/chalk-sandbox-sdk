@@ -111,7 +111,7 @@ from chalkcompute._gen.chalk.externalfunctioncatalog.v1 import (
 )
 from chalkcompute._gen.chalk.externalfunctioncatalog.v1 import service_pb as catalog_pb
 from chalkcompute._gen.chalk.scalinggroup.v1 import service_pb as sg_pb
-from chalkcompute._naming import sanitize_dns_label
+from chalkcompute._naming import validate_registered_name
 from chalkcompute._quota import QueuePolicy
 from chalkcompute._rate_limit import RateLimitPolicy
 from chalkcompute._remote_function_tracing import (
@@ -831,9 +831,10 @@ class RemoteClass:
         normalized_image, resolved_volumes = normalize_image_volumes(image, volumes)
         if isinstance(normalized_image, str):
             raise TypeError("class images must be Image instances")
+        if name is not None:
+            validate_registered_name(name)
         ContainerSpec.validate_fields(
             image=normalized_image,
-            name=name,
             cpu=cpu,
             compute_class=compute_class,
             network_policy=network_policy,
@@ -1053,6 +1054,7 @@ class RemoteClass:
             method_name = efv.function_name.split(".", 1)[1]
 
             rf = RemoteFunction._make_empty()
+            rf._client = rc._client
             _apply_external_function(
                 rf,
                 external_function,
@@ -1294,15 +1296,13 @@ class RemoteClass:
             pythonpath = deploy_image._env.get("PYTHONPATH", "/app")
 
             # 3. Register each method as a function version
-            sg_names: list[str] = []
+            pending: list[RemoteFunction] = []
             for method_info in self._methods.values():
                 input_schema, output_schema = _build_method_schemas(method_info.func)
 
                 func_name = (
                     f"{self._explicit_name or self._class_name}.{method_info.name}"
                 )
-                sg_name = sanitize_dns_label(func_name)
-
                 mkey = f"method:{func_name}"
                 progress_add(mkey, "method", f".{method_info.name}()", parent=ckey)
 
@@ -1313,7 +1313,6 @@ class RemoteClass:
                 ]
 
                 container_spec = ContainerSpec(
-                    name=sg_name,
                     image="",
                     entrypoint=_local_install_entrypoint(
                         handler_cmd, image=self._image, pythonpath=pythonpath
@@ -1416,6 +1415,7 @@ class RemoteClass:
 
                 # Build a RemoteFunction proxy for calling this method
                 rf = RemoteFunction._make_empty()
+                rf._client = self._client
                 _apply_external_function(
                     rf, external_function, scaling_group=ensured.scaling_group
                 )
@@ -1436,14 +1436,17 @@ class RemoteClass:
                         require_ready_replicas=self._min_replicas > 0,
                     )
                 ):
-                    sg_names.append(version_info.scaling_group_name)
+                    pending.append(rf)
 
             # 5. Poll scaling groups until their backing pods can serve.
-            if sg_names:
+            if pending:
                 progress_update(ckey, detail="Waiting for readiness")
-            for sg_name in sg_names:
-                self._poll_until_ready(
-                    sg_name=sg_name,
+            for method in pending:
+                version = method.version_info
+                assert version is not None
+                method._web_url = self._poll_until_ready(
+                    sg_name=version.scaling_group_name,
+                    group_id=version.scaling_group_id,
                     poll_interval=poll_interval,
                     timeout=ready_timeout,
                     require_ready_replicas=self._min_replicas > 0,
@@ -1465,10 +1468,11 @@ class RemoteClass:
         self,
         *,
         sg_name: str,
+        group_id: str | None = None,
         poll_interval: float,
         timeout: float,
         require_ready_replicas: bool = True,
-    ) -> None:
+    ) -> str | None:
         deadline = time.monotonic() + timeout
         status = "unknown"
         status_log = _StatusLogger(
@@ -1477,21 +1481,10 @@ class RemoteClass:
         ready_replicas = 0
         available_replicas = 0
         while time.monotonic() < deadline:
-            sg = _get_scaling_group(self._client, sg_name)
+            sg = _get_scaling_group(self._client, sg_name, group_id=group_id)
             status = sg.status
             ready_replicas = sg.ready_replicas
             available_replicas = sg.available_replicas
-
-            # Update the web_url on the corresponding RemoteFunction
-            web_url = sg.web_url or None
-            for method_info in self._methods.values():
-                rf = method_info.remote_function
-                if (
-                    rf is not None
-                    and rf._version_info is not None
-                    and rf._version_info.scaling_group_name == sg_name
-                ):
-                    rf._web_url = web_url
 
             status_log.update(
                 status,
@@ -1502,7 +1495,7 @@ class RemoteClass:
             if _scaling_group_is_ready(
                 sg, require_ready_replicas=require_ready_replicas
             ):
-                return
+                return sg.web_url or None
             if status in ("Failed", "Error"):
                 raise ClassError(f"Scaling group {sg_name} entered {status} state")
             time.sleep(poll_interval)
