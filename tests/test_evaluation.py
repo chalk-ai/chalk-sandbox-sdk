@@ -11,6 +11,7 @@ import pyarrow as pa
 import pytest
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError as ConnectRpcError
+from protobuf import Oneof
 
 from chalkcompute._evaluation import (
     DatasetRevisionRef,
@@ -1507,6 +1508,57 @@ def test_online_create_forwards_distinct_scorer_names_and_sql_predicate() -> Non
     spec = connect.calls[0][1].spec
     assert [scorer.name for scorer in spec.scorers] == names
     assert spec.predicate.sql_expression == predicate
+
+
+def test_online_target_evals_preserves_omitted_and_empty_lists() -> None:
+    raw = evaluation_pb.OnlineEvaluator(
+        id="sink",
+        spec=evaluation_pb.OnlineEvaluatorSpec(
+            name="Quality",
+            sample_rate=1.0,
+            scorers=[
+                evaluation_pb.OnlineEvaluatorScorer(
+                    name="judge",
+                    spec=evaluation_pb.EvaluationScorerSpec(
+                        implementation=Oneof(
+                            "sql_expression",
+                            evaluation_pb.SqlExpressionScorer(expression="1"),
+                        ),
+                    ),
+                )
+            ],
+            target_evals=evaluation_pb.OnlineEvaluatorTargets(
+                online_evaluator_ids=["source"]
+            ),
+        ),
+    )
+    connect = _FakeConnectClient(
+        {
+            "create_online_evaluator": [
+                evaluation_pb.CreateOnlineEvaluatorResponse(online_evaluator=raw)
+                for _ in range(3)
+            ],
+            "update_online_evaluator": [
+                evaluation_pb.UpdateOnlineEvaluatorResponse(online_evaluator=raw)
+                for _ in range(3)
+            ],
+        }
+    )
+    client = EvaluationClient(connect_client=connect)
+    for targets in (None, [], ["source"]):
+        saved = client.create_online(
+            "Quality", scorers=[SqlExpression("judge", "1")], target_evals=targets
+        )
+        sent = connect.calls[-1][1].spec.target_evals
+        assert (None if sent is None else sent.online_evaluator_ids) == targets
+    assert saved.target_evals == ("source",)
+
+    saved.update(name="Updated")
+    assert connect.calls[-1][1].spec.target_evals.online_evaluator_ids == ["source"]
+    saved.update(target_evals=[])
+    assert connect.calls[-1][1].spec.target_evals.online_evaluator_ids == []
+    saved.update(target_evals=None)
+    assert connect.calls[-1][1].spec.target_evals is None
 
 
 def test_online_update_validates_retained_spec_fields() -> None:

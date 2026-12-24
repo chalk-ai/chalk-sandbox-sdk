@@ -43,6 +43,8 @@ from contextvars import ContextVar, Token
 from types import MappingProxyType
 from typing import Any, Mapping, NamedTuple
 
+from chalkcompute import _online_eval
+
 __all__ = [
     "get_call_context",
     "get_row_metadata",
@@ -63,6 +65,7 @@ class CallScopeToken(NamedTuple):
 
     context: Token[Mapping[str, str]]
     row_metadata: Token[bytes | None]
+    online_eval: Token[tuple[str, str, str] | None]
     session: object | None = None
     """OpenTelemetry session scope, when the caller sent a session id."""
 
@@ -109,9 +112,22 @@ def set_call_scope(
     row is the more specific of the two, and the header cannot disagree between rows of one
     request anyway. See :func:`chalkcompute._tracing.enter_session`.
     """
-    resolved = _headers_from_context(context)
+    resolved = dict(_headers_from_context(context))
+    certificate = resolved.pop(_online_eval.CERTIFICATE, None)
+    seed = resolved.pop(_online_eval.SIGNING_SEED, None)
+    traceparent = resolved.pop("x-chalk-online-eval-traceparent", "") or resolved.get(
+        "traceparent", ""
+    )
+    origin = (
+        (certificate, seed, traceparent)
+        if certificate and seed and traceparent
+        else None
+    )
+    if origin is not None:
+        _online_eval.install_httpx_signing()
     return CallScopeToken(
-        context=_CALL_CONTEXT.set(resolved),
+        context=_CALL_CONTEXT.set(MappingProxyType(resolved)),
+        online_eval=_online_eval.origin.set(origin),
         row_metadata=_ROW_METADATA.set(row_metadata),
         session=_enter_session(resolved, row_metadata),
     )
@@ -121,6 +137,7 @@ def reset_call_scope(token: CallScopeToken) -> None:
     """Restore whatever :func:`set_call_scope` replaced."""
     _CALL_CONTEXT.reset(token.context)
     _ROW_METADATA.reset(token.row_metadata)
+    _online_eval.origin.reset(token.online_eval)
     if token.session is not None:
         from chalkcompute._tracing import exit_session
 

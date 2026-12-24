@@ -45,6 +45,9 @@ workflows = ["chalkpy[workflows]>=2.154.27"]
 temporal_worker = ["temporalio>=1.7,<2"]
 dev = [
     "attrs>=23.0.0",
+    "cryptography>=43",
+    "httpx>=0.28,<0.29",
+    "openai>=2,<3",
     "chalkdf>=3.31.87",
     "chalkpy[runtime]>=2.154.34",
     "python-dotenv>=1.1.0",
