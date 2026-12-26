@@ -1135,6 +1135,29 @@ existing experiments; the list holds at most the 100 most recent.
 `experiment.retry()` resumes a failed or canceled one at its latest training
 step, reusing the rollouts already scored.
 
+## Apps
+
+An app is a website Chalk hosts for an environment. Visitors sign in with Chalk,
+and only members of the environment get in. Give it a name and the directory
+your site builds into:
+
+```python
+import chalkcompute as cc
+
+app = cc.App("fraud-explorer", local_source="./dist").run().wait_ready()
+print(app.url)
+```
+
+`run()` creates the app the first time and redeploys it after that. The served
+files become exactly the directory's files, so a file you removed from the build is
+removed from the site. Every file in the directory is uploaded, dotfiles
+included; `.gitignore` is not consulted.
+
+Pass `spa_fallback=True` for sites that route in the browser: paths that match no
+file serve `index.html`. `cc.App.from_name("fraud-explorer")` attaches to an
+existing app to read `status` and `url` or to `delete()` it, which removes the
+app, its deployment and its files.
+
 ## Deployment revisions and rollback
 
 Scaling groups and functions have stable parent IDs with immutable deployment
