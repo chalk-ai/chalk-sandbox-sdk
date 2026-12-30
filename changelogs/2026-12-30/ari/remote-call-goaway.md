@@ -1,0 +1,1 @@
+- Recover a direct remote function call canceled before dispatch during a graceful gRPC connection drain.

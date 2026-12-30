@@ -206,11 +206,11 @@ checksum = "613afe47fcd5fac7ccf1db93babcb082c5994d996f20b8b159f2ad1658eb5724"
 [[package]]
 name = "chalk-protos"
 version = "0.0.0"
-source = "git+https://github.com/chalk-ai/chalk-private.git?rev=3cb51aa440a651b32247b4c269a245e8aa81ed98#3cb51aa440a651b32247b4c269a245e8aa81ed98"
+source = "git+https://github.com/chalk-ai/chalk-private.git?rev=86682d53a28739e4ec387fbf4feee5efc2b2f1dc#86682d53a28739e4ec387fbf4feee5efc2b2f1dc"
 dependencies = [
- "chalk_arrow_protos 0.0.0 (git+https://github.com/chalk-ai/chalk-private.git?rev=3cb51aa440a651b32247b4c269a245e8aa81ed98)",
+ "chalk_arrow_protos 0.0.0 (git+https://github.com/chalk-ai/chalk-private.git?rev=86682d53a28739e4ec387fbf4feee5efc2b2f1dc)",
  "chalk_core_protos",
- "chalk_metrics_protos 0.0.0 (git+https://github.com/chalk-ai/chalk-private.git?rev=3cb51aa440a651b32247b4c269a245e8aa81ed98)",
+ "chalk_metrics_protos 0.0.0 (git+https://github.com/chalk-ai/chalk-private.git?rev=86682d53a28739e4ec387fbf4feee5efc2b2f1dc)",
  "prost",
  "prost-build",
  "prost-types",
@@ -235,7 +235,7 @@ dependencies = [
 [[package]]
 name = "chalk_arrow_protos"
 version = "0.0.0"
-source = "git+https://github.com/chalk-ai/chalk-private.git?rev=3cb51aa440a651b32247b4c269a245e8aa81ed98#3cb51aa440a651b32247b4c269a245e8aa81ed98"
+source = "git+https://github.com/chalk-ai/chalk-private.git?rev=86682d53a28739e4ec387fbf4feee5efc2b2f1dc#86682d53a28739e4ec387fbf4feee5efc2b2f1dc"
 dependencies = [
  "prost",
  "prost-build",
@@ -253,10 +253,10 @@ dependencies = [
 [[package]]
 name = "chalk_core_protos"
 version = "0.0.0"
-source = "git+https://github.com/chalk-ai/chalk-private.git?rev=3cb51aa440a651b32247b4c269a245e8aa81ed98#3cb51aa440a651b32247b4c269a245e8aa81ed98"
+source = "git+https://github.com/chalk-ai/chalk-private.git?rev=86682d53a28739e4ec387fbf4feee5efc2b2f1dc#86682d53a28739e4ec387fbf4feee5efc2b2f1dc"
 dependencies = [
- "chalk_arrow_protos 0.0.0 (git+https://github.com/chalk-ai/chalk-private.git?rev=3cb51aa440a651b32247b4c269a245e8aa81ed98)",
- "chalk_metrics_protos 0.0.0 (git+https://github.com/chalk-ai/chalk-private.git?rev=3cb51aa440a651b32247b4c269a245e8aa81ed98)",
+ "chalk_arrow_protos 0.0.0 (git+https://github.com/chalk-ai/chalk-private.git?rev=86682d53a28739e4ec387fbf4feee5efc2b2f1dc)",
+ "chalk_metrics_protos 0.0.0 (git+https://github.com/chalk-ai/chalk-private.git?rev=86682d53a28739e4ec387fbf4feee5efc2b2f1dc)",
  "prost",
  "prost-build",
  "prost-types",
@@ -267,7 +267,7 @@ dependencies = [
 [[package]]
 name = "chalk_metrics_protos"
 version = "0.0.0"
-source = "git+https://github.com/chalk-ai/chalk-private.git?rev=3cb51aa440a651b32247b4c269a245e8aa81ed98#3cb51aa440a651b32247b4c269a245e8aa81ed98"
+source = "git+https://github.com/chalk-ai/chalk-private.git?rev=86682d53a28739e4ec387fbf4feee5efc2b2f1dc#86682d53a28739e4ec387fbf4feee5efc2b2f1dc"
 dependencies = [
  "prost",
  "prost-build",
@@ -298,13 +298,14 @@ dependencies = [
 [[package]]
 name = "chalk_remote_call_client"
 version = "0.0.0"
-source = "git+https://github.com/chalk-ai/chalk-private.git?rev=3cb51aa440a651b32247b4c269a245e8aa81ed98#3cb51aa440a651b32247b4c269a245e8aa81ed98"
+source = "git+https://github.com/chalk-ai/chalk-private.git?rev=86682d53a28739e4ec387fbf4feee5efc2b2f1dc#86682d53a28739e4ec387fbf4feee5efc2b2f1dc"
 dependencies = [
  "bytes",
- "chalk-protos 0.0.0 (git+https://github.com/chalk-ai/chalk-private.git?rev=3cb51aa440a651b32247b4c269a245e8aa81ed98)",
+ "chalk-protos 0.0.0 (git+https://github.com/chalk-ai/chalk-private.git?rev=86682d53a28739e4ec387fbf4feee5efc2b2f1dc)",
  "chalk_service_auth",
  "fastrand",
  "http 1.4.1",
+ "hyper 0.14.32",
  "hyper-util",
  "prost",
  "reqwest",
@@ -321,10 +322,10 @@ dependencies = [
 [[package]]
 name = "chalk_service_auth"
 version = "0.0.0"
-source = "git+https://github.com/chalk-ai/chalk-private.git?rev=3cb51aa440a651b32247b4c269a245e8aa81ed98#3cb51aa440a651b32247b4c269a245e8aa81ed98"
+source = "git+https://github.com/chalk-ai/chalk-private.git?rev=86682d53a28739e4ec387fbf4feee5efc2b2f1dc#86682d53a28739e4ec387fbf4feee5efc2b2f1dc"
 dependencies = [
  "anyhow",
- "chalk-protos 0.0.0 (git+https://github.com/chalk-ai/chalk-private.git?rev=3cb51aa440a651b32247b4c269a245e8aa81ed98)",
+ "chalk-protos 0.0.0 (git+https://github.com/chalk-ai/chalk-private.git?rev=86682d53a28739e4ec387fbf4feee5efc2b2f1dc)",
  "prost-types",
  "secrecy",
  "tokio",
