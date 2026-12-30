@@ -90,6 +90,62 @@ def test_native_direct_retries_preserve_payload_and_terminal_error(
         server.stop(0).wait()
 
 
+def test_direct_call_during_graceful_drain(native):
+    grpc = pytest.importorskip("grpc")
+    held = threading.Event()
+    release = threading.Event()
+    seen = []
+
+    def handler(requests, context):
+        payload = next(requests).feather_stream
+        seen.append(payload)
+        if payload == b"held":
+            held.set()
+            assert release.wait(10)
+        yield call_pb.CallFunctionResponse(feather_stream=payload)
+
+    def serve(pool, port):
+        server = grpc.server(pool)
+        server.add_generic_rpc_handlers(
+            (
+                grpc.method_handlers_generic_handler(
+                    "chalk.runtime.v1.RemoteCallService",
+                    {
+                        "CallFunction": grpc.stream_stream_rpc_method_handler(
+                            handler,
+                            request_deserializer=call_pb.CallFunctionRequest.from_binary,
+                            response_serializer=lambda response: response.to_binary(),
+                        )
+                    },
+                ),
+            )
+        )
+        bound = server.add_insecure_port(f"127.0.0.1:{port}")
+        server.start()
+        return server, bound
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        original, port = serve(pool, 0)
+        replacement = None
+        try:
+            client = native.RemoteCallClient(f"127.0.0.1:{port}", use_tls=False)
+            first = pool.submit(client.call_ipc, "fn", b"held", timeout=10)
+            assert held.wait(5)
+            # Graceful shutdown sends GOAWAY but keeps the accepted stream open.
+            original.stop(grace=10)
+            replacement, _ = serve(pool, port)
+            assert client.call_ipc("fn", b"next", timeout=5) == [b"next"]
+            assert not first.done()
+            release.set()
+            assert first.result(timeout=5) == [b"held"]
+            assert seen == [b"held", b"next"]
+        finally:
+            release.set()
+            original.stop(0).wait()
+            if replacement is not None:
+                replacement.stop(0).wait()
+
+
 def test_native_metadata_api_retries_preserve_version_and_headers(native):
     payloads = []
     headers = []
