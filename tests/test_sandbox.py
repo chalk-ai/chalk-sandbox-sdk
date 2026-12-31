@@ -987,6 +987,50 @@ def test_sandbox_client_create_defaults_entrypoint_to_sleep_infinity() -> None:
     assert sandbox.image_uri == "python:3.14-slim"
 
 
+@pytest.mark.parametrize("enabled", [False, True])
+def test_private_network_preserves_tags_and_egress(enabled: bool) -> None:
+    stub = _Stub()
+    tags = {"team": "compute"}
+    with SandboxClient() as client:
+        client._stub = stub  # type: ignore[assignment]
+        client.create(
+            "ubuntu:latest",
+            private_network=enabled,
+            tags=tags,
+            network_policy=NetworkPolicy(),
+            wait=False,
+        )
+    assert stub.request is not None
+    spec = stub.request.source.value
+    assert tags == {"team": "compute"}
+    assert dict(spec.tags) == (
+        {**tags, "sandbox_network_overlay_enabled": "true"} if enabled else tags
+    )
+    assert spec.network_policy is not None
+    assert not spec.network_policy.allowed_hosts
+    assert not spec.network_policy.allowed_routes
+
+
+def test_private_network_preserves_legacy_tag_unless_option_is_set() -> None:
+    tags = {"sandbox_network_overlay_enabled": "true"}
+    assert Sandbox(tags=tags)._tags == tags
+    with pytest.raises(
+        ValueError, match="Remove the sandbox_network_overlay_enabled tag"
+    ):
+        Sandbox(tags=tags, private_network=False)
+
+
+def test_private_network_requires_explicit_boolean_and_supported_runtime() -> None:
+    from chalkcompute import ComputeClass, Runtime
+
+    with pytest.raises(TypeError, match="private_network"):
+        Sandbox(private_network="false")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="host compute"):
+        Sandbox(private_network=True, compute_class=ComputeClass.K8S)
+    with pytest.raises(ValueError, match="host compute"):
+        Sandbox(private_network=True, runtime=Runtime.VM)
+
+
 def test_sandbox_client_create_forwards_container_fields() -> None:
     from chalkcompute import ComputeClass, ContainerSecurityPolicy, KernelPolicy
     from chalkcompute._gen.chalk.container.v1 import service_pb as container_pb

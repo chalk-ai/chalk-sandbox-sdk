@@ -1,0 +1,1 @@
+- Set `private_network=True` on `Sandbox` or `SandboxClient.create` to connect sandboxes over private IPv6 in the same environment and cluster.

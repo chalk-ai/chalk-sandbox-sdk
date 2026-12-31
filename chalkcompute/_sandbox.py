@@ -116,6 +116,7 @@ from chalkcompute._volume import (
     referenced_volume_mount,
 )
 
+_PRIVATE_NETWORK_TAG = "sandbox_network_overlay_enabled"
 _DEFAULT_READINESS_POLL_INTERVAL = 0.025
 _MAX_READINESS_POLL_INTERVAL = 0.250
 _DEFAULT_IMAGE_BUILD_POLL_INTERVAL = 0.5
@@ -882,6 +883,7 @@ class Sandbox:
         lifetime: str | None = None,
         security_policy: ContainerSecurityPolicy | None = None,
         network_policy: NetworkPolicy | None = None,
+        private_network: bool | None = None,
         compute_class: ComputeClass | None = None,
         runtime: Runtime | None = None,
         execution_target: ExecutionBackend | None = None,
@@ -943,6 +945,10 @@ class Sandbox:
         network_policy
             Optional network egress policy. Reuses the same
             :class:`NetworkPolicy` type accepted by :class:`Container`.
+        private_network
+            Allow two-way IPv6 connections with other opted-in sandboxes in
+            this environment and cluster. Off by default. Requires a Linux
+            host with the gVisor or runc runtime.
         compute_class
             Optional :class:`ComputeClass` (``K8S`` or ``HOST``).
         runtime
@@ -1133,6 +1139,7 @@ class Sandbox:
                 or lifetime is not None
                 or security_policy is not None
                 or network_policy is not None
+                or private_network is not None
                 or compute_class is not None
                 or runtime is not None
                 or execution_target is not None
@@ -1215,6 +1222,19 @@ class Sandbox:
         self._resource_detectors = tuple(resource_detectors or ())
         self._host_pool_id = host_pool_id
         self._tags = dict(tags or {})
+        if private_network is not None:
+            if not isinstance(private_network, bool):
+                raise TypeError("private_network must be a bool")
+            if _PRIVATE_NETWORK_TAG in self._tags:
+                raise ValueError(
+                    f"Remove the {_PRIVATE_NETWORK_TAG} tag when using private_network."
+                )
+            if private_network:
+                if compute_class == ComputeClass.K8S or runtime == Runtime.VM:
+                    raise ValueError(
+                        "private_network requires host compute with gVisor or runc."
+                    )
+                self._tags[_PRIVATE_NETWORK_TAG] = "true"
         self._restart_policy = restart_policy
         self._chalk_identity = chalk_identity
         self._group_limits = group_limits
@@ -2384,6 +2404,7 @@ class SandboxClient:
         lifetime: str | None = None,
         security_policy: ContainerSecurityPolicy | None = None,
         network_policy: NetworkPolicy | None = None,
+        private_network: bool | None = None,
         compute_class: ComputeClass | None = None,
         runtime: Runtime | None = None,
         execution_target: ExecutionBackend | None = None,
@@ -2436,6 +2457,10 @@ class SandboxClient:
         network_policy
             Optional network egress policy. Reuses the same ``NetworkPolicy``
             type accepted by containers.
+        private_network
+            Allow two-way IPv6 connections with other opted-in sandboxes in
+            this environment and cluster. Off by default. Requires a Linux
+            host with the gVisor or runc runtime.
         resource_detectors
             Optional :class:`ResourceDetector` values. Each detector inspects
             egress traffic to the hosts it recognizes and records resources the
@@ -2500,6 +2525,7 @@ class SandboxClient:
                 lifetime=lifetime,
                 security_policy=security_policy,
                 network_policy=network_policy,
+                private_network=private_network,
                 compute_class=compute_class,
                 runtime=runtime,
                 execution_target=execution_target,
