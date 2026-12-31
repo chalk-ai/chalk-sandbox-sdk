@@ -1,0 +1,1 @@
+- Generate exact-match compilation source from the factory closure and its helpers, capturing its options and source location in function deployments.
