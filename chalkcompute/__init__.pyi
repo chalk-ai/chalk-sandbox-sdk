@@ -16,6 +16,9 @@ from chalkcompute._sql import SQLJob as SQLJob
 from chalkcompute._sql import SQLJobStatus as SQLJobStatus
 from chalkcompute._sql import SQLError as SQLError
 from chalkcompute import scorers as scorers
+from chalkcompute._app import App as App
+from chalkcompute._app import AppError as AppError
+from chalkcompute._app import AppInfo as AppInfo
 from chalkcompute._artifact import Artifact as Artifact
 from chalkcompute._artifact import ArtifactClient as ArtifactClient
 from chalkcompute._artifact import ArtifactError as ArtifactError
@@ -289,6 +292,9 @@ from chalkcompute._git import GitConfig as GitConfig
 from chalkcompute._git import GitError as GitError
 
 __all__ = [
+    "App",
+    "AppError",
+    "AppInfo",
     "Dashboard",
     "WeightStream",
     "WeightPublisher",

@@ -1748,6 +1748,25 @@ class VolumeClient:
         except _native_error_types() as exc:
             _raise_volume_error(exc, volume)
 
+    def _stage_tree_replacement(
+        self, volume: str, files: Sequence[_UploadEntry]
+    ) -> pb_v2.CommitIntent:
+        """Upload ``files`` and describe a commit that makes them the whole tree.
+
+        Nothing is committed. The intent removes the root recursively, which the
+        volume service applies as "start from an empty tree", then adds ``files``.
+        """
+        self._raise_if_closed()
+        if not files:
+            raise ValueError("a tree replacement requires at least one file")
+        try:
+            staged = self._inner.stage(volume, builtins.list(files))
+            return pb_v2.CommitIntent.from_binary(
+                bytes(self._inner.staged_intent(volume, staged, "main", [("/", True)]))
+            )
+        except _native_error_types() as exc:
+            _raise_volume_error(exc, volume)
+
     def _resolve_prepared(
         self,
         name: str,

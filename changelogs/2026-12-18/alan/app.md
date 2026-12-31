@@ -1,0 +1,1 @@
+- add `cc.App`: `App(name, local_source=...)` hosts a built website from a local directory in the environment behind Chalk sign-in. `run()` creates the app if needed, uploads the directory and deploys it, replacing the site's files so that files no longer in the directory are removed; `wait_ready()` waits for it to serve at `app.url`
