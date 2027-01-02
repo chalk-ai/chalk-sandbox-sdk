@@ -117,10 +117,7 @@ from chalkcompute._gen.chalk.runtime.v1 import remote_python_call_pb as remote_c
 from chalkcompute._gen.chalk.scalinggroup.v1 import service_connect as sg_connect
 from chalkcompute._gen.chalk.scalinggroup.v1 import service_pb as sg_pb
 from chalkcompute._http import SYNC_HTTP_CLIENT
-from chalkcompute._naming import (
-    sanitize_dns_label,
-    validate_dns_label,
-)
+from chalkcompute._naming import validate_registered_name
 from chalkcompute._quota import QueuePolicy
 from chalkcompute._rate_limit import RateLimitPolicy
 from chalkcompute._remote_function_tracing import (
@@ -494,6 +491,9 @@ class FunctionVersionInfo:
 
     is_current: bool = False
     """Whether the parent external function currently serves this version."""
+
+    scaling_group_id: str | None = None
+    """Stable group identifier when the catalog includes the backing group."""
 
 
 # ---------------------------------------------------------------------------
@@ -1002,18 +1002,32 @@ def _scaling_group_is_ready(
     return ready_replicas > 0 and available_replicas > 0
 
 
-def _get_scaling_group(client: ConnectClient, name: str) -> sg_pb.ScalingGroupResponse:
+def _get_scaling_group(
+    client: ConnectClient, name: str, *, group_id: str | None = None
+) -> sg_pb.ScalingGroupResponse:
     stub = client.stub(sg_connect.ScalingGroupManagerServiceClientSync)
     try:
         response = client.call(
             stub.get_scaling_group,
-            sg_pb.GetScalingGroupRequest(name=name),
+            sg_pb.GetScalingGroupRequest(id=group_id)
+            if group_id
+            else sg_pb.GetScalingGroupRequest(name=name),
         )
     except ConnectRpcError as exc:
         raise FunctionError(f"GetScalingGroup failed: {exc}") from exc
     if response.scaling_group is None:
         raise FunctionError("GetScalingGroup returned no scaling group")
+    if group_id and response.scaling_group.id != group_id:
+        raise FunctionError("GetScalingGroup returned a different scaling group")
     return response.scaling_group
+
+
+def _get_function_group(
+    client: ConnectClient, name: str, version: FunctionVersionInfo | None
+) -> sg_pb.ScalingGroupResponse:
+    if version is not None and version.scaling_group_id:
+        return _get_scaling_group(client, name, group_id=version.scaling_group_id)
+    return _get_scaling_group(client, name)
 
 
 def _format_knowledge_cutoff(value: KnowledgeCutoff) -> str:
@@ -2104,6 +2118,7 @@ def _apply_function_version(
     efv: catalog_pb.ExternalFunctionVersion,
     *,
     is_current: bool,
+    scaling_group: sg_pb.ScalingGroupResponse | None = None,
 ) -> None:
     if efv.config is not None:
         function._retries = (
@@ -2113,6 +2128,10 @@ def _apply_function_version(
         )
     function._function_id = efv.function_id or None
     function._version_info = _parse_function_version(efv, is_current=is_current)
+    if scaling_group is not None:
+        function._version_info.scaling_group_id = scaling_group.id or None
+    function._web_url = None if scaling_group is None else scaling_group.web_url or None
+    function._port = 6666
     # A locally defined handle keeps its Python name, signature (including
     # defaults), and Arrow serializers. Catalog names need not be valid Python
     # identifiers, and replacing the callable name changes the next deploy's
@@ -2120,7 +2139,7 @@ def _apply_function_version(
     if function._has_local_func:
         return
     function._func_name = efv.function_name
-    function._explicit_name = sanitize_dns_label(efv.function_name)
+    function._explicit_name = efv.function_name
     function._input_field_names = _extract_field_names(efv.input_arrow_schema)
     function._call_parameter_names, function._bind_call_arguments = (
         _compile_catalog_argument_binder(function._input_field_names)
@@ -2156,10 +2175,9 @@ def _apply_external_function(
         function,
         external_function.current_version,
         is_current=True,
+        scaling_group=scaling_group,
     )
     function._function_id = external_function.id
-    function._web_url = None if scaling_group is None else scaling_group.web_url or None
-    function._port = 6666
 
 
 def _get_external_function(
@@ -2458,9 +2476,10 @@ class RemoteFunction:
         normalized_image, resolved_volumes = normalize_image_volumes(image, volumes)
         if isinstance(normalized_image, str):
             raise TypeError("function images must be Image instances")
+        if name is not None:
+            validate_registered_name(name)
         ContainerSpec.validate_fields(
             image=normalized_image,
-            name=name,
             cpu=cpu,
             compute_class=compute_class,
             network_policy=network_policy,
@@ -2670,10 +2689,9 @@ class RemoteFunction:
         efv = response.external_function_version
         if efv is None:
             raise FunctionError("GetExternalFunctionVersion returned no version")
-        _apply_function_version(f, efv, is_current=False)
-        if response.scaling_group is not None:
-            f._web_url = response.scaling_group.web_url or None
-            f._port = 6666
+        _apply_function_version(
+            f, efv, is_current=False, scaling_group=response.scaling_group
+        )
         return f
 
     @classmethod
@@ -3118,12 +3136,6 @@ class RemoteFunction:
         fkey = f"function:{registered_name}"
         progress_add(fkey, "function", f'Function "{self._func_name}"')
 
-        # Fail fast on the hostname-length limit before the expensive build.
-        # Uses whatever env_id is already resolved (skips if unauthenticated;
-        # the server enforces the limit regardless) — never forces auth here.
-        sg_name = sanitize_dns_label(self._explicit_name or self._func_name)
-        validate_dns_label(sg_name, self._client._env_id)
-
         try:
             # 1. Build deploy image
             deploy_image = self._build_deploy_image()
@@ -3149,7 +3161,6 @@ class RemoteFunction:
 
             pythonpath = deploy_image._env.get("PYTHONPATH", "/app")
             container_spec = ContainerSpec(
-                name=sg_name,
                 image="",
                 entrypoint=_local_install_entrypoint(
                     handler_cmd, image=self._image, pythonpath=pythonpath
@@ -3313,7 +3324,7 @@ class RemoteFunction:
         ready_replicas = 0
         available_replicas = 0
         while time.monotonic() < deadline:
-            sg = _get_scaling_group(self._client, sg_name)
+            sg = _get_function_group(self._client, sg_name, self._version_info)
             status = sg.status
             status_message = sg.status_message or ""
             status_details = sg.status_details or ""
@@ -3406,7 +3417,7 @@ class RemoteFunction:
         # the deploy only waits for readiness conditionally, so the function may
         # well be serving by now.
         while True:
-            sg = _get_scaling_group(self._client, sg_name)
+            sg = _get_function_group(self._client, sg_name, self._version_info)
             status = sg.status
             self._web_url = sg.web_url or None
             if status in ("Failed", "Error", "Unhealthy"):
@@ -3482,7 +3493,7 @@ class RemoteFunction:
         sg_name = self._version_info.scaling_group_name if self._version_info else None
         if sg_name:
             try:
-                sg = _get_scaling_group(self._client, sg_name)
+                sg = _get_function_group(self._client, sg_name, self._version_info)
             except Exception:
                 sg = None
             if sg is not None:
